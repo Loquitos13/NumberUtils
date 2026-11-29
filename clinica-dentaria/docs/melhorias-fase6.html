@@ -1,0 +1,209 @@
+<title>Melhorias OralSaúde</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: uma coluna de leitura (≈ 920px), propostas como linhas de um plano de tratamento — prioridade à esquerda, esforço à direita */
+:root {
+  --paper: #f4f5f7; --sheet: #ffffff; --ink: #1c2230; --graphite: #4b5361; --muted: #626872; --rule: #d9dde3;
+  --blue: #1c44a0; --blue-wash: #e8eefb; --red: #b8202d; --red-wash: #fbeaec; --amber: #8a5a00; --amber-wash: #fbf2de;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #11151c; --sheet: #181d26; --ink: #e6e9ee; --graphite: #b7bdc7; --muted: #959cab; --rule: #2c3340;
+  --blue: #8fb0ff; --blue-wash: #1b2742; --red: #ff8a93; --red-wash: #3a1d22; --amber: #f0c36a; --amber-wash: #33291a; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #11151c; --sheet: #181d26; --ink: #e6e9ee; --graphite: #b7bdc7; --muted: #959cab; --rule: #2c3340;
+  --blue: #8fb0ff; --blue-wash: #1b2742; --red: #ff8a93; --red-wash: #3a1d22; --amber: #f0c36a; --amber-wash: #33291a; color-scheme: dark }
+body { background: var(--paper); color: var(--ink); font: 15px/1.55 var(--sans); }
+.wrap { max-width: 920px; margin: 0 auto; padding-block: 32px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 28px; }
+h1 { font-size: 1.9rem; line-height: 1.2; margin: 0; text-wrap: balance; font-weight: 700; }
+h2 { font-size: 1.15rem; margin: 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; text-wrap: balance; }
+h2 .n { font: 500 .8rem var(--mono); color: var(--muted); }
+p { margin: 0; max-width: 68ch; }
+.lead { color: var(--graphite); }
+.meta { font: .8rem var(--mono); color: var(--muted); letter-spacing: .02em; }
+section { display: grid; gap: 12px; }
+.card { background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.box { padding: 16px 18px; display: grid; gap: 10px; }
+.q { display: grid; gap: 8px; margin: 0; padding-left: 1.2em; }
+.q li::marker { color: var(--blue); font-weight: 700; }
+.list { display: grid; }
+details.item { border-top: 1px solid var(--rule); }
+details.item:first-child { border-top: 0; }
+details.item > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 2.2rem minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 11px 16px; }
+details.item > summary::-webkit-details-marker { display: none; }
+details.item > summary:hover { background: var(--paper); }
+details.item > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.id { font: 500 .78rem var(--mono); color: var(--muted); }
+.t { font-weight: 600; min-width: 0; }
+.t small { display: block; font-weight: 400; color: var(--graphite); font-size: .88rem; margin-top: 1px; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.tag { font: 500 .72rem var(--mono); padding: 1px 7px; border-radius: 3px; border: 1px solid var(--rule); color: var(--graphite); white-space: nowrap; }
+.tag.bug { background: var(--red-wash); color: var(--red); border-color: transparent; }
+.tag.lei { background: var(--amber-wash); color: var(--amber); border-color: transparent; }
+.tag.nova { background: var(--blue-wash); color: var(--blue); border-color: transparent; }
+.body { padding: 0 16px 14px calc(2.2rem + 28px); display: grid; gap: 6px; font-size: .93rem; }
+.body p { max-width: 72ch; }
+.body b { font-weight: 600; }
+.body .f { font: .78rem var(--mono); color: var(--muted); }
+.rej { display: grid; gap: 6px; margin: 0; padding-left: 1.2em; font-size: .93rem; }
+.rej b { font-weight: 600; }
+.legend { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: .85rem; color: var(--graphite); }
+code { font: .85em var(--mono); }
+@media (max-width: 560px) {
+  details.item > summary { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .id { order: -1; } .tags { justify-content: flex-start; }
+  .body { padding-left: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) { details.item > summary { transition: background .12s; } }
+</style>
+
+<div class="wrap">
+  <header style="display:grid;gap:10px">
+    <div class="meta">OralSaúde · gestão clínica · 29/11/2026</div>
+    <h1>Melhorias e novas adições, por prioridade</h1>
+    <p class="lead">Resultado de 4 análises à plataforma inteira: receção, clínica, gestão e aspeto visual, e comparação com o NoviGest e com a lei. Todas usaram a skill <code>ponytail</code> no nível mais exigente, que corta tudo o que não paga o custo, e as skills de UI/UX <code>impeccable</code>, <code>apple-hig</code>, <code>emil-design-eng</code> e <code>dataviz</code>. Cada proposta tem a prova do que se observou, quem ganha e quanto, o esforço e os ficheiros envolvidos. Abra uma linha para ver o detalhe.</p>
+    <div class="legend"><span class="tag bug">bug</span> erro confirmado <span class="tag lei">lei</span> obrigação legal <span class="tag nova">nova</span> funcionalidade nova <span class="tag">S · M · L</span> esforço (horas · meio dia · dias)</div>
+  </header>
+
+  <section>
+    <h2><span class="n">00</span>Perguntas para a clínica</h2>
+    <div class="card box">
+      <p>As respostas decidem se várias propostas avançam:</p>
+      <ol class="q">
+        <li><b>Quantas faturas e recibos emitem por mês?</b> Define o plano do InvoiceXpress (proposta 6).</li>
+        <li><b>A clínica é convencionada com a ADSE?</b> O NoviGest anuncia integração com a faturação online da ADSE. Se não for, não há nada a fazer.</li>
+        <li><b>Aderiram ao cheque-dentista do SNS?</b> Se sim, é uma alteração muito pequena (proposta 40).</li>
+        <li><b>Os médicos passam receitas dentro do NoviGest?</b> Se sim, é preciso a ligação à PEM (proposta 36).</li>
+        <li><b>Envios de aniversário e de revisão:</b> concordam que passem a exigir um consentimento próprio, desmarcado para todos os pacientes atuais (proposta 28)?</li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">01</span>Corrigir já: erros confirmados</h2>
+    <p class="lead">Erros com prova, que acontecem no uso normal. Todos são pequenos.</p>
+    <div class="card list">
+      <details class="item"><summary><span class="id">1</span><span class="t">Odontograma: o dente anterior fica selecionado e é faturado duas vezes<small>Consulta</small></span><span class="tags"><span class="tag bug">bug</span><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> dente 17 + RX periapical + Feito; a seguir, clique no 27 + Feito. Ficou "RX periapical 17" duas vezes e o total deu 30 € em vez de 20 €.</p><p><b>Proposta:</b> depois de Necessário, Feito ou condição, limpar a seleção de dentes e faces e manter o tratamento escolhido, que é o que costuma repetir-se.</p><p><b>Justificação:</b> evita faturação a dobrar sem ninguém dar por isso, o que pode acontecer várias vezes por dia. Só custa um clique a mais quando se quer o mesmo dente outra vez.</p><p class="f">public/js/odonto.js (add, #od-addc)</p></div></details>
+      <details class="item"><summary><span class="id">2</span><span class="t">Lembretes vão para sábado ou para um feriado<small>Agenda · Início</small></span><span class="tags"><span class="tag bug">bug</span><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> à sexta-feira (04/12) o botão diz "Lembretes para 05/12", um sábado. Na segunda 30/11 diz "01/12", que é feriado. Os pacientes do dia útil seguinte ficam sem lembrete.</p><p><b>Proposta:</b> usar o próximo dia de agenda que não seja feriado. A função de feriados já existe.</p><p><b>Justificação:</b> é a tarefa que fecha o dia na receção; evita faltas todas as sextas-feiras e vésperas de feriado.</p><p class="f">public/js/agenda.js (diaLembretes, lembretesDia), public/js/modulos.js</p></div></details>
+      <details class="item"><summary><span class="id">3</span><span class="t">Lembretes duplicados e remarcações sem lembrete<small>Comunicação</small></span><span class="tags"><span class="tag bug">bug</span><span class="tag">S–M</span></span></summary>
+        <div class="body"><p><b>Observado:</b> enviar duas vezes os lembretes de um dia com 13 marcações gerou 26 mensagens. O envio manual não fica registado, por isso o envio automático volta a mandar. Um paciente com 2 marcações no mesmo dia recebeu 2 SMS. Uma marcação remarcada depois do lembrete nunca mais volta a ser lembrada.</p><p><b>Proposta:</b></p><ul><li>registar a hora do envio;</li><li>o ecrã mostra "já lembrado às hh:mm" e não volta a selecionar essas marcações;</li><li>mudar a hora apaga o registo, para o lembrete voltar a sair;</li><li>uma só mensagem por paciente e por dia.</li></ul><p><b>Justificação:</b> os SMS custam dinheiro e os pacientes ficam incomodados. É um erro que se vê de fora da clínica.</p><p class="f">server.js (enviarMensagens, PUT marcacoes), public/js/agenda.js</p></div></details>
+      <details class="item"><summary><span class="id">4</span><span class="t">Valores em euros alinhados à esquerda em tudo o que se imprime<small>Fatura, recibo, orçamento, fecho de caixa, listagens</small></span><span class="tags"><span class="tag bug">bug</span><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> uma regra de CSS da impressão sobrepõe-se ao alinhamento à direita. Com "gráficos de fundo" ligado, o papel sai cinzento.</p><p><b>Proposta:</b> duas linhas de CSS.</p><p><b>Justificação:</b> é o que o paciente leva para casa e o que o contabilista lê.</p><p class="f">public/app.css</p></div></details>
+      <details class="item"><summary><span class="id">5</span><span class="t">Receção e médicos veem a faturação e as comissões dos colegas<small>Relatórios</small></span><span class="tags"><span class="tag bug">bug</span><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> a receção e a Dra. Ana veem "Faturação por médico e comissões" de todos. A listagem de comissões também está aberta a todos os perfis.</p><p><b>Proposta:</b> o administrador vê tudo, cada médico vê só os seus números, e a receção vê marcações, faltas e recebimentos, sem comissões.</p><p><b>Justificação:</b> são dados de remuneração de terceiros e um conflito interno provável. Não muda a decisão de a receção ver a ficha clínica.</p><p class="f">server.js (estatisticas, listagens), public/js/modulos.js</p></div></details>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">02</span>Agora: maior ganho pelo custo</h2>
+    <div class="card list">
+      <details class="item"><summary><span class="id">6</span><span class="t">Faturas certificadas pela AT através do InvoiceXpress<small>Faturação · o que falta para desligar o NoviGest</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag nova">nova</span><span class="tag">L</span></span></summary>
+        <div class="body"><p><b>Problema:</b> a app não é certificada. Ao desligar o NoviGest, a clínica fica sem forma legal de faturar ou tem de escrever cada documento duas vezes.</p><p><b>Lei:</b> Portaria 363/2010 (certificação); QR code obrigatório desde 01/01/2022 (DL 28/2019 e Portaria 195/2020); ATCUD obrigatório desde 01/01/2023. Segundo a Ordem dos Contabilistas, o ATCUD e o QR são responsabilidade do software certificado.</p><p><b>Proposta:</b></p><ul><li>Ao emitir, a app envia o documento à API do InvoiceXpress e guarda o número, o ATCUD e o PDF oficiais.</li><li>Um documento enviado duas vezes por engano não fica duplicado.</li><li>Sem internet, o documento fica "por certificar" e é reenviado depois, com um aviso a vermelho.</li><li>O SAF-T mensal para o contabilista sai do InvoiceXpress.</li></ul><p><b>Custo:</b> 24 a 43 €/mês sem IVA, com a API incluída em todos os planos (consultado a 29/11/2026). O Moloni e o Vendus são alternativas, com APIs mais limitadas.</p><p><b>O que não fazer:</b> certificar a própria app, ou gerar o SAF-T e o ATCUD cá dentro.</p><p class="f">módulo novo certificacao.js, server.js (documentos), db.js, public/js/financeiro.js</p></div></details>
+      <details class="item"><summary><span class="id">7</span><span class="t">Cópia de segurança automática todas as noites, com aviso de "última cópia"<small>Configuração · Início</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag">S–M</span></span></summary>
+        <div class="body"><p><b>Problema:</b> hoje a cópia é um download à mão e nada indica quando foi a última. Perder a base de dados significa perder fichas clínicas que a clínica é obrigada a guardar (RGPD, art. 32.º, n.º 1, al. c).</p><p><b>Proposta:</b></p><ul><li>O servidor grava o mesmo .zip todos os dias numa pasta à escolha (disco externo, NAS ou pasta sincronizada) e guarda as últimas 14 cópias.</li><li>A Configuração mostra "Última cópia: hoje 13:02 ✓".</li><li>O Início mostra um aviso vermelho ao administrador se a última cópia tiver mais de 2 dias.</li></ul><p><b>O que não fazer:</b> restaurar cópias a partir da interface. O procedimento manual fica documentado.</p><p class="f">server.js (backup, agendador), public/js/config.js, public/js/modulos.js</p></div></details>
+      <details class="item"><summary><span class="id">8</span><span class="t">Registo de quem abriu cada ficha<small>Ficha · Configuração → Registos</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag nova">nova</span><span class="tag">S–M</span></span></summary>
+        <div class="body"><p><b>Problema:</b> só ficam registadas as alterações. Abrir uma ficha não deixa rasto.</p><p><b>Lei:</b> Lei 58/2019, art. 29.º: "necessidade de conhecer" (n.º 1), rastreabilidade dos acessos (n.º 6) e "registo eletrónico dos acessos" (n.º 7 c). Pesa mais aqui, porque a receção vê a ficha inteira.</p><p><b>Proposta:</b> registar quem abre o resumo, a anamnese, as notas ou os ficheiros. Para o administrador, "Quem acedeu" na ficha (em "Mais ⋯"), para consultar e imprimir, e filtros por utilizador, paciente e data nos Registos.</p><p><b>Justificação:</b> são cerca de 1.500 linhas por dia, nada para a base de dados. Sem isto, um pedido do paciente ou da CNPD fica sem resposta.</p><p><b>O que não fazer:</b> registar listas e pesquisas.</p><p class="f">server.js, db.js, public/js/pacientes.js, public/js/config.js</p></div></details>
+      <details class="item"><summary><span class="id">9</span><span class="t">Botão "Confirmou" nas marcações dos próximos dias<small>Agenda · Início</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> a lista de amanhã mostra "Presente" e "Faltou", que não fazem sentido antes do dia. Passar uma marcação a Confirmada custa 4 cliques, umas 13 vezes por dia.</p><p><b>Proposta:</b> nas datas futuras, mostrar só "Confirmou". "Presente" e "Faltou" ficam para o próprio dia.</p><p><b>Ganho:</b> cerca de 52 cliques passam a 13 por dia, e deixa de ser possível marcar "Presente" amanhã por engano.</p><p class="f">public/js/agenda.js (estadoRapido)</p></div></details>
+      <details class="item"><summary><span class="id">10</span><span class="t">"Anular" depois de Presente/Faltou<small>Início · Agenda</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> no tablet, "Presente" e "Faltou" estão a cerca de 4 px um do outro. Corrigir um engano custa 4 cliques, e o aviso diz apenas "Estado atualizado".</p><p><b>Proposta:</b> o aviso diz "Rita Sousa: Faltou" e tem um botão [Anular] durante 6 segundos.</p><p><b>Justificação:</b> as diretrizes de interface da Apple preferem desfazer a pedir confirmação. Evita faltas falsas nas estatísticas.</p><p class="f">public/js/core.js (aviso com ação), public/js/agenda.js</p></div></details>
+      <details class="item"><summary><span class="id">11</span><span class="t">Novo paciente: aviso de ficha duplicada e campos pela ordem do telefonema<small>Pacientes</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b></p><ul><li>Criar "Rita Sousa" com o mesmo telemóvel gerou um segundo processo sem qualquer aviso.</li><li>O formulário abre no Título e são precisos 11 Tab até ao telemóvel.</li><li>Pesquisar por um número de telefone e escolher "Criar paciente" põe o número no campo do nome.</li></ul><p><b>Proposta:</b></p><ul><li>Antes de gravar, avisar "Já existe: Rita Sousa n.º 3 · Abrir", procurando pelo NIF ou pelo telemóvel com nome parecido.</li><li>Ordem dos campos: Nome, Telemóvel, NIF, E-mail.</li><li>Uma pesquisa só com algarismos preenche o telemóvel ou o NIF.</li></ul><p><b>Justificação:</b> fichas duplicadas partem a conta corrente e o histórico clínico, o que é um risco clínico. Ao telefone poupa 11 teclas.</p><p class="f">public/js/pacientes.js, public/js/core.js, server.js</p></div></details>
+      <details class="item"><summary><span class="id">12</span><span class="t">Retirar um "Feito" com um clique<small>Consulta</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> corrigir um "Feito" por engano custa 4 ações e scroll, pelo Histórico do dente.</p><p><b>Proposta:</b> um botão × nas linhas de "Feito nesta consulta" que ainda não foram faturadas.</p><p><b>Justificação:</b> as ações comuns devem desfazer-se sem diálogos de confirmação.</p><p class="f">public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">13</span><span class="t">"Seguinte: 11:00 João Pereira · Presente" no topo da consulta<small>Consulta</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> para passar ao doente seguinte, o médico volta à agenda e não sabe se ele já chegou. Isto acontece 15 a 25 vezes por dia.</p><p><b>Proposta:</b> mostrar o doente seguinte desse médico, com o estado. Um clique abre a consulta dele.</p><p class="f">public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">14</span><span class="t">Anamnese com data na consulta, e um botão "Sem alterações"<small>Consulta · alertas</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> a consulta mostra os alertas marcados, mas não a data da anamnese nem o texto da medicação. Por exemplo, varfarina escrita na medicação sem a caixa "Anticoagulantes" marcada não aparece. O aviso "Anamnese por preencher" só aparece na ficha.</p><p><b>Proposta:</b> uma linha "Anamnese de 12/03/2024 · Medicação: …" que fica vermelha se tiver mais de 12 meses ou se nunca foi preenchida. O botão "Sem alterações" regista que foi revista hoje.</p><p><b>Justificação:</b> o risco clínico é alto, por exemplo a anticoagulação ou os bifosfonatos antes de uma extração. Fica também a prova de que a anamnese foi revista.</p><p class="f">public/js/anamnese.js, public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">15</span><span class="t">O que falta fazer no dente selecionado, no topo do painel<small>Consulta</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p><b>Observado:</b> a 1366 px de largura, o plano "por fazer" começa abaixo da dobra.</p><p><b>Proposta:</b> com um dente selecionado, mostrar as linhas por fazer desse dente, cada uma com um botão [Feito].</p><p><b>Ganho:</b> o caso mais comum nas consultas de seguimento faz-se em 2 cliques e sem scroll.</p><p class="f">public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">16</span><span class="t">Recibo e fecho de caixa próprios para imprimir<small>Faturação · impressão</small></span><span class="tags"><span class="tag">S–M</span></span></summary>
+        <div class="body"><p><b>Observado:</b> o recibo usa o modelo da fatura, com colunas vazias e um "Base tributável / IVA 0,00 €" que engana. O fecho de caixa mistura recibos com faturas, não tem totais por meio de pagamento e não tem onde registar a contagem da gaveta.</p><p><b>Proposta:</b></p><ul><li>Recibo: "Recebemos de X a quantia de Y, referente à FT…", com o meio de pagamento e uma linha de assinatura.</li><li>Fecho de caixa: totais por meio de pagamento, um campo "Numerário contado" que calcula a diferença, e rubrica.</li><li>O texto de isenção do IVA passa a sair uma vez em vez de duas.</li></ul><p class="f">public/js/financeiro.js (docHTML, fecho de caixa)</p></div></details>
+      <details class="item"><summary><span class="id">17</span><span class="t">Painel do mês no Início, para o administrador<small>Início</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">M</span></span></summary>
+        <div class="body"><p><b>Observado:</b> para saber quanto faturou, quem deve, as faltas e o stock baixo, o dono precisa de cerca de 7 cliques em 3 ecrãs. Nenhum número diz se o valor é bom ou mau.</p><p><b>Proposta:</b> 4 números com comparação com o mesmo período do mês anterior:</p><ul><li>faturado este mês;</li><li>em dívida (com ligação para a lista de devedores);</li><li>faltas do mês;</li><li>stock abaixo do mínimo.</li></ul><p>Calcular os 4 números leva 4 ms.</p><p><b>Justificação:</b> as respostas passam a estar à vista ao abrir a app, sem cliques. Segue a skill dataviz: número com comparação em vez de gráfico.</p><p><b>O que não fazer:</b> gráficos no Início ou metas configuráveis.</p><p class="f">public/js/modulos.js, server.js (dashboard)</p></div></details>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">03</span>Próximo</h2>
+    <div class="card list">
+      <details class="item"><summary><span class="id">18</span><span class="t">"Cobrar 85 €", "dívida" e "1.ª consulta" na lista de hoje<small>Início</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">M</span></span></summary>
+        <div class="body"><p>Hoje, cobrar um tratamento que o médico não faturou custa cerca de 7 cliques e 7 teclas, e só acontece se a receção souber que há o que cobrar. A proposta mostra estes sinais ao lado de cada paciente; "Cobrar" abre logo o documento com os tratamentos feitos. Passa a 4 cliques, e nenhum paciente sai da clínica com tratamentos por cobrar sem a receção saber. O NoviGest e o Dentrix mostram isto na lista do dia.</p><p class="f">server.js (dashboard), public/js/modulos.js</p></div></details>
+      <details class="item"><summary><span class="id">19</span><span class="t">Modelos de nota por tratamento<small>Notas</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">S</span></span></summary>
+        <div class="body"><p>Um campo "Modelo de nota" em cada tratamento, por exemplo "Anestesia articaína 4% 1:100k ×1, isolamento relativo, compósito A2…". Ao marcar "Feito", a nota vazia é pré-preenchida para o médico editar. Poupa 30 a 60 segundos por consulta e deixa a anestesia e os materiais documentados. Um campo chega; não é preciso um gestor de modelos.</p><p class="f">db.js, public/js/config.js, public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">20</span><span class="t">RX no histórico do dente e "Anexar" a partir da consulta<small>Ficheiros · odontograma</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">M</span></span></summary>
+        <div class="body"><p>Os ficheiros já guardam o dente, mas o painel do dente não os mostra. Anexar um RX tirado na cadeira obriga a sair da consulta, pelo menos 6 ações. A proposta mostra as miniaturas dos RX no Histórico do dente e um botão "Anexar" com o dente já preenchido; Ctrl+V cola a imagem copiada do programa do sensor. Cumpre o critério do PRODUCT.md: "o médico encontra o histórico do dente sem procurar".</p><p class="f">public/js/odonto.js, public/js/anexos.js</p></div></details>
+      <details class="item"><summary><span class="id">21</span><span class="t">Condições do dente em botões visíveis<small>Odontograma · primeira consulta</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>Hoje "Registar condição" está num painel fechado e numa lista: cerca de 6 ações por achado. A proposta mostra botões (Cárie, Restauração, Ausente, Coroa, Endo, Implante) que registam logo nos dentes selecionados. Fica em 2 ações por achado, cerca de 40 cliques a menos num doente novo.</p><p class="f">public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">22</span><span class="t">Notas clínicas com adenda, em vez de apagar<small>Notas</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag">S–M</span></span></summary>
+        <div class="body"><p>Hoje o administrador apaga notas de vez e o texto perde-se. O processo clínico deve ser conservado (Lei 12/2005, a confirmar com quem acompanha a regulação da clínica). A proposta acrescenta "Acrescentar adenda", com data e autor, e, para o administrador, "Anular com motivo": o texto fica, riscado. Deixa de haver apagamento físico.</p><p class="f">server.js, db.js, public/js/pacientes.js, public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">23</span><span class="t">Consentimento informado por tratamento<small>Consulta · Ficheiros</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag nova">nova</span><span class="tag">M</span></span></summary>
+        <div class="body"><p>Um campo "Requer consentimento" nos tratamentos (extração, implante, cirurgia). Ao registar um desses tratamentos, aparece "Imprimir consentimento", já preenchido com o doente, o ato, o dente e o médico. Se o ato for feito sem um anexo "Consentimento", aparece um aviso vermelho. A assinatura é feita em papel, que depois se digitaliza. A norma DGS 015/2013 deve ser confirmada.</p><p class="f">db.js, public/js/config.js, public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">24</span><span class="t">"Marcar próxima" com intervalos rápidos<small>Consulta</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>Botões "+1 sem · +2 sem · +1 mês · +6 meses" que procuram vaga a partir dessa data, com o mesmo médico e a duração do próximo tratamento do plano. Em alternativa, "Indicar à receção" põe o pedido na lista de espera.</p><p class="f">public/js/odonto.js, public/js/agenda.js</p></div></details>
+      <details class="item"><summary><span class="id">25</span><span class="t">Periodontograma avança sozinho depois de cada algarismo<small>Perio</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>Um exame completo tem 384 valores e hoje cada um precisa de Enter. Um algarismo válido passa ao local seguinte; valores de 10 ou mais continuam a escrever-se com Enter. Poupa cerca de 384 teclas por exame.</p><p class="f">public/js/perio.js</p></div></details>
+      <details class="item"><summary><span class="id">26</span><span class="t">Estado da prótese na consulta e na marcação<small>Próteses</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>Exemplo: "Coroa 21 · no laboratório · prevista 06/12", a vermelho se estiver atrasada e a azul quando já foi recebida. Evita chamar o doente para cimentar uma coroa que ainda não chegou.</p><p class="f">server.js (resumo), public/js/odonto.js</p></div></details>
+      <details class="item"><summary><span class="id">27</span><span class="t">Configuração agrupada<small>Configuração</small></span><span class="tags"><span class="tag">S–M</span></span></summary>
+        <div class="body"><p>São 19 separadores em 2 a 3 linhas. A proposta usa uma coluna lateral com 6 grupos, como nas Listagens: Clínica, Equipa e acessos, Tratamentos e faturação, Fichas, Mensagens, Dados. Na primeira semana, faz a diferença entre o administrador se orientar sozinho ou ter de pedir ajuda.</p><p class="f">public/js/config.js</p></div></details>
+      <details class="item"><summary><span class="id">28</span><span class="t">Consentimento separado para lembretes e para campanhas<small>Ficha · Comunicação</small></span><span class="tags"><span class="tag lei">lei</span><span class="tag">M</span></span></summary>
+        <div class="body"><p>Hoje "Aceita SMS" e "Aceita e-mail" vêm marcados por omissão e autorizam também os envios de aniversário e de revisão. As comunicações comerciais exigem consentimento prévio (RGPD, art. 7.º; Lei 41/2004, art. 13.º-A). A proposta separa "Lembretes de consultas", marcado, de "Aniversário e campanhas", desmarcado e com data e utilizador; a Comunicação passa a usar o segundo; e há uma declaração de consentimento para imprimir. Os pacientes atuais ficam todos desmarcados para campanhas: é a pergunta 5.</p><p class="f">db.js, server.js, public/js/pacientes.js, public/js/modulos.js</p></div></details>
+      <details class="item"><summary><span class="id">29</span><span class="t">Estatísticas mais claras e há quanto tempo cada um deve<small>Relatórios · Faturação</small></span><span class="tags"><span class="tag">S–M</span></span></summary>
+        <div class="body"><p>Com o filtro "Este mês", o gráfico "Faturação mensal" mostra uma única barra. Passa a mostrar sempre os últimos 12 meses. "Em dívida" passa a indicador próprio, com ligação. A lista de devedores ganha as colunas "Documento mais antigo" e "Dias", com vermelho a partir de 60 dias. A cobrança faz-se por antiguidade.</p><p class="f">public/js/modulos.js, public/js/financeiro.js, server.js</p></div></details>
+      <details class="item"><summary><span class="id">30</span><span class="t">"Presente há 12 min" na lista de hoje<small>Início · Agenda</small></span><span class="tags"><span class="tag nova">nova</span><span class="tag">S</span></span></summary>
+        <div class="body"><p>Ver quem está à espera há muito tempo é uma pergunta diária, da receção e dos médicos. O valor é calculado a partir da hora em que o paciente foi marcado como presente, sem colunas novas.</p><p class="f">public/js/modulos.js, public/js/agenda.js</p></div></details>
+      <details class="item"><summary><span class="id">31</span><span class="t">Remarcar com a opção "Avisar o paciente por SMS"<small>Agenda</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>Ao arrastar ou remarcar uma consulta, o paciente não é avisado. A confirmação passa a ter uma caixa "Avisar o paciente (SMS)", já marcada se o paciente aceita SMS.</p><p class="f">public/js/agenda.js</p></div></details>
+      <details class="item"><summary><span class="id">32</span><span class="t">Alertas de stock coerentes<small>Início · Stocks</small></span><span class="tags"><span class="tag">S</span></span></summary>
+        <div class="body"><p>No Início o alerta de stock está em âmbar, quando na app o alerta é vermelho. A ligação abre a lista sem filtro: o Início conta 3 alertas e a lista mostra 9 linhas. A proposta usa a mesma regra nos dois sítios, abre a lista já filtrada e põe o "abaixo do ideal" a cinzento.</p><p class="f">public/js/modulos.js, public/app.css</p></div></details>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">04</span>Talvez, se houver pedido concreto</h2>
+    <div class="card list">
+      <details class="item"><summary><span class="id">33</span><span class="t">Barra de ação fixa no tablet quando há dentes selecionados</span><span class="tags"><span class="tag">M</span></span></summary><div class="body"><p>Hoje, no tablet, é preciso descer cerca de 470 px até Necessário/Feito. A barra fixa mostraria a seleção e os dois botões.</p></div></details>
+      <details class="item"><summary><span class="id">34</span><span class="t">Aviso quando as faces não batem com o tratamento</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>Por exemplo, 2 faces registadas com "Restauração 1 face". Hoje o preço fica errado sem ninguém dar por isso.</p></div></details>
+      <details class="item"><summary><span class="id">35</span><span class="t">Comparar dois RX do mesmo dente lado a lado</span><span class="tags"><span class="tag">M</span></span></summary><div class="body"><p>Útil antes e depois de uma endodontia. Só depois da proposta 20.</p></div></details>
+      <details class="item"><summary><span class="id">36</span><span class="t">Ligação para a PEM e campo "Medicação prescrita"</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>Um botão abre o portal da PEM (o médico entra com Cartão de Cidadão, Chave Móvel ou cartão da Ordem). Assim o histórico do que foi prescrito não se perde quando sair o NoviGest. Depende da pergunta 4.</p></div></details>
+      <details class="item"><summary><span class="id">37</span><span class="t">Revisões a 6 ou 12 meses</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>A lista de revisões tem hoje 12 meses fixos, mas a higiene é semestral.</p></div></details>
+      <details class="item"><summary><span class="id">38</span><span class="t">Anamnese e consentimento preenchidos pelo paciente no tablet, à chegada</span><span class="tags"><span class="tag nova">nova</span><span class="tag">M</span></span></summary><div class="body"><p>É a funcionalidade de que mais se fala nos concorrentes (noviQuest, Dentally, Open Dental). Só vale a pena se o papel for de facto um problema.</p></div></details>
+      <details class="item"><summary><span class="id">39</span><span class="t">Nota de encomenda ao fornecedor e revisões enviadas automaticamente</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>Só se a clínica usava estas funções no NoviGest. As revisões automáticas exigem o consentimento da proposta 28.</p></div></details>
+      <details class="item"><summary><span class="id">40</span><span class="t">Cheque-dentista</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>Os atos lançam-se no portal SISO da SPMS. Na app basta um meio de pagamento "Cheque-dentista", a entidade SNS e o número do cheque. Depende da pergunta 3.</p></div></details>
+      <details class="item"><summary><span class="id">41</span><span class="t">Escala tipográfica mais curta</span><span class="tags"><span class="tag">S</span></span></summary><div class="body"><p>Hoje há cerca de 20 tamanhos de letra e 163 estilos escritos à mão. A proposta usa 5 tamanhos, aplicados só nos ecrãs em que já se mexer.</p></div></details>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">05</span>Considerado e rejeitado</h2>
+    <div class="card box">
+      <ul class="rej">
+        <li><b>Certificar a própria app, ou gerar o SAF-T e o ATCUD cá dentro.</b> Exige um processo junto da AT; o InvoiceXpress faz isso por 24 a 43 €/mês.</li>
+        <li><b>Passar receitas dentro da app.</b> Exige credenciação da SPMS e manutenção constante. A ligação à PEM dá o essencial.</li>
+        <li><b>Marcação online, app do paciente, pagamentos online, SMS nos dois sentidos, WhatsApp.</b> Obrigariam a pôr o servidor da clínica na internet. A receção marca por telefone em segundos, e o botão "Confirmou" resolve as confirmações.</li>
+        <li><b>Ditado ou IA nas notas.</b> Enviaria dados de saúde para a nuvem. Os modelos de nota dão quase o mesmo ganho.</li>
+        <li><b>Cruzar alergias com medicamentos sem base de dados de medicamentos.</b> Daria uma falsa sensação de segurança.</li>
+        <li><b>Assinatura desenhada no ecrã.</b> Juridicamente mais fraca do que o papel digitalizado.</li>
+        <li><b>Painel de gráficos, metas configuráveis, mapas de calor.</b> As respostas do dono cabem em 4 números com comparação (proposta 17).</li>
+        <li><b>Animações na agenda, nos dentes e nos estados.</b> São ações repetidas centenas de vezes por dia; a regra é não as animar.</li>
+        <li><b>Restaurar cópias pela interface.</b> É raro e perigoso. Fica o procedimento manual.</li>
+        <li><b>Livro de reclamações dentro da app.</b> É uma plataforma pública; a clínica só tem de estar registada e de o divulgar.</li>
+        <li><b>Apagar fichas antigas automaticamente.</b> Não há prazo legal fixo e a Ordem dos Médicos recomenda guardar 20 anos. A regra atual, de não apagar pacientes, está certa.</li>
+        <li><b>Assistente de passos no Novo paciente, quiosque de check-in, arrastar da lista de espera.</b> Cada um custa mais do que poupa: a ordem dos campos resolve o primeiro, e o check-in e o marcar a partir da lista de espera já custam 1 e 2 cliques.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">06</span>Como foi feito e limites</h2>
+    <div class="card box">
+      <p>Cada análise usou a app no browser, com dados de demonstração, como receção, médica ou administrador, a 1366×768, 1920×1080 e 1024×768. As capturas e as medições estão guardadas na pasta de trabalho da sessão. Os ecrãs abrem em 5 a 95 ms, por isso a velocidade não é o problema: o que custa são os passos.</p>
+      <p><b>Limites:</b></p><ul><li>Os dados do NoviGest vêm do folheto da Tactis de 2023, porque o site deles não respondeu.</li><li>As referências à Lei 12/2005 e à norma DGS 015/2013 devem ser confirmadas por quem acompanha a regulação da clínica.</li><li>Não foi confirmado o acesso dos médicos dentistas privados à PEM nem ao SISO.</li><li>A impressão foi vista em simulação no browser, não em papel.</li><li>Os dados de demonstração têm 12 pacientes, por isso não houve comparação real entre meses.</li></ul>
+    </div>
+  </section>
+</div>
