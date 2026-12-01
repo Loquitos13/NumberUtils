@@ -18,6 +18,8 @@ try { pw = require('playwright'); } catch {
 // Problemas conhecidos da aplicação: são verificados e reportados, mas não falham a execução.
 // Quando um destes passar a "ok", retire-o daqui.
 const CONHECIDOS = {
+  'Médico: marcar com colega não atribuído → 409 legível no modal': 'F4/F8 por juntar',
+  'Médico: agenda esbate marcações de pacientes não atribuídos': 'F4/F8 por juntar',
 };
 
 // ---------- servidor ----------
@@ -79,7 +81,7 @@ async function main() {
     while (Date.now() < fim) { vistos.push(...await toasts()); const t = vistos.find(x => re.test(x.t)); if (t) return t; await page.waitForTimeout(50); }
     throw new Error(`sem toast ${re} (vistos: ${JSON.stringify(vistos.map(x => x.t))})`);
   };
-  const ativo = () => page.evaluate(() => { const a = document.activeElement; return { tag: a?.tagName, id: a?.id, name: a?.name || '', txt: (a?.textContent || '').trim().slice(0, 40), cls: a?.className || '', inModal: !!a?.closest('.modal-bg'), act: a?.dataset?.act || '', sel: a?.dataset?.sel || '' }; });
+  const ativo = (pg = page) => pg.evaluate(() => { const a = document.activeElement; return { tag: a?.tagName, id: a?.id, name: a?.name || '', txt: (a?.textContent || '').trim().slice(0, 40), cls: a?.className || '', inModal: !!a?.closest('.modal-bg'), act: a?.dataset?.act || '', sel: a?.dataset?.sel || '' }; });
   // carrega Tab até pred(elemento ativo) ser verdadeiro; devolve n.º de Tabs
   const tabAte = async (pred, max = 80, tecla = 'Tab') => { for (let i = 1; i <= max; i++) { await page.keyboard.press(tecla); if (pred(await ativo())) return i; } throw new Error(`não alcançável com ${tecla} em ${max} toques (foco em ${JSON.stringify(await ativo())})`); };
   const fecharModais = () => page.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
@@ -458,6 +460,159 @@ async function main() {
       assert.equal(maus.length, 0, `${maus.length}/${total} alvos pequenos, ex.: ${maus.slice(0, 3).join(' | ')}`);
     });
     await page.setViewportSize({ width: 1366, height: 768 });
+
+    // ---------- atribuição médico↔paciente (sessões próprias: a do admin fica intacta) ----------
+    // sessão noutro contexto do browser; erros = consola/pageerror dessa sessão (os 403 ficam à parte)
+    const sessao = async login => {
+      const c = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'pt-PT' });
+      const pg = await c.newPage(); const s = { c, pg, erros: [], r403: [], logado: false };
+      pg.on('pageerror', e => s.erros.push('pageerror ' + e.message));
+      pg.on('console', m => {
+        if (m.type() !== 'error') return;
+        if (/status of 403/.test(m.text())) return s.r403.push(m.location()?.url || '');
+        if (!s.logado && /401/.test(m.text())) return;
+        s.erros.push(m.text());
+      });
+      let pend = 0; pg.on('request', () => pend++); pg.on('requestfinished', () => pend--); pg.on('requestfailed', () => pend--);
+      s.idle = async () => { for (let calmo = 0, i = 0; calmo < 3 && i < 100; i++) { await pg.waitForTimeout(50); calmo = pend <= 0 ? calmo + 1 : 0; } };
+      s.nav = async h => { await pg.evaluate(h => { location.hash = h; }, h); await s.idle(); };
+      await pg.goto(base + '/');
+      await pg.fill('#login-form input[name=login]', login); await pg.fill('#login-form input[name=password]', login);
+      await pg.press('#login-form input[name=password]', 'Enter');
+      await pg.waitForSelector('#app:not(.hidden)'); s.logado = true; await s.idle();
+      return s;
+    };
+    const rec = await sessao('rececao'), ana = await sessao('ana');
+    try {
+      const anaMed = await ana.pg.evaluate(() => App.user.medico_id);
+      const daAna = await ana.pg.evaluate(() => GET('pacientes?limit=1000&ativos=0'));
+      const idsAna = new Set(daAna.map(p => p.id));
+      // paciente só de outros médicos (escolhido pela API do admin) e um da ana, cada um com uma marcação hoje no horário da ana
+      const alheio = (await page.evaluate(() => GET('pacientes?limit=1000&ativos=1'))).find(p => !idsAna.has(p.id));
+      const meu = daAna.find(p => p.ativo);
+      assert.ok(alheio && meu, 'demo sem paciente alheio ou sem paciente da ana');
+      const [mAlheia, mMinha] = await page.evaluate(async ([a, b, med]) => {
+        const marca = (pid, h, f) => POST('marcacoes', { paciente_id: pid, medico_id: med, inicio: `${isoDate()}T${h}`, fim: `${isoDate()}T${f}`, forcar: true });
+        const r = [await marca(a, '17:00', '17:20'), await marca(b, '17:30', '17:50')];
+        await DEL(`pacientes/${a}/medicos/${med}`); // a marcação com a ana atribuiu-o: retira-se, a marcação fica na agenda dela
+        return r.map(x => x.id);
+      }, [alheio.id, meu.id, anaMed]);
+
+      await check('Receção: atribuir 2.º médico com motivo e retirar (ficha)', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        await pg.click('#pf-medicos'); await pg.waitForSelector(`${modalTopo} select[name=medico_id]`);
+        const op = await pg.locator(`${modalTopo} select[name=medico_id] option:not([value=""]):not([value="${anaMed}"])`).first();
+        const [mid, nome] = [await op.getAttribute('value'), (await op.innerText()).trim()]; assert.ok(mid, 'sem 2.º médico');
+        await pg.selectOption(`${modalTopo} select[name=medico_id]`, mid);
+        await pg.fill(`${modalTopo} input[name=motivo]`, 'Ortodontia e2e');
+        await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
+        assert.match(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'não aparece na lista do modal');
+        await pg.keyboard.press('Escape'); await rec.idle();
+        const cab = await pg.locator('#view .card').first().innerText();
+        assert.ok(cab.includes(nome) && cab.includes('Ortodontia e2e'), `cabeçalho sem "${nome} (Ortodontia e2e)": ${cab.slice(0, 200)}`);
+        await pg.click('#pf-medicos'); await pg.waitForSelector('#am-lista');
+        await pg.click(`#am-lista [data-ret="${mid}"]`); await rec.idle();
+        assert.doesNotMatch(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'Retirar não tirou da lista');
+        await pg.keyboard.press('Escape'); await rec.idle();
+        assert.doesNotMatch(await pg.locator('#view .card').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
+        return `${nome} (Ortodontia e2e) atribuído e retirado`;
+      });
+
+      await check('Teclado: modal "Médicos do paciente" prende o foco, tem rótulos, Esc fecha', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        await pg.focus('#pf-medicos'); await pg.keyboard.press('Enter'); await pg.waitForSelector(`${modalTopo} select[name=medico_id]`); await pg.waitForTimeout(60);
+        for (let i = 0; i < 20; i++) { await pg.keyboard.press('Tab'); const a = await ativo(pg); assert.ok(a.inModal, `ao ${i + 1}.º Tab o foco saiu do modal (${a.tag}#${a.id})`); }
+        const semRotulo = await pg.evaluate(s => [...document.querySelectorAll(`${s} input:not([type=hidden]), ${s} select, ${s} button`)]
+          .filter(e => !(e.labels?.length || e.getAttribute('aria-label') || e.textContent.trim())).map(e => e.name || e.outerHTML.slice(0, 40)), modalTopo);
+        assert.deepEqual(semRotulo, [], 'sem rótulo');
+        assert.ok(await pg.evaluate(s => document.querySelector(s + ' [role=dialog]').getAttribute('aria-labelledby'), modalTopo), 'diálogo sem título acessível');
+        await pg.keyboard.press('Escape');
+        assert.equal(await pg.locator('.modal-bg').count(), 0, 'Esc não fechou');
+        assert.equal((await ativo(pg)).id, 'pf-medicos', 'o foco não voltou a "Atribuir…"');
+        return '20 Tabs no modal, campos com rótulo, Esc fecha e devolve o foco';
+      });
+
+      await check('Médico: "Os meus pacientes" lista só os atribuídos', async () => {
+        const { pg } = ana; await ana.nav('#/pacientes');
+        assert.equal(await pg.locator('#view h1').innerText(), 'Os meus pacientes');
+        const api = (await pg.evaluate(() => GET('pacientes?limit=500&ativos=1'))).map(p => p.nome).sort();
+        const ecra = (await pg.locator('#pl-res tbody tr td:nth-child(2) b').allInnerTexts()).sort();
+        assert.deepEqual(ecra, api, 'a lista do ecrã difere da API');
+        assert.ok(!ecra.includes(alheio.nome), `mostra ${alheio.nome}`);
+        return `${ecra.length} pacientes (igual à API), sem ${alheio.nome}`;
+      });
+
+      await check('Médico: Ctrl+K não encontra paciente de outro médico', async () => {
+        const { pg } = ana; await ana.nav('#/inicio');
+        await pg.keyboard.press('Control+k');
+        const resp = pg.waitForResponse(r => /\/api\/pacientes\?limit=15/.test(r.url()));
+        await pg.keyboard.type(alheio.nome); const r = await (await resp).json(); await ana.idle();
+        const nomes = await pg.locator('#topbar .ac-list b').allInnerTexts();
+        await pg.keyboard.press('Escape'); await pg.evaluate(() => { document.querySelector('#global-search').value = ''; });
+        assert.equal(r.length, 0, `a API devolveu ${r.map(p => p.nome).join(', ')}`);
+        assert.ok(!nomes.includes(alheio.nome), 'aparece na lista');
+        return `"${alheio.nome}": 0 resultados`;
+      });
+
+      const aviso = async () => {
+        const { pg } = ana; await pg.waitForSelector('#view h1');
+        const txt = await pg.locator('#view').innerText();
+        assert.match(txt, /não lhe está atribuído/, 'sem aviso amigável: ' + txt.slice(0, 120));
+        assert.doesNotMatch(txt, /Erro \d{3}|Forbidden|undefined|\[object/, 'erro técnico no ecrã');
+        assert.equal(await pg.locator('#view .alert.danger').count(), 0, 'mostrado como erro');
+      };
+      await check('Médico: ficha de paciente não atribuído → aviso amigável (só o 403 esperado)', async () => {
+        ana.r403.length = 0; ana.erros.length = 0;
+        await ana.nav(`#/paciente/${alheio.id}`); await aviso();
+        assert.ok(ana.r403.length >= 1 && ana.r403.every(u => u.includes(`/pacientes/${alheio.id}/`)), `403 inesperados: ${ana.r403.join(', ')}`);
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return `"${await ana.pg.locator('#view h1').innerText()}"`;
+      });
+
+      const evAgenda = async id => { await ana.nav('#/inicio'); await ana.nav('#/agenda'); const ev = ana.pg.locator(`#ag-body .ev[data-id="${id}"]`); await ev.scrollIntoViewIfNeeded(); return ev; };
+      await check('Médico: agenda — marcação de paciente não atribuído não abre a consulta', async () => {
+        ana.r403.length = 0;
+        await (await evAgenda(mAlheia)).click(); await ana.idle(); await aviso();
+        assert.equal(await ana.pg.locator('#view #cs-body, #view .odonto').count(), 0, 'abriu a consulta');
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return 'aviso em vez da consulta';
+      });
+      await check('Médico: agenda esbate marcações de pacientes não atribuídos', async () => {
+        const ev = await evAgenda(mAlheia);
+        const r = await ev.evaluate(e => ({ op: Number(getComputedStyle(e).opacity), dis: e.getAttribute('aria-disabled') }));
+        assert.ok(r.op < 1 || r.dis === 'true', `marcação com aspeto normal (opacity ${r.op})`);
+      });
+      await check('Médico: agenda — a sua consulta abre', async () => {
+        await (await evAgenda(mMinha)).click(); await ana.idle();
+        assert.equal(await ana.pg.evaluate(() => location.hash), '#/consulta/' + mMinha);
+        assert.match(await ana.pg.locator('#view').innerText(), new RegExp(meu.nome), 'consulta sem o nome do paciente');
+        assert.doesNotMatch(await ana.pg.locator('#view').innerText(), /não lhe está atribuído/);
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return meu.nome;
+      });
+
+      await check('Médico: marcar com colega não atribuído → 409 legível no modal', async () => {
+        const { pg } = ana;
+        const colega = await pg.evaluate(async pid => { const p = await GET(`pacientes/${pid}/resumo`); const tem = new Set(p.medicos.map(m => m.medico_id));
+          return L().medicos.find(m => m.ativo && !tem.has(m.id))?.id; }, meu.id);
+        assert.ok(colega, 'sem colega livre');
+        await ana.nav('#/agenda'); await pg.evaluate(([p, m]) => openMarcacao({ paciente: p, medico_id: m, hora: '21:00' }), [{ id: meu.id, nome: meu.nome }, colega]);
+        await pg.waitForSelector(`${modalTopo} select[name=medico_id]`);
+        assert.equal(await pg.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id), 'paciente não pré-preenchido');
+        const resp = pg.waitForResponse(r => /\/api\/marcacoes$/.test(r.url()) && r.request().method() === 'POST');
+        await pg.locator(`${modalTopo} footer button.primary`).click();
+        let st = (await resp).status(); await ana.idle();
+        if (st === 409 && await pg.locator('.modal-bg').count() > 1 && /mesmo assim/.test(await pg.locator(`${modalTopo} footer`).innerText())) { // conflito de horário → forçar
+          const r2 = pg.waitForResponse(r => /\/api\/marcacoes$/.test(r.url()) && r.request().method() === 'POST');
+          await pg.locator(`${modalTopo} footer button.primary`).click(); st = (await r2).status(); await ana.idle();
+        }
+        const txt = (await pg.evaluate(() => [...document.querySelectorAll('.modal-bg, .toast')].map(e => e.innerText).join(' ')));
+        await pg.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
+        assert.equal(st, 409, `estado ${st} (gravou a marcação com um médico sem o paciente)`);
+        assert.match(txt, /não tem este paciente atribuído/, 'mensagem não visível');
+        return '409 com a mensagem no ecrã';
+      });
+    } finally { await rec.c.close(); await ana.c.close(); }
 
     // ---------- robustez ----------
     await check('Robustez: voltar/avançar funciona', async () => {
