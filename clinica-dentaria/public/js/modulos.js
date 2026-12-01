@@ -256,7 +256,7 @@ route('comunicacao', async (view, [sub = 'aniversarios']) => {
   }
   const modelos = ativos(L().sms_modelos);
   const mdef = modelos.find(m => m.nome === modeloNome) || modelos[0];
-  body.insertAdjacentHTML('beforeend', `${table(rows, [{ h: '', f: r => `<input type="checkbox" data-p="${r.id}" checked>` }, { h: 'Paciente', f: r => `<a href="#/paciente/${r.id}">${esc(r.nome)}</a>` },
+  body.insertAdjacentHTML('beforeend', `${table(rows, [{ h: '', f: r => `<input type="checkbox" data-p="${r.id}" checked aria-label="Enviar a ${esc(r.nome)}">` }, { h: 'Paciente', f: r => `<a href="#/paciente/${r.id}">${esc(r.nome)}</a>` },
     { h: sub === 'aniversarios' ? 'Aniversário' : 'Info', f: r => r.data_nasc ? `${fmtDate(r.data_nasc).slice(0, 5)} (${idade(r.data_nasc) + (r.data_nasc.slice(5) > isoDate().slice(5) ? 1 : 0)} anos)` : esc(r.info) },
     { h: 'Telemóvel', f: r => esc(r.telemovel) }], { empty: 'Nenhum paciente encontrado' })}
     ${rows.length ? `<div class="row end" style="margin-top:10px"><button class="primary" id="cm-send">Enviar mensagem aos selecionados</button></div>` : ''}`);

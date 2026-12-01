@@ -92,6 +92,9 @@ async function main() {
     await page.fill('#login-form input[name=password]', 'admin');
     await page.press('#login-form input[name=password]', 'Enter');
     await page.waitForSelector('#app:not(.hidden)'); logado = true; await idle();
+    // se hoje for feriado fixo (ex.: 1/12), desativa-o nesta base temporária: os fluxos marcam para hoje
+    if (await page.evaluate(async () => { const md = isoDate().slice(5); const fs = (await GET('t/feriados')).filter(f => f.ativo && f.data === md);
+      for (const f of fs) await PUT('t/feriados/' + f.id, { ativo: 0 }); return fs.length; })) { await page.reload(); await page.waitForSelector('#app:not(.hidden)'); await idle(); }
 
     await check('Acessibilidade: html lang="pt"', async () => {
       const lang = await page.evaluate(() => document.documentElement.lang);

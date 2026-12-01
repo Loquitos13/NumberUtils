@@ -111,9 +111,12 @@ function pacientesDoPedido([r0, r1, r2_], id, q, body) {
   for (const l of lista(body.linhas)) if (l && l.tratamento_id) ids.push(pacDe('tratamentos', l.tratamento_id));
   return ids.filter(v => v != null && v !== '').map(Number).filter(Number.isFinite);
 }
-// garante a atribuição (ficha com médico assistente, marcação feita pela receção); regista no log só se for nova
+// garante a atribuição (ficha com médico assistente, marcação feita pela receção); regista no log só se for nova.
+// Só a receção/admin atribuem médicos (decisão da clínica); um médico só se atribui a si próprio ao criar um paciente.
+const atribuiMedicos = u => ['admin', 'rececao'].includes(u.perfil);
 function atribuir(pid, mid, motivo, user) {
   if (!pid || !mid) return;
+  if (!atribuiMedicos(user) && !(user.perfil === 'medico' && Number(mid) === Number(user.medico_id))) return;
   if (run('INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,?,?)', pid, mid, motivo || null, user.id).changes)
     D.log(user.id, 'atribuir médico', `paciente=${pid} medico=${mid}${motivo ? ' motivo=' + motivo : ''}`);
 }
@@ -216,7 +219,10 @@ function crud(method, table, id, query, body, user) {
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
     const newId = insert(table, o);
     D.log(user.id, `criar ${table}`, `id=${newId}`);
-    if (table === 'pacientes') atribuir(newId, o.medico_id, 'Médico assistente', user);
+    if (table === 'pacientes') {
+      atribuir(newId, o.medico_id, 'Médico assistente', user);
+      if (user.perfil === 'medico') atribuir(newId, user.medico_id, 'Criado pelo médico', user); // senão ficava sem acesso ao paciente que criou
+    }
     return get(`SELECT * FROM ${table} WHERE id=?`, newId);
   }
   if (!id) throw new HttpError(400, 'Falta o id');
@@ -231,7 +237,7 @@ function crud(method, table, id, query, body, user) {
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     update(table, id, o);
     D.log(user.id, `editar ${table}`, `id=${id}`);
-    if (table === 'pacientes') atribuir(id, o.medico_id, 'Médico assistente', user);
+    if (table === 'pacientes' && atribuiMedicos(user)) atribuir(id, o.medico_id, 'Médico assistente', user);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
   if (method === 'DELETE') {
@@ -313,7 +319,7 @@ function guardarMarcacao(id, body, user) {
     }
   }
   // a receção/admin ao marcar com um médico atribui-lhe o paciente (o médico não chega aqui com pacientes que não são seus)
-  if (['admin', 'rececao'].includes(user.perfil)) atribuir(m.paciente_id, m.medico_id, m.servico_id ? get('SELECT nome FROM servicos WHERE id=?', m.servico_id)?.nome : null, user);
+  if (atribuiMedicos(user)) atribuir(m.paciente_id, m.medico_id, m.servico_id ? get('SELECT nome FROM servicos WHERE id=?', m.servico_id)?.nome : null, user);
   return get(`${AGENDA_SQL} WHERE m.id=?`, id);
 }
 

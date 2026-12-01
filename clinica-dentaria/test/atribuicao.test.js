@@ -277,6 +277,17 @@ test('o médico assistente na ficha cria a atribuição', async () => {
   assert.equal((await pedido('GET', `pacientes/${P5}/resumo`, { ck: ck.medB })).status, 200);
 });
 
+test('só a receção/admin atribuem: um médico que grava a ficha com outro médico não o atribui; o médico que cria um paciente fica com acesso', async () => {
+  const P6 = (await ok('POST', 't/pacientes', { nome: 'Paciente Seis' }, 'medA')).id;
+  assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medA })).status, 200, 'quem cria fica com acesso');
+  assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403);
+  await ok('PUT', `t/pacientes/${P6}`, { medico_id: MB }, 'medA');
+  assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403, 'um médico não atribui colegas');
+  const P7 = (await ok('POST', 't/pacientes', { nome: 'Paciente Sete', medico_id: MB }, 'medA')).id;
+  assert.equal((await pedido('GET', `pacientes/${P7}/resumo`, { ck: ck.medB })).status, 403, 'nem ao criar');
+  assert.equal((await pedido('GET', `pacientes/${P7}/resumo`, { ck: ck.medA })).status, 200);
+});
+
 // ---------- migração ----------
 test('migração: base antiga fica com as atribuições semeadas; reabrir não duplica nem repõe as retiradas', () => {
   const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-migr-'));
