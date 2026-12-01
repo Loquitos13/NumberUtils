@@ -18,8 +18,6 @@ try { pw = require('playwright'); } catch {
 // Problemas conhecidos da aplicação: são verificados e reportados, mas não falham a execução.
 // Quando um destes passar a "ok", retire-o daqui.
 const CONHECIDOS = {
-  'Médico: marcar com colega não atribuído → 409 legível no modal': 'F4/F8 por juntar',
-  'Médico: agenda esbate marcações de pacientes não atribuídos': 'F4/F8 por juntar',
 };
 
 // ---------- servidor ----------
@@ -572,10 +570,15 @@ async function main() {
       const evAgenda = async id => { await ana.nav('#/inicio'); await ana.nav('#/agenda'); const ev = ana.pg.locator(`#ag-body .ev[data-id="${id}"]`); await ev.scrollIntoViewIfNeeded(); return ev; };
       await check('Médico: agenda — marcação de paciente não atribuído não abre a consulta', async () => {
         ana.r403.length = 0;
-        await (await evAgenda(mAlheia)).click(); await ana.idle(); await aviso();
+        const ev = await evAgenda(mAlheia); const antes = await ana.pg.evaluate(() => location.hash);
+        await ev.click(); await ana.idle();
+        // na agenda a marcação alheia está esbatida: o clique mostra um aviso com o nome do paciente, sem sair da agenda
+        const t = await ana.pg.locator('#toasts, .toast').last().innerText().catch(() => '');
+        assert.match(t, /não lhe está atribuído/, 'sem aviso: ' + t.slice(0, 120));
+        assert.equal(await ana.pg.evaluate(() => location.hash), antes, 'saiu da agenda');
         assert.equal(await ana.pg.locator('#view #cs-body, #view .odonto').count(), 0, 'abriu a consulta');
         assert.deepEqual(ana.erros, [], 'erros na consola');
-        return 'aviso em vez da consulta';
+        return 'aviso com o nome, sem abrir a consulta';
       });
       await check('Médico: agenda esbate marcações de pacientes não atribuídos', async () => {
         const ev = await evAgenda(mAlheia);

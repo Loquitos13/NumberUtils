@@ -126,7 +126,7 @@ function atribuirMedicos(p) {
   let mudou = false;
   const lista = c => { $('#am-lista', c.body).innerHTML = p.medicos.length ? p.medicos.map(a => `<li class="row between"><span><b>${esc(a.nome)}</b>${a.motivo ? ` <span class="muted">— ${esc(a.motivo)}</span>` : ''}</span>
       <button type="button" class="ghost sm" data-ret="${a.medico_id}" aria-label="Retirar ${esc(a.nome)}">Retirar</button></li>`).join('') : '<li class="muted">Nenhum médico atribuído</li>'; };
-  modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou) render(); },
+  modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou && location.hash.startsWith('#/paciente/' + p.id)) render(); }, // já saiu da ficha: não redesenhar
     body: `<ul id="am-lista" class="plain" style="list-style:none;padding:0;margin:0 0 12px"></ul>
       <form class="form-grid" onsubmit="return false">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
       ${fld('Motivo (opcional)', inp('motivo', '', 'maxlength="100" placeholder="ex.: Ortodontia, Implante 36"'), 's2')}</form>`,
