@@ -90,7 +90,9 @@ function importarPacientes(body, user) {
           || (!o.numero && !o.nif && o.data_nasc && D.get('SELECT 1 FROM pacientes WHERE nome=? AND data_nasc=?', o.nome, o.data_nasc))) return out.ignorados++;
         o.numero = o.numero ? Number(o.numero) : proximo++;
         Object.assign(o, { alterado_por: user.id, alterado_em });
-        D.run(`INSERT INTO pacientes (${Object.keys(o).join(',')}) VALUES (${Object.keys(o).map(() => '?').join(',')})`, ...Object.values(o));
+        const pid = D.run(`INSERT INTO pacientes (${Object.keys(o).join(',')}) VALUES (${Object.keys(o).map(() => '?').join(',')})`, ...Object.values(o)).lastInsertRowid;
+        // o médico da ficha fica atribuído ao paciente (só assim o perfil médico o vê)
+        if (o.medico_id) D.run("INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,'Médico assistente',?)", pid, o.medico_id, user.id);
         out.criados++;
       });
       if (body.simular) throw SIMULACAO; // desfaz tudo: a simulação conta exatamente o que a importação faria

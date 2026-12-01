@@ -81,6 +81,45 @@ function currentUser(req) {
 const isAdmin = u => u && u.perfil === 'admin';
 function requireAdmin(u) { if (!isAdmin(u)) throw new HttpError(403, 'Apenas administradores podem efetuar esta operação'); }
 
+// ---------- atribuição de pacientes a médicos ----------
+// só o perfil "medico" é restrito: acede aos pacientes que lhe estão atribuídos; admin, receção e assistente veem todos
+const restrito = u => u?.perfil === 'medico';
+// filtro SQL das listas: acrescenta a condição ao where (o médico sem medico_id não vê nenhum paciente)
+function soMeus(u, col, where, params) {
+  if (restrito(u)) { where.push(`${col} IN (SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?)`); params.push(u.medico_id ?? -1); }
+  return where;
+}
+function exigirPaciente(u, pid) {
+  if (!restrito(u) || !get('SELECT 1 FROM pacientes WHERE id=?', pid)) return; // paciente inexistente: a rota responde 404
+  if (!get('SELECT 1 FROM pacientes_medicos WHERE paciente_id=? AND medico_id=?', pid, u.medico_id ?? -1))
+    throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
+}
+// rota/:id → tabela de onde se tira o paciente
+const DONO = { marcacoes: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
+const lista = v => Array.isArray(v) ? v : [];
+// todos os pacientes a que um pedido chega: o do caminho, o do registo (antes da alteração) e os do corpo/query (depois)
+function pacientesDoPedido([r0, r1, r2_], id, q, body) {
+  const rid = /^\d+$/.test(r2_ || '') ? Number(r2_) : null;
+  const ids = [body.paciente_id, q.get('paciente_id'), ...lista(body.paciente_ids)];
+  if (r0 === 'pacientes' || r0 === 'anamnese') ids.push(id);
+  if (DONO[r0]) ids.push(pacDe(DONO[r0], id));
+  if (r0 === 't' && r1 === 'pacientes') ids.push(rid);
+  else if (r0 === 't' && TABLES[r1] && [...TABLES[r1].cols, ...(TABLES[r1].filtros || [])].includes('paciente_id')) ids.push(pacDe(r1, rid));
+  for (const mid of lista(body.marcacao_ids)) ids.push(pacDe('marcacoes', mid));
+  if (r0 === 'sms') for (const hid of lista(body.ids)) ids.push(pacDe('sms_historico', hid));
+  for (const l of lista(body.linhas)) if (l && l.tratamento_id) ids.push(pacDe('tratamentos', l.tratamento_id));
+  return ids.filter(v => v != null && v !== '').map(Number).filter(Number.isFinite);
+}
+// garante a atribuição (ficha com médico assistente, marcação feita pela receção); regista no log só se for nova
+function atribuir(pid, mid, motivo, user) {
+  if (!pid || !mid) return;
+  if (run('INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,?,?)', pid, mid, motivo || null, user.id).changes)
+    D.log(user.id, 'atribuir médico', `paciente=${pid} medico=${mid}${motivo ? ' motivo=' + motivo : ''}`);
+}
+const medicosDoPaciente = pid => all(`SELECT pm.medico_id, md.nome, pm.motivo, pm.atribuido_em FROM pacientes_medicos pm JOIN medicos md ON md.id=pm.medico_id
+  WHERE pm.paciente_id=? ORDER BY pm.rowid`, pid);
+
 // ---------- CRUD genérico ----------
 // writable: colunas editáveis; admin: escrita apenas para administradores
 const TABLES = {
@@ -140,6 +179,8 @@ function crud(method, table, id, query, body, user) {
     if (id) { const row = get(`SELECT * FROM ${table} WHERE id=?`, id); if (!row) throw new HttpError(404, 'Não encontrado'); return row; }
     const where = []; const params = [];
     for (const c of [...def.cols, ...(def.filtros || []), 'id']) if (query.has(c)) { where.push(`${c} = ?`); params.push(query.get(c)); }
+    const colPac = table === 'pacientes' ? 'id' : [...def.cols, ...(def.filtros || [])].includes('paciente_id') ? 'paciente_id' : null;
+    if (colPac) soMeus(user, colPac, where, params);
     // pacientes: as fotos (base64) de milhares de fichas davam dezenas de MB; a lista vem sem elas e limitada
     const pac = table === 'pacientes';
     return all(`SELECT ${pac ? ['id', 'criado_em', 'alterado_por', 'alterado_em', ...def.cols.filter(c => c !== 'foto')].join(',') : '*'} FROM ${table}
@@ -175,6 +216,7 @@ function crud(method, table, id, query, body, user) {
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
     const newId = insert(table, o);
     D.log(user.id, `criar ${table}`, `id=${newId}`);
+    if (table === 'pacientes') atribuir(newId, o.medico_id, 'Médico assistente', user);
     return get(`SELECT * FROM ${table} WHERE id=?`, newId);
   }
   if (!id) throw new HttpError(400, 'Falta o id');
@@ -189,6 +231,7 @@ function crud(method, table, id, query, body, user) {
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     update(table, id, o);
     D.log(user.id, `editar ${table}`, `id=${id}`);
+    if (table === 'pacientes') atribuir(id, o.medico_id, 'Médico assistente', user);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
   if (method === 'DELETE') {
@@ -269,6 +312,8 @@ function guardarMarcacao(id, body, user) {
         .catch(e => console.error('confirmação automática:', e.message)));
     }
   }
+  // a receção/admin ao marcar com um médico atribui-lhe o paciente (o médico não chega aqui com pacientes que não são seus)
+  if (['admin', 'rececao'].includes(user.perfil)) atribuir(m.paciente_id, m.medico_id, m.servico_id ? get('SELECT nome FROM servicos WHERE id=?', m.servico_id)?.nome : null, user);
   return get(`${AGENDA_SQL} WHERE m.id=?`, id);
 }
 
@@ -463,12 +508,13 @@ function saldoPaciente(pid) {
 }
 
 // saldo de todos os pacientes numa só consulta (mesmas contas que saldoPaciente)
-function saldosPacientes() {
+function saldosPacientes(user) {
+  const params = [], where = soMeus(user, 'p.id', [], params);
   return all(`SELECT p.id, p.numero, p.nome, p.telemovel, COALESCE(d.deb,0) deb, COALESCE(d.nc,0) nc, COALESCE(g.pag,0) pag FROM pacientes p
     LEFT JOIN (SELECT paciente_id, SUM(CASE WHEN tipo IN ${SQL_DEB} THEN total ELSE 0 END) deb, SUM(CASE WHEN tipo='NC' THEN total ELSE 0 END) nc
       FROM documentos WHERE estado='emitido' GROUP BY paciente_id) d ON d.paciente_id=p.id
     LEFT JOIN (SELECT paciente_id, SUM(valor) pag FROM pagamentos WHERE estado='ativo' GROUP BY paciente_id) g ON g.paciente_id=p.id
-    ORDER BY p.nome`).map(({ deb, nc, pag, ...p }) => ({ ...p, faturado: r2(deb), creditos: r2(nc), pago: r2(pag), saldo: r2(deb - nc - pag) }));
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.nome`, ...params).map(({ deb, nc, pag, ...p }) => ({ ...p, faturado: r2(deb), creditos: r2(nc), pago: r2(pag), saldo: r2(deb - nc - pag) }));
 }
 
 function contaCorrente(pid) {
@@ -705,7 +751,9 @@ async function backup(res) {
 }
 
 // ---------- listagens ----------
-function listagem(tipo, q) {
+function listagem(tipo, q, user) {
+  // o médico só vê as suas linhas: o filtro de médico passa a ser sempre o dele
+  if (restrito(user)) q.set('medico_id', user.medico_id ?? -1);
   const de = q.get('de') || today().slice(0, 8) + '01', ate = q.get('ate') || today(), ateF = ate + 'T23:59';
   const f = k => q.get(k) || null;
   // listagens que percorrem todos os dias/marcações: o node:sqlite é síncrono e um intervalo enorme prende todos os postos
@@ -734,15 +782,18 @@ function listagem(tipo, q) {
     }
     case 'confirmar': {
       ateUmAno();
-      const rows = all(`${AG} WHERE m.inicio BETWEEN ? AND ? AND e.nome IN ('Marcada','A Confirmar') ORDER BY m.inicio`, de, ateF);
+      const where = ['m.inicio BETWEEN ? AND ?', "e.nome IN ('Marcada','A Confirmar')"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id');
+      const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
       return { titulo: 'Consultas por confirmar', cols: agCols, rows };
     }
     case 'remarcacoes': {
-      const rows = all(`${AG} WHERE m.inicio BETWEEN ? AND ? AND (m.remarcacoes > 0 OR e.categoria='INATIVAS') ORDER BY m.inicio`, de, ateF);
+      const where = ['m.inicio BETWEEN ? AND ?', "(m.remarcacoes > 0 OR e.categoria='INATIVAS')"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id');
+      const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
       return { titulo: 'Remarcações e desmarcações', cols: [...agCols, { k: 'remarcacoes', h: 'N.º remarcações', t: N }, { k: 'notas', h: 'Notas' }], rows };
     }
     case 'faltas': {
-      const rows = all(`${AG} WHERE m.inicio BETWEEN ? AND ? AND e.categoria='FALTAS' ORDER BY m.inicio`, de, ateF);
+      const where = ['m.inicio BETWEEN ? AND ?', "e.categoria='FALTAS'"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id');
+      const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
       return { titulo: 'Faltas', cols: agCols, rows };
     }
     case 'ocupacao': {
@@ -783,8 +834,9 @@ function listagem(tipo, q) {
       return { titulo: 'Férias e ausências dos médicos', cols: [{ k: 'medico_nome', h: 'Médico' }, { k: 'tipo_nome', h: 'Tipo' }, { k: 'inicio', h: 'Início', t: DT }, { k: 'fim', h: 'Fim', t: DT }, { k: 'motivo', h: 'Motivo' }], rows };
     }
     case 'espera': {
+      const where = ["le.estado='aguarda'"], params = []; filtro(where, params, 'le.medico_id', 'medico_id');
       const rows = all(`SELECT le.*, p.nome paciente_nome, p.telemovel, md.nome medico_nome, s.nome servico_nome FROM lista_espera le
-        JOIN pacientes p ON p.id=le.paciente_id LEFT JOIN medicos md ON md.id=le.medico_id LEFT JOIN servicos s ON s.id=le.servico_id WHERE le.estado='aguarda' ORDER BY le.criado_em`);
+        JOIN pacientes p ON p.id=le.paciente_id LEFT JOIN medicos md ON md.id=le.medico_id LEFT JOIN servicos s ON s.id=le.servico_id WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
       return { titulo: 'Lista de espera', cols: [{ k: 'criado_em', h: 'Desde', t: D_ }, { k: 'paciente_nome', h: 'Paciente' }, { k: 'telemovel', h: 'Telemóvel' },
         { k: 'medico_nome', h: 'Médico' }, { k: 'servico_nome', h: 'Serviço' }, { k: 'preferencia', h: 'Preferência' }, { k: 'notas', h: 'Notas' }], rows };
     }
@@ -808,7 +860,7 @@ function listagem(tipo, q) {
         { k: 'descricao', h: 'Descrição' }, { k: 'valor', h: 'Faturado', t: M }, { k: 'pct', h: '%', t: N }, { k: 'comissao', h: 'Comissão', t: M }], rows };
     }
     case 'pendentes': {
-      const rows = saldosPacientes().filter(p => p.saldo > 0.004);
+      const rows = saldosPacientes(user).filter(p => p.saldo > 0.004); // sem médico nas linhas: o médico vê só os seus pacientes
       return { titulo: 'Pacientes com valores pendentes', cols: [{ k: 'numero', h: 'N.º' }, { k: 'nome', h: 'Paciente' }, { k: 'telemovel', h: 'Telemóvel' },
         { k: 'faturado', h: 'Faturado', t: M }, { k: 'pago', h: 'Pago', t: M }, { k: 'saldo', h: 'Em dívida', t: M }], rows };
     }
@@ -920,6 +972,8 @@ async function api(req, res, url) {
   const id = r1 && /^\d+$/.test(r1) ? Number(r1) : null;
   if (r0 === 'logout' && m !== 'POST') throw new HttpError(405, 'Método não suportado');
   if (SO_LEITURA.includes(r0) && m !== 'GET') throw new HttpError(405, 'Método não suportado');
+  // ponto único da regra "o médico só acede aos seus pacientes" (as listas filtram com soMeus)
+  if (restrito(user)) for (const pid of pacientesDoPedido(parts, id, q, body)) exigirPaciente(user, pid);
 
   switch (r0) {
     case 'logout': run('DELETE FROM sessions WHERE token=?', parseCookies(req).sid); return { ok: true };
@@ -993,6 +1047,24 @@ async function api(req, res, url) {
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {
+      if (id && r2_ === 'medicos') {
+        if (m === 'GET') return medicosDoPaciente(id);
+        if (!['admin', 'rececao'].includes(user.perfil)) throw new HttpError(403, 'Só a receção ou o administrador atribuem médicos aos pacientes');
+        if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado');
+        if (m === 'POST') {
+          if (!get('SELECT 1 FROM medicos WHERE id=?', Number(body.medico_id) || 0)) throw new HttpError(400, 'Escolha o médico');
+          const motivo = String(body.motivo ?? '').trim().slice(0, 100) || null;
+          run(`INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,?,?)
+            ON CONFLICT(paciente_id, medico_id) DO UPDATE SET motivo=excluded.motivo`, id, Number(body.medico_id), motivo, user.id);
+          D.log(user.id, 'atribuir médico', `paciente=${id} medico=${Number(body.medico_id)}${motivo ? ' motivo=' + motivo : ''}`);
+          return medicosDoPaciente(id);
+        }
+        if (m === 'DELETE' && /^\d+$/.test(parts[3] || '')) {
+          if (run('DELETE FROM pacientes_medicos WHERE paciente_id=? AND medico_id=?', id, Number(parts[3])).changes) D.log(user.id, 'retirar médico', `paciente=${id} medico=${parts[3]}`);
+          return medicosDoPaciente(id);
+        }
+        break;
+      }
       if (id && r2_ === 'perio') { if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado'); return PERIO.doPaciente(m, id, body, user); }
       if (m === 'GET' && !id) {
         const s = (q.get('q') || '').trim();
@@ -1003,6 +1075,7 @@ async function api(req, res, url) {
           params.push(like, like, like, like, like, s);
         }
         if (q.get('ativos') !== '0') where.push('p.ativo=1');
+        soMeus(user, 'p.id', where, params);
         return all(`SELECT p.id, p.numero, p.nome, p.nif, p.telemovel, p.telefone, p.email, p.data_nasc, p.localidade, p.ativo, md.nome medico_nome, e.nome entidade_nome
           FROM pacientes p LEFT JOIN medicos md ON md.id=p.medico_id LEFT JOIN entidades e ON e.id=p.entidade_id
           ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.nome LIMIT ${Math.min(1000, Math.max(1, Math.trunc(Number(q.get('limit'))) || 200))}`, ...params);
@@ -1027,6 +1100,7 @@ async function api(req, res, url) {
         p.titular_nome = p.agregado_id ? get('SELECT nome FROM pacientes WHERE id=?', p.agregado_id)?.nome : null;
         p.proxima = get(`${AGENDA_SQL} WHERE m.paciente_id=? AND m.inicio >= ? ORDER BY m.inicio LIMIT 1`, id, today());
         p.ultima = get(`${AGENDA_SQL} WHERE m.paciente_id=? AND m.inicio < ? ORDER BY m.inicio DESC LIMIT 1`, id, today());
+        p.medicos = medicosDoPaciente(id);
         return p;
       }
       if (id && binario) return ANX.carregar(id, q, user, () => readBody(req, res, ANX.LIMITE, true));
@@ -1129,11 +1203,13 @@ async function api(req, res, url) {
       return all(`SELECT b.*, md.nome medico_nome FROM bloqueios b LEFT JOIN medicos md ON md.id=b.medico_id
         WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ate + 'T23:59', de + 'T00:00').map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
     }
-    case 'espera':
+    case 'espera': {
+      const params = [q.get('estado') || 'aguarda'], where = soMeus(user, 'le.paciente_id', ['le.estado = ?'], params);
       return all(`SELECT le.*, p.nome paciente_nome, p.telemovel, md.nome medico_nome, s.nome servico_nome FROM lista_espera le
         JOIN pacientes p ON p.id=le.paciente_id LEFT JOIN medicos md ON md.id=le.medico_id LEFT JOIN servicos s ON s.id=le.servico_id
-        WHERE le.estado = ? ORDER BY le.criado_em`, q.get('estado') || 'aguarda');
-    case 'listagens': return listagem(r1, q);
+        WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
+    }
+    case 'listagens': return listagem(r1, q, user);
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
     case 'orcamentos': {
@@ -1141,6 +1217,7 @@ async function api(req, res, url) {
         const where = []; const params = [];
         if (q.get('paciente_id')) { where.push('o.paciente_id=?'); params.push(q.get('paciente_id')); }
         if (q.get('estado')) { where.push('o.estado=?'); params.push(q.get('estado')); }
+        soMeus(user, 'o.paciente_id', where, params);
         return all(`SELECT o.*, p.nome paciente_nome, md.nome medico_nome FROM orcamentos o LEFT JOIN pacientes p ON p.id=o.paciente_id
           LEFT JOIN medicos md ON md.id=o.medico_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.data DESC, o.id DESC LIMIT 500`, ...params);
       }
@@ -1159,6 +1236,7 @@ async function api(req, res, url) {
         if (q.get('tipo')) { where.push('d.tipo=?'); params.push(q.get('tipo')); }
         if (q.get('de')) { where.push('d.data>=?'); params.push(q.get('de')); }
         if (q.get('ate')) { where.push('d.data<=?'); params.push(q.get('ate')); }
+        soMeus(user, 'd.paciente_id', where, params);
         return all(`SELECT d.*, p.nome paciente_nome, p.nif paciente_nif, COALESCE((SELECT SUM(valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0)
           + COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) pago FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id
           ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY d.data DESC, d.id DESC LIMIT 1000`, ...params);
@@ -1181,7 +1259,7 @@ async function api(req, res, url) {
     }
     case 'recibos': if (m === 'POST') return criarRecibo(body, user); break;
     case 'devedores':
-      return saldosPacientes().filter(p => Math.abs(p.saldo) > 0.004);
+      return saldosPacientes(user).filter(p => Math.abs(p.saldo) > 0.004);
 
     case 'stocks': {
       if (r1 === 'existencias') return existencias(q);
@@ -1210,26 +1288,33 @@ async function api(req, res, url) {
       if (f === 'entregues') where.push("pr.fase='entregue'");
       if (f === 'canceladas') where.push("pr.fase='cancelado'");
       for (const c of ['laboratorio_id', 'medico_id', 'paciente_id']) if (q.get(c)) { where.push(`pr.${c}=?`); params.push(q.get(c)); }
+      soMeus(user, 'pr.paciente_id', where, params);
       return all(`SELECT pr.*, p.nome paciente_nome, md.nome medico_nome, l.nome laboratorio_nome FROM proteses pr LEFT JOIN pacientes p ON p.id=pr.paciente_id
         LEFT JOIN medicos md ON md.id=pr.medico_id LEFT JOIN laboratorios l ON l.id=pr.laboratorio_id
         ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY pr.data_prevista, pr.id DESC`, ...params);
     }
     case 'estatisticas': return estatisticas(q);
-    case 'revisoes': // última consulta realizada há mais de um ano e nenhuma marcação futura
+    case 'revisoes': { // última consulta realizada há mais de um ano e nenhuma marcação futura
+      const params = [], meus = soMeus(user, 'p.id', [], params).map(w => 'AND ' + w).join('');
       return all(`SELECT p.id, p.numero, p.nome, p.telemovel, p.email, p.sms_ok, u.ultima FROM pacientes p
         JOIN (SELECT m.paciente_id, MAX(m.inicio) ultima FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE e.categoria='REALIZADAS' GROUP BY m.paciente_id) u ON u.paciente_id=p.id
         WHERE p.ativo=1 AND u.ultima < date('now','localtime','-1 year')
           AND NOT EXISTS (SELECT 1 FROM marcacoes f LEFT JOIN estados fe ON fe.id=f.estado_id WHERE f.paciente_id=p.id AND f.inicio > datetime('now','localtime') AND COALESCE(fe.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS'))
-        ORDER BY u.ultima`);
+          ${meus} ORDER BY u.ultima`, ...params);
+    }
     case 'aniversarios': {
       const de = q.get('de') || today(); const ate = q.get('ate') || de;
       const md = s => s.slice(5);
-      const rows = all("SELECT id, numero, nome, data_nasc, telemovel, email, sms_ok FROM pacientes WHERE ativo=1 AND data_nasc IS NOT NULL ORDER BY substr(data_nasc,6)");
+      const params = [], where = soMeus(user, 'id', ['ativo=1', 'data_nasc IS NOT NULL'], params);
+      const rows = all(`SELECT id, numero, nome, data_nasc, telemovel, email, sms_ok FROM pacientes WHERE ${where.join(' AND ')} ORDER BY substr(data_nasc,6)`, ...params);
       return rows.filter(r => md(de) <= md(ate) ? (md(r.data_nasc) >= md(de) && md(r.data_nasc) <= md(ate)) : (md(r.data_nasc) >= md(de) || md(r.data_nasc) <= md(ate)));
     }
     case 'sms': {
       if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user);
-      if (r1 === 'historico') return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ORDER BY h.id DESC LIMIT 500`);
+      if (r1 === 'historico') {
+        const params = [], where = soMeus(user, 'h.paciente_id', [], params);
+        return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params);
+      }
       if (r1 === 'teste' && m === 'POST') {
         requireAdmin(user);
         const cfg = D.getConfig();
@@ -1245,14 +1330,14 @@ async function api(req, res, url) {
       break;
     }
     case 'dashboard': {
-      const d = today();
+      const d = today(), pAniv = [d.slice(5)], wAniv = soMeus(user, 'id', ['ativo=1', 'substr(data_nasc,6)=?'], pAniv);
       const marc = all(`${AGENDA_SQL} WHERE m.inicio >= ? AND m.inicio < ? ORDER BY m.inicio`, d, d + 'U'); // intervalo (não LIKE): usa o índice
       return {
         hoje: marc,
         proteses_atraso: get("SELECT COUNT(*) n FROM proteses WHERE fase IN ('pedido','enviado','em_prova') AND data_prevista < ?", d).n,
         proteses_clinica: get("SELECT COUNT(*) n FROM proteses WHERE fase='recebido'").n,
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
-        aniversarios: all("SELECT id, nome, data_nasc FROM pacientes WHERE ativo=1 AND substr(data_nasc,6)=?", d.slice(5)),
+        aniversarios: all(`SELECT id, nome, data_nasc FROM pacientes WHERE ${wAniv.join(' AND ')}`, ...pAniv),
         faturado_hoje: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND tipo IN ${SQL_FAT} AND data=?`, d).s),
         recebido_hoje: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND data=?", d).s),
         orcamentos_abertos: get("SELECT COUNT(*) n FROM orcamentos WHERE estado='aberto'").n,
@@ -1293,7 +1378,7 @@ async function tratar(req, res) {
   } catch (e) {
     const status = e.status || (e.code === 'ERR_INVALID_URL' ? 400 : 500);
     if (status === 500) console.error(e);
-    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : e.message });
+    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : e.message, ...(e.codigo && { codigo: e.codigo }) });
   }
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)

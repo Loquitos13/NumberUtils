@@ -2,7 +2,7 @@
 /* Pacientes: lista, ficha, anamnese, odontograma, tratamentos, notas */
 
 route('pacientes', async (view) => {
-  view.innerHTML = `<div class="page-head"><h1>Pacientes</h1><div class="spacer"></div>
+  view.innerHTML = `<div class="page-head"><h1>${App.user.perfil === 'medico' ? 'Os meus pacientes' : 'Pacientes'}</h1><div class="spacer"></div>
     <label class="check"><input type="checkbox" id="pl-inat"> Incluir inativos</label>
     <button id="pl-csv">Exportar</button></div>
     <div class="card"><input id="pl-q" placeholder="Pesquisar por nome, NIF, telemóvel, e-mail ou n.º de processo…" style="margin-bottom:12px"><div id="pl-res"></div></div>`;
@@ -92,7 +92,9 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
         : `<span class="avatar">${esc(iniciais(p.nome))}</span>`}</button>
       <div><h1 style="margin:0">${p.titulo && p.titulo !== 'Criança' ? `<span class="muted" style="font-weight:400">${esc(p.titulo)}</span> ` : ''}${esc(p.nome)} ${p.ativo ? '' : '<span class="badge">Inativo</span>'}</h1>
         <div class="muted small">Processo n.º ${esc(p.numero)} · ${p.data_nasc ? `${fmtDate(p.data_nasc)} (${idade(p.data_nasc)} anos)` : 'sem data de nascimento'}
-        ${p.nif ? ' · NIF ' + esc(p.nif) : ''}${p.telemovel ? ' · Tlm. ' + esc(p.telemovel) : ''}${p.entidade_nome ? ' · ' + esc(p.entidade_nome) : ''}</div></div>
+        ${p.nif ? ' · NIF ' + esc(p.nif) : ''}${p.telemovel ? ' · Tlm. ' + esc(p.telemovel) : ''}${p.entidade_nome ? ' · ' + esc(p.entidade_nome) : ''}</div>
+        <div class="small">Médicos: ${p.medicos.map(a => esc(a.nome) + (a.motivo ? ` <span class="muted">(${esc(a.motivo)})</span>` : '')).join(' · ') || '<span class="muted">nenhum atribuído</span>'}
+          ${['admin', 'rececao'].includes(App.user.perfil) ? '<button type="button" class="ghost sm" id="pf-medicos">Atribuir…</button>' : ''}</div></div>
       <div class="spacer"></div>
       ${p.saldo.saldo > 0 ? `<button type="button" id="pf-saldo" class="ghost right" title="Receber pagamento" aria-label="Saldo em dívida ${eur(p.saldo.saldo)}: receber pagamento">` : '<div class="right">'}<div class="muted small">Saldo</div><div class="bold ${p.saldo.saldo > 0 ? 'danger' : 'ok'}" style="font-size:1.2rem">${eur(p.saldo.saldo)}</div>${p.saldo.saldo > 0 ? '</button>' : '</div>'}
       <div class="row" style="flex-wrap:nowrap"><button id="pf-edit">Editar</button>
@@ -112,11 +114,36 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   $('#pf-esp').onclick = () => editEspera(null, { id: p.id, nome: p.nome });
   $('#pf-foto').onclick = () => escolherFoto(p.id);
   $('#pf-print').onclick = () => imprimirFicha(p);
+  if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
     marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, proteses: tabProtesesPac, anexos: tabAnexos };
   await (fns[tab] || tabResumo)(body, p);
 });
+
+// médicos atribuídos ao paciente (só receção e admin): o perfil médico só vê os pacientes que lhe estão atribuídos
+function atribuirMedicos(p) {
+  let mudou = false;
+  const lista = c => { $('#am-lista', c.body).innerHTML = p.medicos.length ? p.medicos.map(a => `<li class="row between"><span><b>${esc(a.nome)}</b>${a.motivo ? ` <span class="muted">— ${esc(a.motivo)}</span>` : ''}</span>
+      <button type="button" class="ghost sm" data-ret="${a.medico_id}" aria-label="Retirar ${esc(a.nome)}">Retirar</button></li>`).join('') : '<li class="muted">Nenhum médico atribuído</li>'; };
+  modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou) render(); },
+    body: `<ul id="am-lista" class="plain" style="list-style:none;padding:0;margin:0 0 12px"></ul>
+      <form class="form-grid" onsubmit="return false">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      ${fld('Motivo (opcional)', inp('motivo', '', 'maxlength="100" placeholder="ex.: Ortodontia, Implante 36"'), 's2')}</form>`,
+    buttons: [{ label: 'Fechar' }, { label: 'Atribuir', cls: 'primary', onClick: async c => {
+      const f = readForm($('form', c.body));
+      if (!f.medico_id) throw new Error('Escolha o médico');
+      p.medicos = await POST(`pacientes/${p.id}/medicos`, { medico_id: Number(f.medico_id), motivo: f.motivo });
+      mudou = true; $('form', c.body).reset(); lista(c); toast('Médico atribuído'); return false;
+    } }],
+    onOpen: c => {
+      lista(c);
+      $('#am-lista', c.body).addEventListener('click', e => {
+        const b = e.target.closest('[data-ret]'); if (!b) return;
+        act(async () => { p.medicos = await DEL(`pacientes/${p.id}/medicos/${b.dataset.ret}`); mudou = true; lista(c); }, 'Atribuição retirada');
+      });
+    } });
+}
 
 async function tabResumo(el, p) {
   const [trat, notas] = await Promise.all([GET(`pacientes/${p.id}/tratamentos`), GET(`pacientes/${p.id}/notas`)]);

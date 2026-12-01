@@ -1,0 +1,298 @@
+'use strict';
+// Atribuição de pacientes a médicos: o perfil "medico" só acede aos pacientes que lhe estão atribuídos.
+// Matriz: médico A atribuído a P1 e não a P2 → cada rota de paciente dá P1 ≠ 403 e P2 = 403 (codigo nao_atribuido).
+// Um teste lê o router de server.js: uma rota nova que não esteja classificada aqui faz falhar a suite.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { execFileSync } = require('node:child_process');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-atrib-'));
+process.env.DATA_DIR = dir;
+process.env.ADMIN_PASSWORD = 'segredo-de-teste';
+const { server } = require('../server');
+const D = require('../db');
+
+let port;
+function pedido(metodo, url, { corpo, ck, tipo = 'application/json' } = {}) {
+  return new Promise(resolve => {
+    const h = {}; if (ck) h.Cookie = ck; if (corpo !== undefined) h['Content-Type'] = tipo;
+    const r = http.request({ host: '127.0.0.1', port, path: '/api/' + url, method: metodo, headers: h }, res => {
+      const ch = []; res.on('data', c => ch.push(c));
+      res.on('end', () => {
+        const texto = Buffer.concat(ch).toString('utf8'); let json; try { json = JSON.parse(texto); } catch { /* binário */ }
+        resolve({ status: res.statusCode, texto, json });
+      });
+    });
+    r.on('error', e => resolve({ status: 0, texto: e.code }));
+    r.end(corpo === undefined ? undefined : Buffer.isBuffer(corpo) ? corpo : JSON.stringify(corpo));
+  });
+}
+const ok = async (metodo, url, corpo, quem = 'admin') => {
+  const r = await pedido(metodo, url, { corpo, ck: ck[quem] });
+  assert.ok(r.status === 200, `${quem} ${metodo} ${url}: ${r.status} ${r.texto.slice(0, 200)}`);
+  return r.json;
+};
+
+// devolve o cookie da sessão
+const entrar = (login, password) => new Promise(res => {
+  const q = http.request({ host: '127.0.0.1', port, path: '/api/login', method: 'POST', headers: { 'Content-Type': 'application/json' } }, s => { s.resume(); res((s.headers['set-cookie'] || [''])[0].split(';')[0]); });
+  q.end(JSON.stringify({ login, password }));
+});
+const ck = {};
+let MA, MB, P1, P2, ISE, MODELO;
+const DIA = k => new Date(Date.now() + k * 864e5).toISOString().slice(0, 10);
+const HOJE = DIA(0);
+let hora = 0; // cada marcação criada no teste num horário diferente
+const proxHorario = () => { const h = 8 + (hora % 10), d = `2031-0${1 + Math.floor(hora / 10) % 9}-${String(1 + Math.floor(hora / 90) % 28).padStart(2, '0')}`; hora++; return [`${d}T${String(h).padStart(2, '0')}:00`, `${d}T${String(h).padStart(2, '0')}:30`]; };
+
+before(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  port = server.address().port;
+  ck.admin = await entrar('admin', 'segredo-de-teste');
+  MA = (await ok('POST', 't/medicos', { nome: 'Dra. Alfa', ativo: 1 })).id;
+  MB = (await ok('POST', 't/medicos', { nome: 'Dr. Beta', ativo: 1 })).id;
+  for (const [login, perfil, medico_id] of [['medA', 'medico', MA], ['medB', 'medico', MB], ['medSem', 'medico', null], ['rececao', 'rececao', null], ['assistente', 'assistente', null]]) {
+    await ok('POST', 'users', { nome: login, login, password: 'provisoria1', perfil, medico_id });
+    D.run('UPDATE users SET trocar_pw=0 WHERE login=?', login);
+    ck[login] = await entrar(login, 'provisoria1');
+  }
+  ISE = D.get("SELECT id FROM ivas WHERE codigo='ISE'").id;
+  MODELO = D.get('SELECT id FROM sms_modelos LIMIT 1').id;
+  // P1 é da Dra. Alfa (médico assistente na ficha); P2 só tem o Dr. Beta (via marcação da receção)
+  P1 = (await ok('POST', 't/pacientes', { nome: 'Paciente Visível', medico_id: MA })).id;
+  P2 = (await ok('POST', 't/pacientes', { nome: 'Paciente Segredo', data_nasc: '1980-' + HOJE.slice(5), ativo: 1 })).id;
+  const [i, f] = proxHorario();
+  await ok('POST', 'marcacoes', { paciente_id: P2, medico_id: MB, inicio: i, fim: f, forcar: true }, 'rececao');
+  // P2 aparece em todas as listas para a receção: dívida, pagamento, aniversário hoje, espera, próteses, SMS, marcações do último mês
+  await ok('POST', 'documentos', { tipo: 'FT', paciente_id: P2, medico_id: MB, linhas: [{ descricao: 'Consulta', preco: 40, iva_id: ISE }] });
+  await ok('POST', 'documentos', { tipo: 'FR', paciente_id: P2, medico_id: MB, linhas: [{ descricao: 'RX', preco: 15, iva_id: ISE }] });
+  const est = n => D.get('SELECT id FROM estados WHERE nome=?', n).id;
+  for (const [k, e] of [[3, 'Marcada'], [4, 'Faltou'], [5, 'Desmarcada']])
+    D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', P2, MB, `${DIA(-k)}T09:00`, `${DIA(-k)}T09:30`, est(e));
+  // revisão em atraso: outro paciente não atribuído, só com uma consulta realizada há anos
+  const P6 = (await ok('POST', 't/pacientes', { nome: 'Outro Segredo' })).id;
+  D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', P6, MB, '2020-01-10T09:00', '2020-01-10T09:30', est('Concluída'));
+  await ok('POST', 't/lista_espera', { paciente_id: P2, medico_id: MB });
+  await ok('POST', 't/proteses', { paciente_id: P2, medico_id: MB, descricao: 'Coroa', fase: 'pedido' });
+  await ok('POST', 'sms/preparar', { modelo_id: MODELO, paciente_ids: [P2] });
+  await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MB, data: HOJE, linhas: [{ descricao: 'Implante', preco: 900, iva_id: ISE }] });
+  await ok('POST', 't/tratamentos', { paciente_id: P2, medico_id: MB, descricao: 'Exodontia', estado: 'realizado', data: HOJE, preco: 50 });
+  for (const k of ['condicao', 'nota', 'anexo']) await novo[k](P2);
+});
+after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+// ---------- fábrica de registos (criados pelo admin) para um paciente ----------
+const novo = {
+  marcacao: async p => { const [i, f] = proxHorario(); return (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: p === P1 ? MA : MB, inicio: i, fim: f, forcar: true, sem_aviso: 1 })).id; },
+  tratamento: async p => (await ok('POST', 't/tratamentos', { paciente_id: p, descricao: 'Restauração', estado: 'planeado', preco: 10 })).id,
+  condicao: async p => (await ok('POST', 't/dentes_condicoes', { paciente_id: p, dente: '11', condicao: 'carie' })).id,
+  protese: async p => (await ok('POST', 't/proteses', { paciente_id: p, descricao: 'Coroa' })).id,
+  espera: async p => (await ok('POST', 't/lista_espera', { paciente_id: p })).id,
+  nota: async p => (await ok('POST', 'notas', { paciente_id: p, texto: 'nota' })).id,
+  perio: async p => (await ok('POST', `pacientes/${p}/perio`, { data: '2026-01-01', dados: {} })).id,
+  anexo: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.pdf`, { ck: ck.admin, corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
+  orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
+  documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
+  sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', datetime('now'), 'preparado')", p).lastInsertRowid),
+};
+const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' };
+
+// ---------- todas as rotas que expõem ou alteram dados de um paciente ----------
+// cada entrada: (paciente) → [método, url, corpo?, opções?]; os registos de que precisa são criados de novo para cada paciente
+const ROTAS = [
+  ...['resumo', 'medicos', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente', 'perio'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
+  p => ['PUT', `pacientes/${p}/anamnese-extra`, {}],
+  p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
+  p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
+  p => ['PUT', `anamnese/${p}`, { alergias: 'nenhuma' }],
+  async p => ['GET', `perio/${await novo.perio(p)}`],
+  async p => ['PUT', `perio/${await novo.perio(p)}`, { notas: 'x' }],
+  p => ['POST', 'notas', { paciente_id: p, texto: 'nota do médico' }],
+  async p => ['GET', `marcacoes/${await novo.marcacao(p)}`],
+  async p => ['PUT', `marcacoes/${await novo.marcacao(p)}`, { notas: 'x' }],
+  async p => ['DELETE', `marcacoes/${await novo.marcacao(p)}`],
+  p => { const [i, f] = proxHorario(); return ['POST', 'marcacoes', { paciente_id: p, medico_id: MA, inicio: i, fim: f, forcar: true, sem_aviso: 1 }]; },
+  async p => ['PUT', `marcacoes/${await novo.marcacao(P1)}`, { paciente_id: p }], // mudar a marcação para outro paciente
+  p => ['GET', `orcamentos?paciente_id=${p}`],
+  async p => ['GET', `orcamentos/${await novo.orcamento(p)}`],
+  async p => ['PUT', `orcamentos/${await novo.orcamento(p)}`, { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 1, iva_id: ISE }] }],
+  p => ['POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 1, iva_id: ISE }] }],
+  async p => ['POST', `orcamentos/${await novo.orcamento(p)}/aceitar`, {}],
+  async p => ['POST', `orcamentos/${await novo.orcamento(p)}/recusar`, {}],
+  async p => ['DELETE', `orcamentos/${await novo.orcamento(p)}`],
+  async p => ['POST', 'orcamentos', { paciente_id: P1, linhas: [{ descricao: 'Coroa', preco: 1, iva_id: ISE, tratamento_id: await novo.tratamento(p) }] }], // linha com tratamento de outro paciente
+  p => ['GET', `documentos?paciente_id=${p}`],
+  async p => ['GET', `documentos/${await novo.documento(p)}`],
+  p => ['POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] }],
+  async p => ['POST', `documentos/${await novo.documento(p)}/anular`, { motivo: 'teste' }],
+  async p => ['POST', `documentos/${await novo.documento(p)}/email`, {}],
+  p => ['POST', 'recibos', { paciente_id: p, valor: 1 }],
+  p => ['GET', `proteses?paciente_id=${p}`],
+  p => ['GET', `listagens/agenda?paciente_id=${p}`],
+  p => ['GET', `listagens/movimentos?paciente_id=${p}`],
+  p => ['POST', 'sms/preparar', { modelo_id: MODELO, paciente_ids: [p] }],
+  async p => ['POST', 'sms/preparar', { modelo_id: MODELO, marcacao_ids: [await novo.marcacao(p)] }],
+  async p => ['POST', 'sms/marcar-enviado', { ids: [await novo.sms(p)] }],
+  async p => ['GET', `anexos/${await novo.anexo(p)}/ficheiro`],
+  // CRUD genérico: todas as tabelas com paciente_id (e a própria ficha)
+  p => ['GET', `t/pacientes/${p}`],
+  p => ['PUT', `t/pacientes/${p}`, { notas: 'x' }],
+  ...Object.entries({ tratamento: 'tratamentos', condicao: 'dentes_condicoes', nota: 'notas_clinicas', protese: 'proteses', espera: 'lista_espera', anexo: 'anexos' }).flatMap(([k, t]) => [
+    async p => ['GET', `t/${t}/${await novo[k](p)}`],
+    p => ['GET', `t/${t}?paciente_id=${p}`],
+    async p => ['PUT', `t/${t}/${await novo[k](p)}`, { descricao: 'x' }],
+    ...(['nota', 'anexo'].includes(k) ? [] : [p => ['POST', `t/${t}`, { paciente_id: p, descricao: 'x', dente: '11', condicao: 'carie' }]]),
+    ...(['tratamento', 'condicao', 'espera'].includes(k) ? [async p => ['DELETE', `t/${t}/${await novo[k](p)}`]] : []), // os outros só o admin apaga
+  ]),
+  async p => ['PUT', `t/tratamentos/${await novo.tratamento(P1)}`, { paciente_id: p }], // passar um tratamento para outro paciente
+];
+
+async function executar(rota, p, quem) {
+  const [metodo, url, corpo, opt = {}] = await rota(p);
+  const r = await pedido(metodo, url, { corpo, ck: ck[quem], ...opt });
+  return { r, desc: `${metodo} ${url.replace(String(p), 'P')}` };
+}
+
+test(`matriz: médico A acede a P1 e recebe 403 em P2, em ${ROTAS.length} rotas`, async () => {
+  const falhas = [];
+  for (const rota of ROTAS) {
+    const a = await executar(rota, P1, 'medA');
+    if (a.r.status === 403 || a.r.status >= 500 || !a.r.status) falhas.push(`P1 ${a.desc}: ${a.r.status} ${a.r.texto.slice(0, 120)}`);
+    const b = await executar(rota, P2, 'medA');
+    if (b.r.status !== 403 || b.r.json?.codigo !== 'nao_atribuido') falhas.push(`P2 ${b.desc}: ${b.r.status} ${b.r.texto.slice(0, 120)}`);
+  }
+  assert.deepEqual(falhas, []);
+});
+
+test('receção e assistente acedem aos dois pacientes em todas as rotas', async () => {
+  const falhas = [];
+  for (const quem of ['rececao', 'assistente']) for (const rota of ROTAS) for (const p of [P1, P2]) {
+    const { r, desc } = await executar(rota, p, quem);
+    if (r.status === 403 || r.status >= 500 || !r.status) falhas.push(`${quem} ${desc}: ${r.status} ${r.texto.slice(0, 120)}`);
+  }
+  assert.deepEqual(falhas, []);
+  // as marcações da receção com a Dra. Alfa para P2 atribuíram-lha (é o esperado); repõe o cenário para os testes seguintes
+  assert.ok(D.get('SELECT 1 FROM pacientes_medicos WHERE paciente_id=? AND medico_id=?', P2, MA));
+  D.run('DELETE FROM pacientes_medicos WHERE paciente_id=? AND medico_id=?', P2, MA);
+});
+
+test('a mensagem de 403 é a combinada com o dono', async () => {
+  const r = await pedido('GET', `pacientes/${P2}/resumo`, { ck: ck.medA });
+  assert.deepEqual(r.json, { erro: 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.', codigo: 'nao_atribuido' });
+});
+
+// ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
+const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
+  'orcamentos', 'documentos', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard',
+  ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
+test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
+  const falhas = [];
+  for (const u of LISTAS) {
+    const temP2 = r => r.texto.includes('Segredo') || r.texto.includes(`"paciente_id":${P2},`);
+    const ver = await pedido('GET', u, { ck: ck.rececao });
+    if (!temP2(ver)) falhas.push(`receção não vê P2 em ${u} (teste sem efeito)`);
+    const r = await pedido('GET', u, { ck: ck.medA });
+    if (r.status !== 200 || temP2(r)) falhas.push(`médico vê P2 em ${u}: ${r.status}`);
+  }
+  assert.deepEqual(falhas, []);
+  const lista = (await pedido('GET', 'pacientes', { ck: ck.medA })).json;
+  assert.deepEqual(lista.map(p => p.nome), ['Paciente Visível']);
+  assert.deepEqual((await pedido('GET', 'pacientes', { ck: ck.medSem })).json, [], 'médico sem medico_id não vê ninguém');
+  assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck.medSem })).status, 403);
+});
+
+test('a agenda continua visível ao médico (escalonamento), mas a marcação de P2 não abre', async () => {
+  const ag = (await pedido('GET', 'agenda?de=2031-01-01&ate=2031-12-31', { ck: ck.medA })).json;
+  const m2 = ag.find(m => m.paciente_id === P2);
+  assert.ok(m2, 'P2 na agenda');
+  assert.equal((await pedido('GET', `marcacoes/${m2.id}`, { ck: ck.medA })).status, 403);
+});
+
+// ---------- classificação do router: nenhuma rota fica de fora ----------
+// rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
+const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
+  'stocks', 'estatisticas', 'logs', 'backup', 'agenda' /* escalonamento: visível ao médico por decisão do dono */];
+test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));
+  const casos = [...router.matchAll(/^ {4}case '([a-z-]+)':/gm)].map(m => m[1]);
+  assert.ok(casos.length > 25, 'leitura do router');
+  const urls = [];
+  for (const rota of ROTAS) urls.push((await rota(P1))[1]);
+  urls.push(...LISTAS);
+  const faltam = casos.filter(c => !SEM_PACIENTE.includes(c) && !urls.some(u => u.split(/[/?]/)[0] === c));
+  assert.deepEqual(faltam, [], 'rotas com pacientes fora da matriz');
+  // todas as tabelas do CRUD genérico com paciente_id estão na matriz
+  const tabelas = D.all("SELECT m.name FROM sqlite_master m WHERE m.type='table'").map(t => t.name)
+    .filter(t => D.all(`PRAGMA table_info(${t})`).some(c => c.name === 'paciente_id') && src.includes(`\n  ${t}: {`));
+  assert.deepEqual(tabelas.filter(t => !urls.some(u => u.startsWith(`t/${t}`))), []);
+});
+
+// ---------- atribuir / retirar ----------
+test('atribuir e retirar: receção e admin sim (com log); médico e assistente 403', async () => {
+  for (const quem of ['medA', 'medB', 'assistente']) {
+    assert.equal((await pedido('POST', `pacientes/${P1}/medicos`, { ck: ck[quem], corpo: { medico_id: MB } })).status, 403, quem);
+    assert.equal((await pedido('DELETE', `pacientes/${P1}/medicos/${MA}`, { ck: ck[quem] })).status, 403, quem);
+  }
+  assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck.medB })).status, 403);
+  const lista = await ok('POST', `pacientes/${P1}/medicos`, { medico_id: MB, motivo: 'Implante 36' }, 'rececao');
+  assert.deepEqual(lista.map(a => [a.medico_id, a.nome, a.motivo]), [[MA, 'Dra. Alfa', 'Médico assistente'], [MB, 'Dr. Beta', 'Implante 36']]);
+  assert.ok(lista.every(a => a.atribuido_em));
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='atribuir médico' AND detalhe LIKE ?", `%paciente=${P1}%medico=${MB}%`), 'log atribuir');
+  // paciente com dois médicos: ambos acedem
+  for (const quem of ['medA', 'medB']) assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck[quem] })).status, 200, quem);
+  const resumo = await ok('GET', `pacientes/${P1}/resumo`, undefined, 'medB');
+  assert.deepEqual(resumo.medicos.map(a => a.nome), ['Dra. Alfa', 'Dr. Beta']);
+  assert.equal((await pedido('POST', `pacientes/${P1}/medicos`, { ck: ck.admin, corpo: { medico_id: 999999 } })).status, 400);
+  // retirar não apaga nada: só tira o acesso
+  const notas = (await ok('GET', `pacientes/${P1}/notas`)).length;
+  await ok('DELETE', `pacientes/${P1}/medicos/${MB}`, undefined, 'admin');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='retirar médico' AND detalhe LIKE ?", `%paciente=${P1}%medico=${MB}%`), 'log retirar');
+  assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck.medB })).status, 403);
+  assert.equal((await ok('GET', `pacientes/${P1}/notas`)).length, notas);
+});
+
+test('marcação da receção com outro médico atribui-o (motivo = serviço); o médico não marca para pacientes que não são seus', async () => {
+  const P3 = (await ok('POST', 't/pacientes', { nome: 'Paciente Três' })).id;
+  assert.equal((await pedido('GET', `pacientes/${P3}/resumo`, { ck: ck.medB })).status, 403);
+  const serv = await ok('POST', 't/servicos', { nome: 'Ortodontia — controlo', preco: 0, duracao_min: 30, ativo: 1 });
+  const [i, f] = proxHorario();
+  assert.equal((await pedido('POST', 'marcacoes', { ck: ck.medB, corpo: { paciente_id: P3, medico_id: MB, inicio: i, fim: f, forcar: true } })).status, 403);
+  await ok('POST', 'marcacoes', { paciente_id: P3, medico_id: MB, servico_id: serv.id, inicio: i, fim: f, forcar: true }, 'rececao');
+  assert.equal((await pedido('GET', `pacientes/${P3}/resumo`, { ck: ck.medB })).status, 200);
+  assert.deepEqual((await ok('GET', `pacientes/${P3}/medicos`)).map(a => [a.medico_id, a.motivo]), [[MB, 'Ortodontia — controlo']]);
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='atribuir médico' AND detalhe LIKE ?", `%paciente=${P3}%medico=${MB}%`));
+});
+
+test('o médico assistente na ficha cria a atribuição', async () => {
+  const P4 = (await ok('POST', 't/pacientes', { nome: 'Paciente Quatro' }, 'rececao')).id;
+  assert.equal((await pedido('GET', `pacientes/${P4}/resumo`, { ck: ck.medB })).status, 403);
+  await ok('PUT', `t/pacientes/${P4}`, { medico_id: MB }, 'rececao');
+  assert.equal((await pedido('GET', `pacientes/${P4}/resumo`, { ck: ck.medB })).status, 200);
+  const P5 = (await ok('POST', 't/pacientes', { nome: 'Paciente Cinco', medico_id: MB }, 'rececao')).id;
+  assert.equal((await pedido('GET', `pacientes/${P5}/resumo`, { ck: ck.medB })).status, 200);
+});
+
+// ---------- migração ----------
+test('migração: base antiga fica com as atribuições semeadas; reabrir não duplica nem repõe as retiradas', () => {
+  const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-migr-'));
+  const corre = js => execFileSync(process.execPath, ['-e', `const D = require(${JSON.stringify(path.join(__dirname, '..', 'db.js'))}); ${js}`],
+    { env: { ...process.env, DATA_DIR: d2, ADMIN_PASSWORD: 'x', DEMO: '' }, encoding: 'utf8' }).trim();
+  try {
+    // base "antiga": sem a tabela, com médicos em fichas, marcações e tratamentos
+    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos');
+      for (const n of ['M1','M2','M3']) D.run('INSERT INTO medicos (nome) VALUES (?)', n);
+      for (const n of ['A','B']) D.run('INSERT INTO pacientes (nome) VALUES (?)', n);
+      D.run('UPDATE pacientes SET medico_id=1 WHERE id=1');
+      D.run("INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim) VALUES (1,1,'2020-01-01T09:00','2020-01-01T09:30'),(2,2,'2020-01-01T10:00','2020-01-01T10:30')");
+      D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao) VALUES (2,3,'x'),(2,3,'y')")`);
+    const pares = () => corre("console.log(JSON.stringify(D.all('SELECT paciente_id p, medico_id m, motivo, atribuido_por FROM pacientes_medicos ORDER BY 1,2')))");
+    assert.deepEqual(JSON.parse(pares()), [{ p: 1, m: 1, motivo: 'migração', atribuido_por: null }, { p: 2, m: 2, motivo: 'migração', atribuido_por: null }, { p: 2, m: 3, motivo: 'migração', atribuido_por: null }]);
+    corre("D.run('DELETE FROM pacientes_medicos WHERE paciente_id=2 AND medico_id=3')");
+    assert.equal(JSON.parse(pares()).length, 2, 'reabrir: nem duplica nem repõe a retirada');
+  } finally { fs.rmSync(d2, { recursive: true, force: true }); }
+});

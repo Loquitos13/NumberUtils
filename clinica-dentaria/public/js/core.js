@@ -41,7 +41,7 @@ async function api(method, url, body) {
   if (r.status === 401 && !url.startsWith('login')) { showLogin(); throw new Error('Sessão expirada'); }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
-  if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; e.codigo = data && data.codigo; throw e; }
   return data;
 }
 const GET = u => api('GET', u), POST = (u, b) => api('POST', u, b || {}), PUT = (u, b) => api('PUT', u, b || {}), DEL = u => api('DELETE', u);
@@ -420,9 +420,12 @@ async function render() {
   const t = setTimeout(() => bar && bar.classList.add('on'), 300);
   try { await r(view, params.map(decodeURIComponent)); }
   catch (e) {
-    console.error(e);
+    if (e.codigo !== 'nao_atribuido') console.error(e);
     // erro de uma página que entretanto foi substituída (navegação rápida): ignora
-    if (my === renderSeq && e.message !== 'Sessão expirada') view.innerHTML = `<div class="alert danger"><h1 style="font-size:inherit;margin:0">${esc(e.message)}</h1></div>`;
+    // paciente não atribuído (perfil médico): aviso, não erro técnico
+    if (my === renderSeq && e.codigo === 'nao_atribuido') view.innerHTML = `<div class="card"><h1>Paciente não atribuído</h1><p>${esc(e.message)}</p>
+      <div class="row"><a class="btn" href="#/pacientes">Os meus pacientes</a><a class="btn" href="#/agenda">Agenda</a></div></div>`;
+    else if (my === renderSeq && e.message !== 'Sessão expirada') view.innerHTML = `<div class="alert danger"><h1 style="font-size:inherit;margin:0">${esc(e.message)}</h1></div>`;
   }
   finally {
     clearTimeout(t);

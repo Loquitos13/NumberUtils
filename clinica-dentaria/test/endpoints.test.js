@@ -33,6 +33,7 @@ const sid = r => (r.headers['set-cookie'] || [''])[0].split(';')[0];
 const login = async (l, p) => { const r = await pedido('POST', '/api/login', { corpo: { login: l, password: p } }); assert.equal(r.status, 200, r.texto); return sid(r); };
 
 const ck = {};
+let MD; // médico do utilizador u_medico (o perfil médico só acede aos pacientes que lhe estão atribuídos)
 before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   port = server.address().port;
@@ -47,6 +48,9 @@ before(async () => {
   D.run("INSERT INTO sessions VALUES ('sessao-expirada-teste', 1, datetime('now','localtime','-13 hours'))");
   ck.nenhuma = undefined;
   D.run("INSERT INTO pacientes (id, numero, nome) VALUES (1, 1, 'Paciente da matriz')"); // as leituras pacientes/1/... têm de encontrar a ficha
+  MD = JSON.parse((await pedido('POST', '/api/t/medicos', { ck: ck.admin, corpo: { nome: 'Dr. Matriz' } })).texto).id;
+  D.run("UPDATE users SET medico_id=? WHERE login='u_medico'", MD);
+  assert.equal((await pedido('POST', '/api/pacientes/1/medicos', { ck: ck.admin, corpo: { medico_id: MD } })).status, 200);
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -70,6 +74,7 @@ for (const [t, adm] of Object.entries(TABELAS)) {
   ep(adm ? 'admin' : 'todos', 'PUT', `t/${t}/${N}`, {}, { soNegado: true }); // autorizados: ver o teste "PUT t/<tabela>/<id inexistente>"
   ep(adm || ['proteses', 'anexos'].includes(t) ? 'admin' : 'todos', 'DELETE', `t/${t}/${N}`);
 }
+ep('todos', 'GET', 'pacientes/1/medicos'); ep('admin', 'POST', `pacientes/${N}/medicos`, {}, { rececao: true }); ep('admin', 'DELETE', `pacientes/${N}/medicos/1`, undefined, { rececao: true });
 for (const s of ['resumo', 'perio', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente']) ep('todos', 'GET', `pacientes/1/${s}`);
 ep('todos', 'GET', 'pacientes'); ep('todos', 'GET', 'pacientes?q=a'); ep('todos', 'PUT', `pacientes/${N}/anamnese-extra`, {});
 ep('todos', 'POST', `pacientes/${N}/anexos`, undefined, { binario: true });
@@ -90,10 +95,10 @@ ep('todos', 'GET', 'dashboard'); ep('todos', 'GET', `anexos/${N}/ficheiro`);
 ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
-function esperado(acesso, perfil) {
+function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
   if (perfil === 'nenhuma' || perfil === 'expirada') return 401;
   if (perfil === 'trocar') return acesso === 'sempre' ? 'ok' : 403;
-  if (acesso === 'admin' && perfil !== 'admin') return 403;
+  if (acesso === 'admin' && perfil !== 'admin') return rececao && perfil === 'rececao' ? 'ok' : 403;
   return 'ok'; // autorizado: tudo menos 401/403, sem erro 5xx e com resposta
 }
 
@@ -103,11 +108,11 @@ for (const e of E) {
   test(`${e.metodo} /api/${e.url} [${e.acesso}]`, e.todo ? { todo: e.todo } : {}, async () => {
     const falhas = [];
     for (const perfil of PERFIS) {
-      if (e.soNegado && esperado(e.acesso, perfil) === 'ok') continue;
+      if (e.soNegado && esperado(e.acesso, perfil, e.rececao) === 'ok') continue;
       const opt = { ck: ck[perfil] };
       if (e.binario) { opt.corpo = Buffer.from('%PDF-1.4 teste'); opt.tipo = 'application/octet-stream'; } else if (e.corpo !== undefined) opt.corpo = e.corpo;
       const r = await pedido(e.metodo, '/api/' + e.url, opt);
-      const exp = esperado(e.acesso, perfil);
+      const exp = esperado(e.acesso, perfil, e.rececao);
       // 404 só é resposta válida quando o pedido usa um id inexistente (senão a rota pode ter desaparecido)
       const bom = exp === 'ok' ? r.status && ![401, 403].includes(r.status) && r.status < 500 && (r.status !== 404 || e.url.includes(String(N))) : r.status === exp;
       if (!bom) falhas.push(`${perfil}: esperado ${exp}, obtido ${r.status}${r.timeout ? ' (sem resposta)' : ''} ${(r.texto || '').slice(0, 80)}`);
@@ -141,7 +146,7 @@ test('métodos não suportados em rotas só de leitura', async () => {
 
 test('apagar registos clínicos: realizados e próteses só o admin; plano e odontograma qualquer perfil (com registo no log)', async () => {
   const novo = async (t, corpo) => JSON.parse((await pedido('POST', '/api/t/' + t, { ck: ck.admin, corpo })).texto).id;
-  const pid = await novo('pacientes', { nome: 'Paciente Apagar' });
+  const pid = await novo('pacientes', { nome: 'Paciente Apagar', medico_id: MD });
   const realizado = await novo('tratamentos', { paciente_id: pid, descricao: 'Restauração', estado: 'realizado' });
   const planeado = await novo('tratamentos', { paciente_id: pid, descricao: 'Destartarização', estado: 'planeado' });
   const condicao = await novo('dentes_condicoes', { paciente_id: pid, dente: 11, condicao: 'carie' });

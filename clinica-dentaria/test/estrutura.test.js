@@ -159,6 +159,6 @@ test('cada pedido do cliente à API vai para uma rota que o servidor conhece', (
   assert.deepEqual([...usados].filter(u => !casos.has(u)), []);
   // listagens: cada tipo do menu de relatórios existe no servidor
   const tipos = new Set([...cliente['listagens.js'].matchAll(/tipo: '([a-z]+)'/g)].map(m => m[1]));
-  const lst = bloco(server, 'function listagem(tipo, q)', "throw new HttpError(404, 'Listagem desconhecida')");
+  const lst = bloco(server, 'function listagem(tipo, q, user)', "throw new HttpError(404, 'Listagem desconhecida')");
   assert.deepEqual([...tipos].filter(t => !lst.includes(`case '${t}'`)), []);
 });

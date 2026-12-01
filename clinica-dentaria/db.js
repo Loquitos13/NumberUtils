@@ -144,8 +144,15 @@ db.exec(SCHEMA);
 
 // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
 const anamneseNova = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anamnese_perguntas'").get();
+// atribuições médico↔paciente: na criação da tabela semeiam-se os pares que já existem (depois do seed, ver abaixo); só uma vez,
+// senão uma atribuição retirada pela receção voltava no arranque seguinte
+const atribuicoesNova = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pacientes_medicos'").get();
 // migrações simples para bases de dados criadas por versões anteriores
 db.exec(`
+CREATE TABLE IF NOT EXISTS pacientes_medicos (
+  paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER NOT NULL REFERENCES medicos(id),
+  motivo TEXT, atribuido_por INTEGER, atribuido_em TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY (paciente_id, medico_id));
+CREATE INDEX IF NOT EXISTS idx_pm_med ON pacientes_medicos(medico_id);
 CREATE TABLE IF NOT EXISTS ivas (
   id INTEGER PRIMARY KEY, taxa REAL NOT NULL, descricao TEXT, regiao TEXT DEFAULT 'PT', codigo TEXT DEFAULT 'NOR',
   isencao_cod TEXT, isencao_motivo TEXT, ativo INTEGER DEFAULT 1);
@@ -506,7 +513,11 @@ function seedDemo() {
     iso(hoje), addDays(iso(hoje), 7));
 }
 
+const baseNova = !get('SELECT 1 FROM users'); // dados de demonstração acabados de criar: não são uma migração
 seed();
+if (atribuicoesNova) run(`INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo)
+  SELECT DISTINCT paciente_id, medico_id, ? FROM (SELECT id paciente_id, medico_id FROM pacientes UNION SELECT paciente_id, medico_id FROM marcacoes
+    UNION SELECT paciente_id, medico_id FROM tratamentos) WHERE paciente_id IN (SELECT id FROM pacientes) AND medico_id IN (SELECT id FROM medicos)`, baseNova ? null : 'migração');
 // modelos de mensagem base (também em bases de dados antigas)
 {
   const base = [
