@@ -265,7 +265,7 @@ route('consulta', async (view, [id]) => {
     $$('[data-agc]', view).forEach(b => b.onclick = () => agendarTratamentos([plano.find(t => t.id === Number(b.dataset.agc))], p, refrescar));
     $('#cs-agtodos').onclick = () => agendarTratamentos(plano.filter(t => !t.marcacao_inicio || t.marcacao_inicio < isoDate()), p, refrescar);
     $('#cs-orc').onclick = () => editOrcamento(null, { paciente: p, linhas: plano.filter(t => !t.orcamento_id).map(t => ({ servico_id: t.servico_id, tratamento_id: t.id, descricao: t.descricao, dente: t.dente, qtd: 1, preco: t.preco, desconto_pct: t.desconto_pct, iva: t.iva, iva_id: t.iva_id })) });
-    $('#cs-next').onclick = () => openMarcacao({ paciente: { id: p.id, nome: p.nome }, medico_id: m.medico_id, servico_id: nec[0]?.servico_id });
+    $('#cs-next').onclick = () => openMarcacao({ paciente: { id: p.id, nome: p.nome }, medico_id: meuMedico() || m.medico_id, servico_id: nec[0]?.servico_id });
   };
   const notas = async () => {
     const ns = (await GET(`pacientes/${p.id}/notas`)).filter(n => n.marcacao_id === m.id);
@@ -291,6 +291,9 @@ function nomeCurto(n) {
   return String(n).replace(/\s*\([^)]*\)/g, '').replace(/^Restauração compósito/, 'Restauração').replace(/^Consulta de /, 'Consulta ').replace(/^Endodontia /, 'Endo ').trim();
 }
 
+// o médico marca por omissão para si próprio (só a receção marca com colegas que ainda não têm o paciente)
+const meuMedico = () => App.user.perfil === 'medico' ? App.user.medico_id : null;
+
 // agenda uma consulta para um ou mais tratamentos do plano e liga-os a essa marcação
 function agendarTratamentos(lista, p, onDone) {
   lista = (lista || []).filter(Boolean);
@@ -298,7 +301,7 @@ function agendarTratamentos(lista, p, onDone) {
   const lk = L();
   const dur = Math.max(15, lista.reduce((s, t) => s + (byId(lk.servicos, t.servico_id)?.duracao_min || 30), 0));
   const nota = lista.map(t => `${t.descricao}${t.dente ? ' (' + t.dente + ')' : ''}`).join('; ');
-  openMarcacao({ paciente: { id: p.id, nome: p.nome }, medico_id: lista[0].medico_id || p.medico_id, servico_id: lista[0].servico_id, duracao: Math.min(dur, 240), notas: nota,
+  openMarcacao({ paciente: { id: p.id, nome: p.nome }, medico_id: meuMedico() || lista[0].medico_id || p.medico_id, servico_id: lista[0].servico_id, duracao: Math.min(dur, 240), notas: nota,
     onSaved: async mk => {
       for (const t of lista) await PUT('t/tratamentos/' + t.id, { marcacao_id: mk.id });
       toast(`Agendado para ${fmtDT(mk.inicio)}`); onDone && onDone();

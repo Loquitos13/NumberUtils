@@ -19,10 +19,10 @@ route('inicio', async (view) => {
     <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
       <div class="card"><div class="row between"><h2>${medico ? 'As minhas consultas de hoje' : 'Consultas de hoje'}</h2><a href="#/agenda">Abrir agenda</a></div>
         <div class="tbl-wrap">${table(meus, [
-          { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>` }, { h: 'Paciente', f: m => `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>` },
+          { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>` }, { h: 'Paciente', f: m => m.nao_atribuido ? esc(m.paciente_nome) : `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>` },
           ...(medico ? [] : [{ h: 'Médico', cls: 'nowrap', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]), { h: 'Serviço', f: m => esc(m.servico_nome) },
           { h: 'Estado', cls: 'nowrap', f: estadoBadge },
-          { h: '', cls: 'right nowrap', f: m => estadoRapido(m) }], { onClick: m => openMarcacao({ id: m.id }), empty: 'Sem marcações para hoje' })}</div></div>
+          { h: '', cls: 'right nowrap', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações para hoje' })}</div></div>
       <div>
         <div class="card"><h3>Aniversários hoje</h3>${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('') || '<div class="muted">Nenhum</div>'}
           <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>

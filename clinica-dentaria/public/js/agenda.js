@@ -164,7 +164,7 @@ async function drawAgenda() {
       { h: 'Serviço', f: m => esc(m.servico_nome) },
       { h: 'Estado', cls: 'nowrap', f: estadoBadge },
       { h: '', cls: 'right nowrap', f: m => estadoRapido(m) },
-    ], { onClick: m => openMarcacao({ id: m.id }), empty: 'Sem marcações neste dia' })}</div>
+    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia' })}</div>
     ${bloqs.length ? `<div class="card"><h2 style="font-size:.92rem">Bloqueios / ausências</h2>${bloqs.map(b => `<div class="row" style="padding:4px 0"><span class="badge danger">${esc(b.tipo_nome)}</span> ${esc(b.medico_nome || 'Todos os médicos')} · ${fmtDT(b.inicio)} → ${fmtDT(b.fim)} ${esc(b.motivo || '')}<button class="ghost sm icon" data-bl="${b.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button></div>`).join('')}</div>` : ''}`;
     $$('[data-bl]', body).forEach(x => x.onclick = () => editBloqueio(byId(bloqs, x.dataset.bl)));
     bindEstadoRapido(body);
@@ -220,7 +220,7 @@ async function drawAgenda() {
       const inact = ['INATIVAS', 'FALTAS'].includes(e.estado_categoria);
       const sub = AG.mode === 'gabinetes' ? e.medico_nome : (e.servico_nome || '');
       const estreito = nL >= 3; // faixa estreita: o nome vai primeiro, a hora passa para a 2.ª linha
-      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
+      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
         style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
         title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${e.notas ? '\n' + e.notas : ''}`)}">
         <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${esc(e.estado_nome)}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}</div></div>`;
@@ -239,6 +239,7 @@ async function drawAgenda() {
     const blk = el.closest('.blk');
     if (blk) return editBloqueio(byId(bloqs, blk.dataset.bl));
     const ev = el.closest('.ev');
+    if (ev && ev.classList.contains('alheia')) return avisoAlheia(byId(marc, ev.dataset.id));
     if (ev) return AG.remarcar ? null : App.user.perfil === 'medico' ? go('#/consulta/' + ev.dataset.id) : openMarcacao({ id: Number(ev.dataset.id) });
     const slot = el.closest('.slot'); if (!slot) return;
     const c = colMap[slot.closest('.col').dataset.col];
@@ -309,7 +310,7 @@ async function drawAgenda() {
   const fimDrag = () => { const d = drag, alvo = d?.alvo; drag = null; if (d?.on) { document.removeEventListener('keydown', escDrag, true); cancelAnimationFrame(d.raf); d.ev.style.opacity = ''; d.ev.style.cursor = ''; pinta(d, null); } return d && { ...d, alvo }; };
   cal.addEventListener('pointerdown', e => {
     const ev = e.target.closest('.ev');
-    if (ev && e.button === 0 && e.pointerType !== 'touch' && !AG.remarcar) drag = { ev, x: e.clientX, y: e.clientY, id: e.pointerId, dur: ev.dataset.f - ev.dataset.s, off: Math.floor((e.clientY - ev.getBoundingClientRect().top) / SLOT_H) }; // off: slots entre o topo e o ponto agarrado
+    if (ev && !ev.classList.contains('alheia') && e.button === 0 && e.pointerType !== 'touch' && !AG.remarcar) drag = { ev, x: e.clientX, y: e.clientY, id: e.pointerId, dur: ev.dataset.f - ev.dataset.s, off: Math.floor((e.clientY - ev.getBoundingClientRect().top) / SLOT_H) }; // off: slots entre o topo e o ponto agarrado
   });
   cal.addEventListener('pointermove', e => {
     if (!drag) return;
@@ -367,7 +368,7 @@ async function moverMarcacao(m, c, hora) {
 async function gravarComConflito(save, vaga, antesVaga) {
   try { return await save(false); }
   catch (err) {
-    if (err.status !== 409) throw err;
+    if (err.status !== 409 || err.codigo === 'medico_nao_atribuido') throw err; // médico sem o paciente: não é um conflito de horário
     const r = await new Promise(res => modal({ title: 'Conflito na agenda', size: 'sm', body: `<p>${esc(err.message)}</p>`, buttons: [
       { label: 'Gravar mesmo assim', cls: 'danger', left: true, onClick: () => res('forcar') },
       { label: 'Procurar vaga', onClick: () => res('vaga') },
@@ -387,6 +388,7 @@ const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor
 function estadoRapido(m, { consulta = true } = {}) {
   const pres = L().estados.find(e => e.nome === 'Presente'), falt = L().estados.find(e => e.categoria === 'FALTAS');
   // Presente/Faltou só enquanto a marcação está por acontecer (não depois de presente, em consulta, concluída, faltou ou desmarcada)
+  if (m.nao_atribuido) return '';
   const porVir = m.estado_categoria === 'OUTRAS' && m.estado_id !== pres?.id && m.estado_nome !== 'Em consulta';
   return `<span class="nowrap">${consulta ? `<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a> ` : ''}${porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : ''}
     ${porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : ''}</span>`;
@@ -397,6 +399,10 @@ function bindEstadoRapido(root, after = drawAgenda) {
     after();
   });
 }
+
+// marcação de um paciente que não está atribuído ao médico: vê-se na agenda (esbatida, sem notas), mas não abre
+const avisoAlheia = m => toast(`${m.paciente_nome}: este paciente não lhe está atribuído. Peça à receção para o atribuir.`, true);
+const abrirMarcacao = m => m.nao_atribuido ? avisoAlheia(m) : openMarcacao({ id: m.id });
 
 // ---------- modal de marcação ----------
 async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, duracao, servico_id, notas, onSaved } = {}) {
@@ -453,7 +459,13 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
       inicio: `${f.data}T${f.hora}`, fim: `${f.data}T${minToHHMM(e)}` };
     const save = forcar => m ? PUT('marcacoes/' + m.id, { ...payload, forcar }) : POST('marcacoes', { ...payload, forcar });
     const gravada = await gravarComConflito(save, { id: m?.id, medico_id: payload.medico_id, duracao: e - s, servico_id: payload.servico_id, notas: f.notas,
-      paciente: { id: payload.paciente_id, nome: $('[data-pac]', c.body).value } }, c.close);
+      paciente: { id: payload.paciente_id, nome: $('[data-pac]', c.body).value } }, c.close).catch(err => {
+      if (err.codigo === 'medico_nao_atribuido') { // a mensagem fica junto ao campo Médico (o modal marca o campo inválido)
+        const sm = $('[name=medico_id]', c.body); sm.setCustomValidity(err.message);
+        sm.addEventListener('change', () => sm.setCustomValidity(''), { once: true });
+      }
+      throw err;
+    });
     if (!gravada) return false;
     toast('Marcação guardada');
     if (onSaved) await onSaved(gravada); else refreshCurrent();

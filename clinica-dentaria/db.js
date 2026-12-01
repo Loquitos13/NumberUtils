@@ -144,9 +144,6 @@ db.exec(SCHEMA);
 
 // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
 const anamneseNova = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anamnese_perguntas'").get();
-// atribuições médico↔paciente: na criação da tabela semeiam-se os pares que já existem (depois do seed, ver abaixo); só uma vez,
-// senão uma atribuição retirada pela receção voltava no arranque seguinte
-const atribuicoesNova = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pacientes_medicos'").get();
 // migrações simples para bases de dados criadas por versões anteriores
 db.exec(`
 CREATE TABLE IF NOT EXISTS pacientes_medicos (
@@ -515,9 +512,18 @@ function seedDemo() {
 
 const baseNova = !get('SELECT 1 FROM users'); // dados de demonstração acabados de criar: não são uma migração
 seed();
-if (atribuicoesNova) run(`INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo)
-  SELECT DISTINCT paciente_id, medico_id, ? FROM (SELECT id paciente_id, medico_id FROM pacientes UNION SELECT paciente_id, medico_id FROM marcacoes
-    UNION SELECT paciente_id, medico_id FROM tratamentos) WHERE paciente_id IN (SELECT id FROM pacientes) AND medico_id IN (SELECT id FROM medicos)`, baseNova ? null : 'migração');
+// atribuições médico↔paciente: semeiam-se os pares que já existem em todos os registos com médico, uma só vez (marca em config,
+// gravada na mesma transação: uma falha a meio volta a tentar no arranque seguinte). Uma base semeada pela 1.ª versão (sem a marca,
+// só fichas/marcações/tratamentos) recebe aqui as outras fontes sem repor o que a receção retirou entretanto: cada remoção fica no log.
+if (!get("SELECT 1 FROM config WHERE chave='atrib_seed_v2'")) tx(() => {
+  run(`INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo)
+    SELECT DISTINCT paciente_id, medico_id, ? FROM (SELECT id paciente_id, medico_id FROM pacientes UNION SELECT paciente_id, medico_id FROM marcacoes
+      UNION SELECT paciente_id, medico_id FROM tratamentos UNION SELECT paciente_id, medico_id FROM lista_espera UNION SELECT paciente_id, medico_id FROM orcamentos
+      UNION SELECT paciente_id, medico_id FROM proteses UNION SELECT paciente_id, medico_id FROM notas_clinicas UNION SELECT paciente_id, medico_id FROM documentos) s
+    WHERE paciente_id IN (SELECT id FROM pacientes) AND medico_id IN (SELECT id FROM medicos)
+      AND 'paciente=' || paciente_id || ' medico=' || medico_id NOT IN (SELECT detalhe FROM logs WHERE acao='retirar médico')`, baseNova ? null : 'migração');
+  run("INSERT INTO config VALUES ('atrib_seed_v2', '1')");
+});
 // modelos de mensagem base (também em bases de dados antigas)
 {
   const base = [
