@@ -74,7 +74,7 @@ for (const [t, adm] of Object.entries(TABELAS)) {
   ep(adm ? 'admin' : 'todos', 'PUT', `t/${t}/${N}`, {}, { soNegado: true }); // autorizados: ver o teste "PUT t/<tabela>/<id inexistente>"
   ep(adm || ['proteses', 'anexos'].includes(t) ? 'admin' : 'todos', 'DELETE', `t/${t}/${N}`);
 }
-ep('todos', 'GET', 'pacientes/1/medicos'); ep('admin', 'POST', `pacientes/${N}/medicos`, {}, { rececao: true }); ep('admin', 'DELETE', `pacientes/${N}/medicos/1`, undefined, { rececao: true });
+ep('admin', 'POST', `pacientes/${N}/medicos`, {}, { rececao: true }); ep('admin', 'DELETE', `pacientes/${N}/medicos/1`, undefined, { rececao: true });
 for (const s of ['resumo', 'perio', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente']) ep('todos', 'GET', `pacientes/1/${s}`);
 ep('todos', 'GET', 'pacientes'); ep('todos', 'GET', 'pacientes?q=a'); ep('todos', 'PUT', `pacientes/${N}/anamnese-extra`, {});
 ep('todos', 'POST', `pacientes/${N}/anexos`, undefined, { binario: true });

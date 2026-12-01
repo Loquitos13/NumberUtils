@@ -104,7 +104,7 @@ const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-str
 // ---------- todas as rotas que expõem ou alteram dados de um paciente ----------
 // cada entrada: (paciente) → [método, url, corpo?, opções?]; os registos de que precisa são criados de novo para cada paciente
 const ROTAS = [
-  ...['resumo', 'medicos', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente', 'perio'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
+  ...['resumo', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente', 'perio'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
   p => ['PUT', `pacientes/${p}/anamnese-extra`, {}],
   p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
   p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
@@ -149,6 +149,12 @@ const ROTAS = [
     ...(['tratamento', 'condicao', 'espera'].includes(k) ? [async p => ['DELETE', `t/${t}/${await novo[k](p)}`]] : []), // os outros só o admin apaga
   ]),
   async p => ['PUT', `t/tratamentos/${await novo.tratamento(P1)}`, { paciente_id: p }], // passar um tratamento para outro paciente
+  // referências a registos de outro paciente (orçamento, marcação) num registo do paciente visível
+  async p => ['POST', 't/tratamentos', { paciente_id: P1, descricao: 'x', orcamento_id: await novo.orcamento(p) }],
+  async p => ['POST', 't/tratamentos', { paciente_id: P1, descricao: 'x', marcacao_id: await novo.marcacao(p) }],
+  async p => ['POST', 'notas', { paciente_id: P1, texto: 'x', marcacao_id: await novo.marcacao(p) }],
+  // agregado familiar: ligar uma ficha nova à família de outro paciente
+  p => ['POST', 't/pacientes', { nome: 'Familiar', agregado_id: p }],
 ];
 
 async function executar(rota, p, quem) {
@@ -200,7 +206,7 @@ test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, asyn
   }
   assert.deepEqual(falhas, []);
   const lista = (await pedido('GET', 'pacientes', { ck: ck.medA })).json;
-  assert.deepEqual(lista.map(p => p.nome), ['Paciente Visível']);
+  assert.deepEqual(lista.map(p => p.nome).filter(n => n !== 'Familiar'), ['Paciente Visível']); // as fichas "Familiar" criou-as o próprio médico na matriz
   assert.deepEqual((await pedido('GET', 'pacientes', { ck: ck.medSem })).json, [], 'médico sem medico_id não vê ninguém');
   assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck.medSem })).status, 403);
 });
@@ -264,7 +270,7 @@ test('marcação da receção com outro médico atribui-o (motivo = serviço); o
   assert.equal((await pedido('POST', 'marcacoes', { ck: ck.medB, corpo: { paciente_id: P3, medico_id: MB, inicio: i, fim: f, forcar: true } })).status, 403);
   await ok('POST', 'marcacoes', { paciente_id: P3, medico_id: MB, servico_id: serv.id, inicio: i, fim: f, forcar: true }, 'rececao');
   assert.equal((await pedido('GET', `pacientes/${P3}/resumo`, { ck: ck.medB })).status, 200);
-  assert.deepEqual((await ok('GET', `pacientes/${P3}/medicos`)).map(a => [a.medico_id, a.motivo]), [[MB, 'Ortodontia — controlo']]);
+  assert.deepEqual((await ok('GET', `pacientes/${P3}/resumo`)).medicos.map(a => [a.medico_id, a.motivo]), [[MB, 'Ortodontia — controlo']]);
   assert.ok(D.get("SELECT 1 FROM logs WHERE acao='atribuir médico' AND detalhe LIKE ?", `%paciente=${P3}%medico=${MB}%`));
 });
 
@@ -281,11 +287,104 @@ test('só a receção/admin atribuem: um médico que grava a ficha com outro mé
   const P6 = (await ok('POST', 't/pacientes', { nome: 'Paciente Seis' }, 'medA')).id;
   assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medA })).status, 200, 'quem cria fica com acesso');
   assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403);
-  await ok('PUT', `t/pacientes/${P6}`, { medico_id: MB }, 'medA');
-  assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403, 'um médico não atribui colegas');
-  const P7 = (await ok('POST', 't/pacientes', { nome: 'Paciente Sete', medico_id: MB }, 'medA')).id;
-  assert.equal((await pedido('GET', `pacientes/${P7}/resumo`, { ck: ck.medB })).status, 403, 'nem ao criar');
-  assert.equal((await pedido('GET', `pacientes/${P7}/resumo`, { ck: ck.medA })).status, 200);
+  const r = await pedido('PUT', `t/pacientes/${P6}`, { ck: ck.medA, corpo: { medico_id: MB } });
+  assert.equal(r.status, 409, 'um médico não atribui colegas');
+  assert.equal(r.json.erro, 'O Dr. Beta não tem este paciente atribuído. Peça à receção para o atribuir.');
+  assert.equal(D.get('SELECT medico_id FROM pacientes WHERE id=?', P6).medico_id, null, 'não gravou');
+  assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403);
+  assert.equal((await pedido('POST', 't/pacientes', { ck: ck.medA, corpo: { nome: 'Paciente Sete', medico_id: MB } })).status, 409, 'nem ao criar');
+  assert.ok(!D.get("SELECT 1 FROM pacientes WHERE nome='Paciente Sete'"), 'a ficha não ficou criada');
+  await ok('PUT', `t/pacientes/${P6}`, { medico_id: MA }, 'medA'); // a si próprio (já atribuído) pode
+  assert.equal((await ok('POST', 't/pacientes', { nome: 'Paciente Oito', medico_id: MA }, 'medA')).medico_id, MA);
+});
+
+test('médico ou assistente que marcam com um médico sem o paciente atribuído recebem 409 (só a receção atribui)', async () => {
+  const [i, f] = proxHorario();
+  for (const quem of ['medA', 'assistente']) {
+    const r = await pedido('POST', 'marcacoes', { ck: ck[quem], corpo: { paciente_id: P1, medico_id: MB, inicio: i, fim: f, forcar: true, sem_aviso: 1 } });
+    assert.equal(r.status, 409, quem);
+    assert.deepEqual(r.json, { erro: 'O Dr. Beta não tem este paciente atribuído. Peça à receção para marcar.', codigo: 'medico_nao_atribuido' });
+  }
+  assert.ok(!D.get('SELECT 1 FROM pacientes_medicos WHERE paciente_id=? AND medico_id=?', P1, MB), 'ninguém atribuiu');
+  const mk = await ok('POST', 'marcacoes', { paciente_id: P1, medico_id: MA, inicio: i, fim: f, forcar: true, sem_aviso: 1 }, 'assistente');
+  assert.equal((await pedido('PUT', `marcacoes/${mk.id}`, { ck: ck.assistente, corpo: { medico_id: MB, forcar: true } })).status, 409, 'mudar para outro médico');
+  assert.equal(D.get('SELECT medico_id FROM marcacoes WHERE id=?', mk.id).medico_id, MA, 'não gravou');
+  await ok('PUT', `marcacoes/${mk.id}`, { notas: 'ok' }, 'medA');
+});
+
+test('retirar uma atribuição não é desfeito ao gravar uma marcação antiga ou a ficha', async () => {
+  const P9 = (await ok('POST', 't/pacientes', { nome: 'Paciente Nove', medico_id: MB }, 'rececao')).id;
+  const mk = await novo.marcacao(P9); // admin, com o Dr. Beta
+  await ok('DELETE', `pacientes/${P9}/medicos/${MB}`, undefined, 'rececao');
+  await ok('PUT', `marcacoes/${mk}`, { notas: 'nota editada' }, 'rececao');
+  const [i, f] = proxHorario();
+  await ok('PUT', `marcacoes/${mk}`, { inicio: i, fim: f, forcar: true }, 'rececao');
+  await ok('PUT', `t/pacientes/${P9}`, { notas: 'ficha editada', medico_id: MB }, 'rececao');
+  assert.equal((await pedido('GET', `pacientes/${P9}/resumo`, { ck: ck.medB })).status, 403, 'continua retirada');
+  const [i2, f2] = proxHorario(); // uma marcação nova com o médico volta a atribuir
+  await ok('POST', 'marcacoes', { paciente_id: P9, medico_id: MB, inicio: i2, fim: f2, forcar: true, sem_aviso: 1 }, 'rececao');
+  assert.equal((await pedido('GET', `pacientes/${P9}/resumo`, { ck: ck.medB })).status, 200);
+});
+
+test('ids em texto em vez de lista não contornam a verificação (SMS)', async () => {
+  for (const corpo of [{ paciente_ids: String(P2) }, { marcacao_ids: String(await novo.marcacao(P2)) }]) {
+    const r = await pedido('POST', 'sms/preparar', { ck: ck.medA, corpo: { modelo_id: MODELO, ...corpo } });
+    assert.ok(!r.texto.includes('Segredo'), `${JSON.stringify(corpo)}: ${r.texto.slice(0, 120)}`);
+  }
+  const hid = await novo.sms(P2);
+  const ids = [hid, ...String(hid)].map(Number); // "12" percorrido letra a letra dava os ids 1 e 2
+  for (const i of ids) D.run("UPDATE sms_historico SET estado='preparado' WHERE id=?", i);
+  await pedido('POST', 'sms/marcar-enviado', { ck: ck.medA, corpo: { ids: String(hid) } });
+  assert.deepEqual(ids.map(i => D.get('SELECT estado FROM sms_historico WHERE id=?', i)?.estado).filter(e => e === 'enviado'), []);
+});
+
+test('agregado familiar: o médico não lê a família de pacientes que não são seus', async () => {
+  D.run('UPDATE pacientes SET agregado_id=? WHERE id=?', P2, P1);
+  try {
+    const r = await ok('GET', `pacientes/${P1}/resumo`, undefined, 'medA');
+    assert.equal(r.titular_nome, null);
+    assert.deepEqual(r.agregado, []);
+    assert.ok((await ok('GET', `pacientes/${P1}/resumo`, undefined, 'rececao')).titular_nome, 'a receção vê o titular');
+  } finally { D.run('UPDATE pacientes SET agregado_id=NULL WHERE id=?', P1); }
+});
+
+test('listagens do médico: só pacientes atribuídos, mesmo em linhas com o nome dele (ex.: depois de retirada a atribuição)', async () => {
+  const est = D.get("SELECT id FROM estados WHERE nome='Marcada'").id;
+  D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id, notas, remarcacoes) VALUES (?,?,?,?,?,?,1)', P2, MA, `${DIA(-2)}T11:00`, `${DIA(-2)}T11:30`, est, 'x');
+  D.run('INSERT INTO lista_espera (paciente_id, medico_id) VALUES (?,?)', P2, MA);
+  D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco) VALUES (?,?,'Exo','realizado',?,20)", P2, MA, HOJE);
+  await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MA, data: HOJE, linhas: [{ descricao: 'x', preco: 1, iva_id: ISE }] });
+  await ok('POST', 'documentos', { tipo: 'FR', paciente_id: P2, medico_id: MA, linhas: [{ descricao: 'x', preco: 1, iva_id: ISE }] });
+  const falhas = [];
+  for (const t of ['agenda', 'confirmar', 'remarcacoes', 'espera', 'caixa', 'comissoes', 'producao', 'orcamentos', 'movimentos']) {
+    const url = `listagens/${t}?de=${DIA(-30)}&ate=${HOJE}`;
+    if (!(await pedido('GET', url, { ck: ck.rececao })).texto.includes('Segredo')) falhas.push(`${t}: teste sem efeito`);
+    const r = await pedido('GET', url, { ck: ck.medA });
+    if (r.status !== 200 || r.texto.includes('Segredo')) falhas.push(t);
+  }
+  assert.deepEqual(falhas, []);
+});
+
+test('agenda e painel do médico: marcações de pacientes não atribuídos sem notas nem telemóvel; contagens só dos seus', async () => {
+  const est = D.get("SELECT id FROM estados WHERE nome='Marcada'").id;
+  D.run("UPDATE pacientes SET telemovel='919999999' WHERE id=?", P2);
+  D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id, notas) VALUES (?,?,?,?,?,?)', P2, MA, `${HOJE}T23:00`, `${HOJE}T23:30`, est, 'nota secreta');
+  D.run("INSERT INTO proteses (paciente_id, descricao, fase) VALUES (?, 'x', 'recebido')", P2);
+  D.run("INSERT INTO proteses (paciente_id, descricao, fase, data_prevista) VALUES (?, 'x', 'pedido', '2020-01-01')", P2);
+  for (const url of ['agenda?de=' + HOJE, 'dashboard']) {
+    const r = await ok('GET', url, undefined, 'medA');
+    const m = (r.hoje || r).find(x => x.paciente_id === P2 && x.inicio === `${HOJE}T23:00`);
+    assert.ok(m, url);
+    assert.equal(m.nao_atribuido, 1, url);
+    assert.ok(!JSON.stringify(r).includes('nota secreta'), url);
+    assert.ok(!JSON.stringify(r).includes('919999999'), url);
+    assert.ok(JSON.stringify(await ok('GET', url, undefined, 'rececao')).includes('nota secreta'), 'a receção vê as notas');
+  }
+  const d = await ok('GET', 'dashboard', undefined, 'medA');
+  const n = async f => (await ok('GET', 'proteses?filtro=' + f, undefined, 'medA')).length;
+  assert.equal(d.proteses_atraso, await n('atraso'));
+  assert.equal(d.proteses_clinica, await n('na_clinica'));
+  assert.equal(d.orcamentos_abertos, (await ok('GET', 'orcamentos?estado=aberto', undefined, 'medA')).length);
 });
 
 // ---------- migração ----------
@@ -295,15 +394,30 @@ test('migração: base antiga fica com as atribuições semeadas; reabrir não d
     { env: { ...process.env, DATA_DIR: d2, ADMIN_PASSWORD: 'x', DEMO: '' }, encoding: 'utf8' }).trim();
   try {
     // base "antiga": sem a tabela, com médicos em fichas, marcações e tratamentos
-    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos');
+    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos'); D.run("DELETE FROM config WHERE chave='atrib_seed_v2'");
       for (const n of ['M1','M2','M3']) D.run('INSERT INTO medicos (nome) VALUES (?)', n);
       for (const n of ['A','B']) D.run('INSERT INTO pacientes (nome) VALUES (?)', n);
       D.run('UPDATE pacientes SET medico_id=1 WHERE id=1');
       D.run("INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim) VALUES (1,1,'2020-01-01T09:00','2020-01-01T09:30'),(2,2,'2020-01-01T10:00','2020-01-01T10:30')");
-      D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao) VALUES (2,3,'x'),(2,3,'y')")`);
+      D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao) VALUES (2,3,'x'),(2,3,'y')");
+      for (const n of ['M4','M5','M6','M7','M8']) D.run('INSERT INTO medicos (nome) VALUES (?)', n);
+      D.run('INSERT INTO lista_espera (paciente_id, medico_id) VALUES (1,4)');
+      D.run("INSERT INTO orcamentos (paciente_id, medico_id, numero, data, total) VALUES (1,5,'OR x','2020-01-01',0)");
+      D.run("INSERT INTO proteses (paciente_id, medico_id, descricao) VALUES (1,6,'x')");
+      D.run("INSERT INTO notas_clinicas (paciente_id, medico_id, texto) VALUES (1,7,'x')");
+      D.run("INSERT INTO documentos (paciente_id, medico_id, tipo, numero, data, total) VALUES (1,8,'FR','FR x','2020-01-01',0)")`);
     const pares = () => corre("console.log(JSON.stringify(D.all('SELECT paciente_id p, medico_id m, motivo, atribuido_por FROM pacientes_medicos ORDER BY 1,2')))");
-    assert.deepEqual(JSON.parse(pares()), [{ p: 1, m: 1, motivo: 'migração', atribuido_por: null }, { p: 2, m: 2, motivo: 'migração', atribuido_por: null }, { p: 2, m: 3, motivo: 'migração', atribuido_por: null }]);
+    const todos = [[1, 1], [1, 4], [1, 5], [1, 6], [1, 7], [1, 8], [2, 2], [2, 3]].map(([p, m]) => ({ p, m, motivo: 'migração', atribuido_por: null }));
+    assert.deepEqual(JSON.parse(pares()), todos);
     corre("D.run('DELETE FROM pacientes_medicos WHERE paciente_id=2 AND medico_id=3')");
-    assert.equal(JSON.parse(pares()).length, 2, 'reabrir: nem duplica nem repõe a retirada');
+    assert.equal(JSON.parse(pares()).length, 7, 'reabrir: nem duplica nem repõe a retirada');
+    // base migrada pela 1.ª versão (só fichas, marcações e tratamentos, sem a marca): o complemento corre uma vez
+    // e não repõe o que a receção retirou entretanto (fica no log)
+    corre(`D.run("DELETE FROM config WHERE chave='atrib_seed_v2'"); D.run('DELETE FROM pacientes_medicos WHERE medico_id > 3');
+      D.run("INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo) VALUES (2,3,'migração')");
+      D.run('DELETE FROM pacientes_medicos WHERE paciente_id=1 AND medico_id=1'); D.log(1, 'retirar médico', 'paciente=1 medico=1');
+      D.run('DELETE FROM pacientes_medicos WHERE paciente_id=1 AND medico_id=6'); D.log(1, 'retirar médico', 'paciente=1 medico=6')`);
+    assert.deepEqual(JSON.parse(pares()), todos.filter(x => !(x.p === 1 && [1, 6].includes(x.m))));
+    assert.equal(JSON.parse(pares()).length, 6, 'e não volta a correr');
   } finally { fs.rmSync(d2, { recursive: true, force: true }); }
 });

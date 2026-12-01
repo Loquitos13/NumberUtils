@@ -280,6 +280,8 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .ev .small { font-size: 1em; color: var(--graphite); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev.curta .small { display: none; }
 .ev.inact { opacity: .6; } .ev.inact .h { text-decoration: line-through; }
+/* paciente não atribuído ao médico: visível para escalonamento, esbatido e sem abrir */
+.ev.alheia { opacity: .45; cursor: not-allowed; } tr.alheia td { opacity: .55; }
 .now-line { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--red); z-index: 3; pointer-events: none; }
 .now-line::before { content: ""; position: absolute; left: -4px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
 .blk { position: absolute; left: 0; right: 0; z-index: 1; background: repeating-linear-gradient(135deg, rgba(184, 32, 45, .07), rgba(184, 32, 45, .07) 6px, rgba(184, 32, 45, .13) 6px, rgba(184, 32, 45, .13) 12px);
