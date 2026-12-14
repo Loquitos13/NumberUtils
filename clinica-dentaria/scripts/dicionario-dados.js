@@ -1,0 +1,323 @@
+'use strict';
+// Gera docs/certificacao/dicionario-dados.md a partir do esquema real (sqlite_master, PRAGMA table_info, foreign_key_list, triggers).
+// As descrições vivem aqui; uma coluna nova numa tabela descrita sai "por descrever" e o script termina com erro até alguém a descrever.
+// Uso: node scripts/dicionario-dados.js   (test/dicionario.test.js falha se o ficheiro commitado estiver desatualizado)
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DESTINO = path.join(__dirname, '..', 'docs', 'certificacao', 'dicionario-dados.md');
+const POR_DESCREVER = 'por descrever';
+
+// tabela → [descrição da tabela, { coluna: descrição }]. As tabelas com colunas descritas saem em detalhe e têm de estar completas.
+const T = {
+  documentos: ['Cabeçalho de todos os documentos emitidos: faturas (FT, FS, FR), notas de crédito e débito (NC, ND), recibos (RG), orçamentos (OR) e pró-formas (PF). Depois de emitida, uma linha só muda de estado (anulação) e de contador de impressões; os triggers `fiscal_doc_upd` e `fiscal_doc_del` abortam o resto.', {
+    id: 'Chave interna.',
+    tipo: 'Tipo de documento, igual ao código SAF-T: FT, FS, FR, NC, ND (SalesInvoices), OR, PF (WorkingDocuments), RG (Payments). Nos legados pode aparecer RC.',
+    numero: 'Identificação única impressa e exportada (InvoiceNo / DocumentNumber / PaymentRefNo): `TIPO IDENTIFICADOR/SEQ`, por exemplo `FR 2027/15`.',
+    paciente_id: 'Paciente a quem o serviço foi prestado (→ pacientes.id).',
+    entidade_id: 'Entidade ou seguro associado; é o adquirente quando o documento é faturado à entidade (→ entidades.id).',
+    medico_id: 'Médico responsável pelos atos (→ medicos.id); serve as comissões, não é dado fiscal.',
+    data: 'Data do documento, AAAA-MM-DD (InvoiceDate / WorkDate / TransactionDate). Entra na mensagem assinada.',
+    total_base: 'Total sem IVA, líquido de descontos (NetTotal).',
+    total_iva: 'Total de IVA (TaxPayable).',
+    total: 'Total com IVA, 2 casas decimais (GrossTotal). Entra na mensagem assinada.',
+    estado: '`emitido` (SAF-T N) ou `anulado` (SAF-T A). `emissao` só existe dentro da transação que emite o documento.',
+    ref_documento_id: 'NC e ND: documento de origem (→ documentos.id).',
+    notas: 'Observações impressas no documento.',
+    user_id: 'Utilizador que emitiu (SourceID) (→ users.id).',
+    criado_em: 'Data e hora de criação do registo (hora local do servidor).',
+    serie_id: 'Série em que foi numerado (→ series_fiscais.id). Vazio só nos legados.',
+    seq: 'Número sequencial dentro da série; é a parte depois da "/" em `numero` e a segunda parte do ATCUD.',
+    hash: 'Assinatura RSA-SHA1 em Base64 (172 caracteres) da mensagem `data;system_entry_date;numero;total;hash do documento anterior da série`. Vazio nos recibos (RG), que não são assinados.',
+    hash_control: 'Versão da chave privada que assinou (HashControl): 1, 2, …',
+    system_entry_date: 'Data e hora de gravação, AAAA-MM-DDTHH:MM:SS, hora local sem zona (SystemEntryDate). Entra na mensagem assinada.',
+    atcud: 'ATCUD sem o prefixo: `código de validação da série-seq`. `0` nas séries de preparação, que não têm código.',
+    qr: 'Texto do código QR tal como foi gerado na emissão (campos A a R). Não se recalcula em reimpressões.',
+    ambiente: '`preparacao` ou `producao`: ambiente da série à data da emissão.',
+    legado: '1 = documento emitido antes da faturação certificada: sem assinatura, só de leitura, fora do SAF-T e dos triggers.',
+    cliente_nome: 'Nome do adquirente à data da emissão (cópia; a 2.ª via sai igual mesmo que a ficha mude).',
+    cliente_nif: 'NIF do adquirente à data da emissão; `999999990` = consumidor final.',
+    cliente_morada: 'Morada do adquirente à data da emissão.',
+    cliente_cp: 'Código postal do adquirente à data da emissão.',
+    cliente_localidade: 'Localidade do adquirente à data da emissão.',
+    cliente_pais: 'País do adquirente (ISO 3166-1 alfa-2), `PT` por omissão.',
+    data_prestacao: 'Data em que o serviço foi prestado (TaxPointDate); igual a `data` se não for indicada.',
+    origem: 'Documento que deu origem a este, por exemplo `OR P2026/3` (OrderReferences).',
+    estado_em: 'Data e hora da anulação (InvoiceStatusDate).',
+    estado_por: 'Utilizador que anulou (→ users.id).',
+    estado_motivo: 'Motivo da anulação (Reason).',
+    impressoes: 'Número de vezes que foi impresso: 0 → sai "Original"; depois "2.ª via". Só pode aumentar.',
+    formacao: '1 = emitido em modo de formação: série própria, fora dos saldos, das estatísticas e do SAF-T.',
+  }],
+  documento_linhas: ['Linhas dos documentos. Não se inserem, alteram nem apagam depois de o documento estar emitido (triggers `fiscal_lin_ins`, `fiscal_lin_upd`, `fiscal_lin_del`).', {
+    id: 'Chave interna.',
+    documento_id: 'Documento a que a linha pertence (→ documentos.id).',
+    servico_id: 'Artigo da tabela de tratamentos (→ servicos.id); vazio em linhas livres.',
+    tratamento_id: 'Ato clínico faturado nesta linha (→ tratamentos.id).',
+    descricao: 'Designação impressa (ProductDescription / Description): a da tabela de tratamentos à data da emissão.',
+    dente: 'Dente ou dentes a que o ato se refere (informativo).',
+    qtd: 'Quantidade (Quantity), sempre > 0.',
+    preco: 'Preço unitário sem IVA, antes do desconto.',
+    desconto_pct: 'Desconto da linha em percentagem, 0 a 100. Uma oferta é uma linha com 100.',
+    iva: 'Taxa de IVA em percentagem (TaxPercentage). 0 nos recibos.',
+    total: 'Total da linha com IVA, depois do desconto.',
+    iva_id: 'Linha da tabela de IVA usada (→ ivas.id).',
+    isencao_cod: 'Código do motivo de isenção (TaxExemptionCode), por exemplo M07. Obrigatório com taxa 0, proibido com taxa > 0.',
+    isencao_motivo: 'Texto do motivo de isenção (TaxExemptionReason), 6 a 60 caracteres, impresso no documento.',
+    produto_codigo: 'Código do artigo no SAF-T (ProductCode): o código do serviço ou `S<id>`.',
+    unidade: 'Unidade de medida (UnitOfMeasure), `UN` por omissão.',
+    iva_codigo: 'Código da taxa no SAF-T e no QR (TaxCode): ISE, RED, INT ou NOR. Vazio nos recibos.',
+    desconto_valor: 'Valor absoluto do desconto da linha (SettlementAmount).',
+    oferta_motivo: 'Motivo da oferta quando a linha sai com desconto de 100 %: promoção, cortesia, garantia ou outro.',
+    ref_documento: 'NC e ND: número do documento de origem (References/Reference).',
+    ref_motivo: 'NC: motivo (devolução, desconto posterior, rescisão ou outro) (References/Reason).',
+  }],
+  pagamentos: ['Recebimentos: um registo por meio de pagamento de cada fatura-recibo, fatura simplificada ou recibo. Um recibo anulado deixa os seus pagamentos com estado `anulado`.', {
+    id: 'Chave interna.',
+    paciente_id: 'Paciente que pagou (→ pacientes.id).',
+    documento_id: 'Fatura liquidada por este pagamento (→ documentos.id) (SourceDocumentID).',
+    recibo_id: 'Documento que titula o recebimento: o recibo RG, ou a própria FR/FS (→ documentos.id).',
+    data: 'Data do recebimento (PaymentDate).',
+    valor: 'Valor recebido por este meio (PaymentAmount), sempre > 0.',
+    metodo: 'Nome do meio de pagamento mostrado na aplicação (Numerário, Multibanco, MB WAY…).',
+    notas: 'Observações.',
+    estado: '`ativo` ou `anulado` (quando o documento que o titula foi anulado).',
+    mecanismo: 'Código SAF-T do meio (PaymentMechanism): NU, CD, CC, TB, CH, MB, OU…',
+  }],
+  series_fiscais: ['Séries de numeração, uma por tipo de documento e identificador. Nunca se apagam: fecham-se. Guardam o último número e o último hash para encadear as assinaturas.', {
+    id: 'Chave interna.',
+    tipo_doc: 'Tipo de documento da série (tipoDoc na comunicação de séries): FT, FS, FR, NC, ND, OR, PF ou RG.',
+    identificador: 'Identificador da série, até 35 caracteres, único por tipo sem distinguir maiúsculas; não se reutiliza. Por omissão o ano (`2027`), `P<ano>` em preparação e `F<ano>` em formação.',
+    ambiente: '`preparacao` (sem validade fiscal) ou `producao`.',
+    tipo_serie: '`N` normal ou `F` formação (tipoSerie).',
+    classe: 'Classe do documento (classeDoc): SI faturação, WD documentos de conferência, PY recibos.',
+    codigo_validacao: 'Código de validação atribuído pela AT ao comunicar a série; primeira parte do ATCUD. Não se altera depois do primeiro documento.',
+    num_inicial: 'Primeiro número da série (numInicialSeq), 1 por omissão.',
+    data_prevista: 'Data prevista de início de utilização comunicada à AT.',
+    estado: '`A` ativa ou `F` fechada. Uma série fechada não se reabre.',
+    ultimo: 'Último número emitido na série.',
+    ultimo_hash: 'Assinatura do último documento; é o "hash anterior" do documento seguinte.',
+    ultimo_system_entry: 'SystemEntryDate do último documento; serve para detetar o relógio atrasado.',
+    criado_em: 'Data e hora de criação da série.',
+    criado_por: 'Utilizador que a criou (→ users.id); vazio nas criadas pela aplicação.',
+  }],
+  fiscal_eventos: ['Registo dos acontecimentos fiscais: chave gerada, séries criadas e fechadas, códigos de validação, entrada em produção, alterações de configuração, exportações SAF-T, reposição de cópia detetada, falhas e relatos de integridade.', {
+    id: 'Chave interna.',
+    quando: 'Data e hora do acontecimento (hora local do servidor).',
+    user_id: 'Utilizador que o provocou (→ users.id); vazio quando foi a aplicação (arranque).',
+    tipo: 'Tipo de acontecimento, por exemplo `série criada`, `entrada em produção`, `reposição detetada`, `falha de integridade`.',
+    detalhe: 'Texto com os pormenores (série, número, problema encontrado, relato do administrador).',
+  }],
+  pacientes: ['Fichas dos pacientes. Para a faturação contam o nome, o NIF e a morada, que são copiados para o documento na emissão. Havendo documentos emitidos, o NIF só se preenche se estava vazio.', {
+    id: 'Chave interna; base do CustomerID no SAF-T.',
+    numero: 'Número de processo na clínica.',
+    nome: 'Nome completo; copiado para `documentos.cliente_nome`.',
+    data_nasc: 'Data de nascimento.',
+    genero: 'Género.',
+    nif: 'NIF (validado pelo dígito de controlo); copiado para `documentos.cliente_nif`. Vazio → consumidor final.',
+    sns: 'Número de utente do SNS.',
+    cc: 'Número do documento de identificação.',
+    telefone: 'Telefone fixo.',
+    telemovel: 'Telemóvel.',
+    email: 'Endereço de e-mail (envio de documentos).',
+    morada: 'Morada; copiada para `documentos.cliente_morada`.',
+    cod_postal: 'Código postal; copiado para `documentos.cliente_cp`.',
+    localidade: 'Localidade; copiada para `documentos.cliente_localidade`.',
+    profissao: 'Profissão.',
+    razao_visita_id: 'Razão da primeira visita (→ razoes_visita.id).',
+    medico_id: 'Médico assistente (→ medicos.id).',
+    entidade_id: 'Entidade ou seguro do paciente (→ entidades.id); dá o desconto da entidade.',
+    num_beneficiario: 'Número de beneficiário na entidade.',
+    notas: 'Observações administrativas.',
+    rgpd_consent: '1 = deu consentimento RGPD.',
+    rgpd_data: 'Data do consentimento RGPD.',
+    sms_ok: '1 = aceita SMS.',
+    email_ok: '1 = aceita e-mail.',
+    ativo: '1 = ficha ativa.',
+    criado_em: 'Data e hora de criação da ficha.',
+    titulo: 'Título de tratamento (Sr., Dra.…).',
+    id_externo: 'Identificador no sistema de origem (importação).',
+    nacionalidade: 'Nacionalidade.',
+    idioma: 'Idioma de contacto.',
+    contacto_emergencia: 'Nome do contacto de emergência.',
+    telefone_emergencia: 'Telefone do contacto de emergência.',
+    foto: 'Fotografia do paciente.',
+    agregado_id: 'Agregado familiar (→ pacientes.id do titular).',
+    alterado_por: 'Último utilizador que alterou a ficha (→ users.id).',
+    alterado_em: 'Data e hora da última alteração.',
+  }],
+  servicos: ['Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A designação de um serviço que já consta de documentos emitidos não se altera nem se apaga; desativa-se e cria-se outro.', {
+    id: 'Chave interna.',
+    codigo: 'Código do artigo (ProductCode), por exemplo `C001`.',
+    nome: 'Designação (ProductDescription); bloqueada depois de haver documentos.',
+    especialidade_id: 'Especialidade (→ especialidades.id).',
+    preco: 'Preço de tabela sem IVA.',
+    iva: 'Taxa de IVA em percentagem.',
+    duracao_min: 'Duração prevista em minutos (agenda).',
+    por_dente: '1 = o ato regista-se por dente.',
+    ativo: '1 = disponível para novos registos.',
+    iva_id: 'Regime de IVA do artigo (→ ivas.id): taxa, código e motivo de isenção.',
+    simbolo: 'Símbolo no odontograma.',
+    atalho: '1 = aparece nos atalhos do odontograma.',
+  }],
+  ivas: ['Tabela de IVA (TaxTable): taxas do continente, Açores e Madeira, com o motivo de isenção das taxas a 0.', {
+    id: 'Chave interna.',
+    taxa: 'Taxa em percentagem (TaxPercentage).',
+    descricao: 'Descrição (Description).',
+    regiao: 'Espaço fiscal (TaxCountryRegion): PT, PT-AC ou PT-MA.',
+    codigo: 'Código da taxa (TaxCode): ISE, RED, INT ou NOR.',
+    isencao_cod: 'Código do motivo de isenção (M01…M99), só nas taxas a 0.',
+    isencao_motivo: 'Texto legal do motivo de isenção, por exemplo `Isento artigo 9.º do CIVA`.',
+    ativo: '1 = disponível.',
+  }],
+  users: ['Utilizadores da aplicação. O `id` é o SourceID dos documentos; um utilizador nunca se apaga, desativa-se.', {
+    id: 'Chave interna (SourceID).',
+    nome: 'Nome da pessoa.',
+    login: 'Nome de utilizador.',
+    pass_hash: 'Palavra-passe derivada com scrypt e sal aleatório; a palavra-passe em si não é guardada e ninguém a consegue ver.',
+    perfil: 'Perfil de acesso: `admin`, `rececao`, `assistente` ou `medico`.',
+    medico_id: 'Médico a que o utilizador corresponde (→ medicos.id), no perfil médico.',
+    ativo: '1 = pode entrar.',
+    trocar_pw: '1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador).',
+  }],
+  sessions: ['Sessões abertas (expiram ao fim de 12 horas).', {
+    token: 'Identificador aleatório da sessão, guardado no cookie.',
+    user_id: 'Utilizador da sessão (→ users.id).',
+    criado_em: 'Data e hora do login.',
+  }],
+  logs: ['Registo de atividade: quem fez o quê e quando (emissões, anulações, cópias de segurança, atribuições…).', {
+    id: 'Chave interna.',
+    user_id: 'Utilizador (→ users.id).',
+    acao: 'Ação, por exemplo `emitir FR` ou `anular documento`.',
+    detalhe: 'Pormenor, por exemplo o número do documento.',
+    data: 'Data e hora (hora local do servidor).',
+  }],
+  config: ['Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emitente), `fiscal_cert_numero`, `fiscal_ambiente`, `fiscal_chave_versao`, `fiscal_produtor_nif`, `fiscal_produtor_nome`, `fiscal_mbway`, `fiscal_fs_limite`, `oferta_modo`, `oferta_isencao`, `fiscal_reposicoes` (contador de reposições de cópias), `fiscal_bloqueio`, `fiscal_integridade` (resultado da última verificação) e `fiscal_integridade_aceites`.', {
+    chave: 'Nome da definição.',
+    valor: 'Valor, em texto.',
+  }],
+  entidades: ['Entidades e seguros (terceiros pagadores). Para faturar a uma entidade o NIF dela é obrigatório.', {
+    id: 'Chave interna.',
+    nome: 'Nome da entidade; copiado para `documentos.cliente_nome` quando o documento lhe é faturado.',
+    nif: 'NIF da entidade.',
+    desconto_pct: 'Desconto de tabela aplicado aos pacientes da entidade, em percentagem.',
+    ativo: '1 = disponível.',
+  }],
+  orcamentos: ['Orçamentos em rascunho (editáveis). "Emitir" cria o documento OR assinado em `documentos`; daí em diante o orçamento não se altera.', {
+    id: 'Chave interna.',
+    numero: 'Número do rascunho (`Rascunho N`); o número fiscal está no documento OR.',
+    paciente_id: 'Paciente (→ pacientes.id).',
+    medico_id: 'Médico (→ medicos.id).',
+    data: 'Data do orçamento.',
+    validade: 'Data até à qual o orçamento é válido.',
+    estado: 'Estado comercial: aberto, aceite, recusado…',
+    notas: 'Observações.',
+    total: 'Total com IVA.',
+    documento_id: 'Documento OR emitido a partir deste rascunho (→ documentos.id).',
+  }],
+  orcamento_linhas: ['Linhas dos orçamentos em rascunho; copiadas para `documento_linhas` na emissão.', {
+    id: 'Chave interna.',
+    orcamento_id: 'Orçamento (→ orcamentos.id).',
+    servico_id: 'Artigo da tabela de tratamentos (→ servicos.id).',
+    tratamento_id: 'Ato do plano de tratamento (→ tratamentos.id).',
+    descricao: 'Designação.',
+    dente: 'Dente ou dentes.',
+    qtd: 'Quantidade.',
+    preco: 'Preço unitário sem IVA.',
+    desconto_pct: 'Desconto em percentagem.',
+    iva: 'Taxa de IVA em percentagem.',
+    iva_id: 'Linha da tabela de IVA (→ ivas.id).',
+  }],
+  tratamentos: ['Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao documento que o faturou, ou marcado como oferta.', {
+    id: 'Chave interna.',
+    paciente_id: 'Paciente (→ pacientes.id).',
+    medico_id: 'Médico que fez ou vai fazer o ato (→ medicos.id).',
+    servico_id: 'Artigo da tabela de tratamentos (→ servicos.id).',
+    descricao: 'Designação do ato.',
+    dente: 'Dente ou dentes.',
+    faces: 'Faces do dente.',
+    estado: 'Estado clínico: planeado, feito…',
+    data: 'Data em que foi feito (data da prestação).',
+    preco: 'Preço sem IVA.',
+    desconto_pct: 'Desconto em percentagem.',
+    iva: 'Taxa de IVA em percentagem.',
+    notas: 'Observações.',
+    orcamento_id: 'Orçamento de onde veio (→ orcamentos.id).',
+    documento_id: 'Fatura que o faturou (→ documentos.id); vazio = por faturar.',
+    marcacao_id: 'Consulta em que foi feito (→ marcacoes.id).',
+    criado_em: 'Data e hora de criação do registo.',
+    iva_id: 'Regime de IVA (→ ivas.id).',
+    oferta_motivo: 'Motivo da oferta, quando o ato foi oferecido.',
+    oferta_por: 'Utilizador que registou a oferta (→ users.id).',
+    oferta_em: 'Data e hora do registo da oferta.',
+  }],
+  // tabelas sem dados fiscais: só a descrição da tabela
+  anamnese: ['Anamnese antiga do paciente (texto).'], anamnese_perguntas: ['Perguntas da anamnese definidas pelo administrador.'], anamnese_respostas: ['Respostas de cada paciente à anamnese.'],
+  anexos: ['Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica em `anexos/`.'], armazens: ['Armazéns de stock.'], bloqueios: ['Bloqueios de agenda (férias, ausências).'],
+  dentes_condicoes: ['Condições de cada dente no odontograma.'], especialidades: ['Especialidades clínicas.'], estados: ['Estados das consultas e cores.'], feriados: ['Feriados.'], gabinetes: ['Gabinetes.'],
+  laboratorios: ['Laboratórios de prótese.'], lista_espera: ['Lista de espera.'], marcacoes: ['Consultas marcadas na agenda.'], medicos: ['Médicos (cor na agenda, comissão).'], movimentos_stock: ['Entradas, saídas e ajustes de stock.'],
+  notas_clinicas: ['Notas clínicas.'], pacientes_medicos: ['Atribuição de pacientes a médicos (controlo de acesso do perfil médico).'], perio_exames: ['Exames periodontais.'], produtos: ['Produtos de stock (consumíveis; não são artigos de faturação).'],
+  proteses: ['Trabalhos de laboratório.'], razoes_visita: ['Razões da primeira visita.'], series: ['Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`.'],
+  sms_historico: ['Histórico de SMS e e-mails enviados.'], sms_modelos: ['Modelos de mensagens.'],
+};
+// ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio
+const ORDEM = ['documentos', 'documento_linhas', 'pagamentos', 'series_fiscais', 'fiscal_eventos', 'pacientes', 'servicos', 'ivas', 'entidades', 'tratamentos', 'orcamentos', 'orcamento_linhas', 'users', 'sessions', 'logs', 'config'];
+
+// devolve { md, porDescrever: ['tabela.coluna', …] } a partir da base aberta por ../db (DATA_DIR tem de estar definido antes)
+function gerar() {
+  const D = require('../db');
+  const tabelas = D.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(t => t.name);
+  const porDescrever = [];
+  const cel = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ');
+  const o = ['# Dicionário de dados', '',
+    'Ficheiro gerado por `node scripts/dicionario-dados.js` a partir do esquema da base de dados (SQLite, ficheiro `clinica.db`). Não o edite à mão: altere as descrições no script e volte a gerá-lo.',
+    '', 'Convenções: datas em texto `AAAA-MM-DD`; data e hora em `AAAA-MM-DDTHH:MM:SS` ou `AAAA-MM-DD HH:MM:SS`, hora local do servidor; valores em euros (REAL); `→ tabela.coluna` indica uma chave estrangeira; entre parênteses, o elemento correspondente do SAF-T (PT) 1.04_01.', ''];
+
+  o.push('## Tabelas de faturação e de apoio', '');
+  const detalhadas = [...ORDEM.filter(t => tabelas.includes(t)), ...tabelas.filter(t => !ORDEM.includes(t) && (!T[t] || T[t][1]))];
+  for (const t of detalhadas) {
+    const [desc, cols = {}] = T[t] || [];
+    if (!desc) porDescrever.push(t);
+    o.push(`### ${t}`, '', desc || `_${POR_DESCREVER}_`, '', '| Coluna | Tipo | Obrigatória | Omissão | Descrição |', '|---|---|---|---|---|');
+    const fks = Object.fromEntries(D.all(`PRAGMA foreign_key_list(${t})`).map(f => [f.from, `${f.table}.${f.to}`]));
+    for (const c of D.all(`PRAGMA table_info(${t})`)) {
+      if (!cols[c.name]) porDescrever.push(`${t}.${c.name}`);
+      const fk = fks[c.name] && !String(cols[c.name] || '').includes(`→ ${fks[c.name]}`) ? ` (→ ${fks[c.name]})` : '';
+      o.push(`| \`${c.name}\`${c.pk ? ' (chave)' : ''} | ${c.type || ''} | ${c.notnull || c.pk ? 'sim' : ''} | ${c.dflt_value == null ? '' : '`' + cel(c.dflt_value) + '`'} | ${cel(cols[c.name] || `**${POR_DESCREVER}**`)}${fk} |`);
+    }
+    const idx = D.all(`PRAGMA index_list(${t})`).filter(i => i.unique).map(i => D.all(`PRAGMA index_info(${i.name})`).map(x => x.name).join(', '));
+    if (idx.length) o.push('', 'Únicos: ' + idx.map(i => `(${i})`).join('; ') + '.');
+    o.push('');
+  }
+
+  o.push('## Triggers (imutabilidade dos documentos emitidos)', '', '| Trigger | Tabela | Quando dispara |', '|---|---|---|');
+  const QUANDO = { fiscal_doc_upd: 'UPDATE de um documento emitido que altere qualquer coluna além de `estado` (só emitido → anulado, com `estado_em`, `estado_por`, `estado_motivo`) e `impressoes` (só para aumentar).',
+    fiscal_doc_del: 'DELETE de um documento que não seja legado.', fiscal_lin_ins: 'INSERT de uma linha num documento já emitido.',
+    fiscal_lin_upd: 'UPDATE de uma linha de um documento já emitido (ou que a mude para um).', fiscal_lin_del: 'DELETE de uma linha de um documento que não seja legado.' };
+  for (const g of D.all("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' ORDER BY name")) {
+    if (!QUANDO[g.name]) porDescrever.push(`trigger ${g.name}`);
+    o.push(`| \`${g.name}\` | ${g.tbl_name} | ${QUANDO[g.name] || `**${POR_DESCREVER}**`} |`);
+  }
+  o.push('', 'Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alterado nem apagado`.', '');
+
+  o.push('## Outras tabelas (sem dados de faturação)', '', '| Tabela | Descrição | Colunas |', '|---|---|---|');
+  for (const t of tabelas.filter(x => !detalhadas.includes(x))) {
+    o.push(`| \`${t}\` | ${cel(T[t][0])} | ${D.all(`PRAGMA table_info(${t})`).map(c => c.name).join(', ')} |`);
+  }
+  o.push('');
+  if (porDescrever.length) o.push(`> Por descrever: ${porDescrever.join(', ')}`, '');
+  return { md: o.join('\n'), porDescrever };
+}
+
+module.exports = { gerar, DESTINO };
+
+if (require.main === module) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-dicionario-'));
+  process.env.DATA_DIR = dir; process.env.ADMIN_PASSWORD ||= 'dicionario'; // base nova e vazia: só interessa o esquema
+  let r;
+  try { r = gerar(); require('../db').db.close(); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  fs.writeFileSync(DESTINO, r.md);
+  console.log(`${path.relative(process.cwd(), DESTINO)} gerado`);
+  if (r.porDescrever.length) { console.error(`Por descrever (${r.porDescrever.length}): ${r.porDescrever.join(', ')}`); process.exit(1); }
+}
