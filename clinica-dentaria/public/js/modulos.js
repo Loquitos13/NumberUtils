@@ -3,7 +3,7 @@
 
 // ---------- início ----------
 route('inicio', async (view) => {
-  const d = await GET('dashboard');
+  const [d, porCobrar] = await Promise.all([GET('dashboard'), GET('cobranca/pendentes').catch(() => [])]);
   const hoje = d.hoje;
   const ativas = hoje.filter(m => !['INATIVAS', 'FALTAS'].includes(m.estado_categoria));
   const medico = App.user.perfil === 'medico';
@@ -24,10 +24,16 @@ route('inicio', async (view) => {
           { h: 'Estado', cls: 'nowrap', f: estadoBadge },
           { h: '', cls: 'right nowrap', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações para hoje' })}</div></div>
       <div>
+        <div class="card" id="in-cobrar"><div class="row between"><h3>Por cobrar${porCobrar.length ? ` <span class="badge ${porCobrar.some(x => x.atraso) ? 'danger' : ''}">${porCobrar.length}</span>` : ''}</h3>
+          ${porCobrar.length ? `<b class="num danger">${eur(porCobrar.reduce((s, x) => s + x.valor, 0))}</b>` : ''}</div>
+          ${porCobrar.length ? `<ul class="od-hist">${porCobrar.slice(0, 6).map(x => `<li><span class="grow"><a href="#/paciente/${x.paciente_id}/tratamentos">${esc(x.paciente_nome)}</a><br>
+            <span class="muted small">${fmtDate(x.data)} · ${esc(x.descricao)}</span>${x.atraso ? `<br><span class="badge danger" title="Passou o prazo legal para emitir a fatura (5.º dia útil)">${x.dias_uteis} dias úteis · fatura em atraso</span>` : ''}</span>
+            <b class="num">${eur(x.valor)}</b>${x.marcacao_id ? ` <button class="sm" data-cobrar="${x.marcacao_id}" aria-label="Cobrar ${esc(x.paciente_nome)}">Cobrar</button>` : ''}</li>`).join('')}</ul>
+            ${porCobrar.length > 6 ? `<div style="margin-top:6px"><a href="#/listagens/por-cobrar">Ver todos (${porCobrar.length})</a></div>` : ''}` : '<div class="muted">Nada por cobrar</div>'}</div>
         <div class="card"><h3>Aniversários hoje</h3>${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('') || '<div class="muted">Nenhum</div>'}
           <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>
         <div class="card"><h3>Atalhos</h3><div class="row">
-          <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button>
+          <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="receberAdiantamento()">Adiantamento</button>
           <button onclick="editOrcamento(null, {})">Novo orçamento</button><button onclick="lembretesAmanha()">Lembretes amanhã</button></div></div>
       </div></div>`;
   bindEstadoRapido(view, render);

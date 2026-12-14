@@ -130,7 +130,8 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
       box.innerHTML = docs.length ? `<label class="f">Documentos em aberto</label><div class="tbl-wrap" style="max-height:220px">${table(docs, [
         { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>` },
         { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Total', cls: 'right', f: d => eur(d.total) }, { h: 'Em dívida', cls: 'right', f: d => `<b class="danger">${eur(d.em_divida)}</b>` }])}</div>`
-        : '<div class="alert info">Sem faturas em aberto: o valor fica como pagamento por conta (adiantamento).</div>';
+        : '<div class="alert info">Sem faturas em aberto. Para receber dinheiro antes do tratamento, emita uma fatura-recibo de adiantamento. <button type="button" class="sm" id="rc-adiant">Receber adiantamento</button></div>';
+      const ad = $('#rc-adiant', box); if (ad) ad.onclick = () => { c.close(); receberAdiantamento({ paciente: { id: pid, nome: $('[data-pac]', form).value }, onDone }); };
       const soma = () => { form.valor.value = docs.filter(d => $(`[data-rcd="${d.id}"]`, box)?.checked).reduce((s, d) => s + d.em_divida, 0).toFixed(2); };
       $$('[data-rcd]', box).forEach(x => x.onchange = soma); if (docs.length) soma();
     };

@@ -144,7 +144,7 @@ function ver(mid) {
   for (const t of nesta) if (t.doc_id) docs.set(t.doc_id, { id: t.doc_id, numero: t.doc_numero, tipo: t.doc_tipo, total: t.doc_total, em_divida: emDivida(t) });
   const cfg = D.getConfig();
   return { marcacao: m, paciente, estado: estadoDe(m, nesta), n_atos: nesta.length, linhas, total, abate, a_pagar: r2(total - abate),
-    adiantamento: r2(saldosAdiantamento(m.paciente_id).reduce((a, x) => a + x.saldo, 0)),
+    adiantamentos: saldosAdiantamento(m.paciente_id), // por abater: [{ numero, iva, saldo }]
     // atos do paciente feitos noutras alturas e ainda por faturar: a janela deixa juntá-los
     outros: feitos.filter(t => t.marcacao_id !== mid && porCobrar(t)).map(linhaDe),
     documentos: [...docs.values()], sem_cobranca: m.sem_cobranca || null, oferta_modo: cfg.oferta_modo || 'registo' };
@@ -329,4 +329,4 @@ function api(m, [r0, r1, r2_], body, user) {
   throw erro(404, 'Rota não encontrada');
 }
 
-module.exports = { ligar: s => { S = s; return module.exports; }, api, adiantamento, estados, aoMudarEstado, listagem, pendentes, diasUteis, MOTIVOS, LISTAGENS: ['ofertas', 'por-cobrar'] };
+module.exports = { ligar: s => { S = s; return module.exports; }, api, adiantamento, estados, aoMudarEstado, listagem, pendentes, diasUteis, MOTIVOS };

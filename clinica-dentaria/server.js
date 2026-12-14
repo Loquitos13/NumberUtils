@@ -777,6 +777,7 @@ function listagem(tipo, q, user) {
   const agCols = [{ k: 'inicio', h: 'Data/hora', t: DT }, { k: 'paciente_nome', h: 'Paciente' }, { k: 'telemovel', h: 'Telemóvel' },
     { k: 'medico_nome', h: 'Médico' }, { k: 'servico_nome', h: 'Serviço' }, { k: 'gabinete_nome', h: 'Gabinete' }, { k: 'estado_nome', h: 'Estado' }];
   switch (tipo) {
+    case 'ofertas': case 'por-cobrar': return COBRANCA.listagem(tipo, q, user); // relatório mensal de ofertas; atos feitos sem fatura
     case 'agenda': {
       ateUmAno();
       const por = f('por') || 'medico';
@@ -1221,7 +1222,7 @@ async function api(req, res, url) {
         JOIN pacientes p ON p.id=le.paciente_id LEFT JOIN medicos md ON md.id=le.medico_id LEFT JOIN servicos s ON s.id=le.servico_id
         WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
     }
-    case 'listagens': return COBRANCA.LISTAGENS.includes(r1) ? COBRANCA.listagem(r1, q, user) : listagem(r1, q, user);
+    case 'listagens': return listagem(r1, q, user);
     case 'consultas': case 'cobranca': return COBRANCA.api(m, parts, body, user);
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
