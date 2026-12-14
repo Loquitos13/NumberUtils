@@ -15,6 +15,7 @@ const IMPORTAR = require('./importar');
 const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
+const IMP = require('./impressao');
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -459,20 +460,6 @@ function anularDocumento(id, user, motivo) {
 }
 
 const escHtml = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const eurTxt = v => (Number(v) || 0).toFixed(2).replace('.', ',') + ' €';
-// Corpo do e-mail feito no servidor a partir da BD (nunca HTML vindo do browser)
-function docEmailHtml(d, cfg) {
-  const td = 'style="padding:4px 8px;border-bottom:1px solid #ddd"';
-  return `<div style="font-family:Arial,sans-serif;font-size:13px">
-<p><b>${escHtml(cfg.clinica_nome)}</b>${cfg.clinica_nif ? ' · NIF ' + escHtml(cfg.clinica_nif) : ''}</p>
-<p><b>${escHtml(d.tipo_nome)} ${escHtml(d.numero)}</b> · ${escHtml(d.data)}${d.ref_numero ? ' · Ref. ' + escHtml(d.ref_numero) : ''}<br>
-${escHtml(d.paciente_nome)}${d.paciente_nif ? ' · NIF ' + escHtml(d.paciente_nif) : ''}</p>
-<table style="border-collapse:collapse"><tr><th align="left" ${td}>Descrição</th><th ${td}>Qtd.</th><th align="right" ${td}>Preço</th><th align="right" ${td}>IVA</th><th align="right" ${td}>Total</th></tr>
-${d.linhas.map(l => `<tr><td ${td}>${escHtml(l.descricao)}${l.dente ? ' (dente ' + escHtml(l.dente) + ')' : ''}</td><td align="center" ${td}>${escHtml(l.qtd)}</td><td align="right" ${td}>${eurTxt(l.preco)}</td><td align="right" ${td}>${escHtml(l.iva)}%</td><td align="right" ${td}>${eurTxt(l.total)}</td></tr>`).join('')}
-</table><p><b>Total: ${eurTxt(d.total)}</b></p>
-<p style="color:#777;font-size:11px">Documento processado por programa não certificado pela AT. Para efeitos fiscais utilize software de faturação certificado.</p></div>`;
-}
-
 function docComLinhas(id) {
   const d = get(`SELECT d.*, p.nome paciente_nome, p.nif paciente_nif, p.morada paciente_morada, p.cod_postal paciente_cp, p.localidade paciente_localidade,
     p.numero paciente_numero, md.nome medico_nome, e.nome entidade_nome, u.nome user_nome
@@ -1230,6 +1217,7 @@ async function api(req, res, url) {
         return all(`SELECT o.*, p.nome paciente_nome, md.nome medico_nome FROM orcamentos o LEFT JOIN pacientes p ON p.id=o.paciente_id
           LEFT JOIN medicos md ON md.id=o.medico_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.data DESC, o.id DESC LIMIT 500`, ...params);
       }
+      if (m === 'GET' && id && r2_ === 'html') { send(res, 200, IMP.pedido(IMP.documentoDoOrcamento(id), q), IMP.CABECALHOS); return; }
       if (m === 'GET' && id) return orcamentoCompleto(id);
       if (m === 'POST' && id && r2_ === 'aceitar') return aceitarOrcamento(id, user);
       if (m === 'POST' && id && r2_ === 'emitir') return emitirOrcamento(id, body, user);
@@ -1259,6 +1247,8 @@ async function api(req, res, url) {
           + COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) pago FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id
           ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY d.data DESC, d.id DESC LIMIT 1000`, ...params);
       }
+      // HTML do documento feito no servidor (impressao.js). Sem ?imprimir=1 é só para ver no ecrã e não conta como impressão.
+      if (m === 'GET' && id && r2_ === 'html') { send(res, 200, IMP.pedido(id, q), IMP.CABECALHOS); return; }
       if (m === 'GET' && id) return docComLinhas(id);
       if (m === 'POST' && id && r2_ === 'anular') return anularDocumento(id, user, body.motivo);
       if (m === 'POST' && id && r2_ === 'email') {
@@ -1266,8 +1256,10 @@ async function api(req, res, url) {
         if (body.para) requireAdmin(user); // outros perfis só enviam para o e-mail da ficha
         const para = body.para || get('SELECT email FROM pacientes WHERE id=?', d.paciente_id)?.email;
         if (!para) throw new HttpError(400, 'O paciente não tem e-mail');
+        // o mesmo HTML da impressão (feito no servidor a partir da BD, nunca HTML vindo do browser); conta como uma via entregue
         await COM.enviarEmail(cfg, { para, assunto: `${d.tipo_nome} ${d.numero} — ${cfg.clinica_nome || ''}`,
-          html: `<div style="font-family:Arial,sans-serif;font-size:13px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}</div><hr>${docEmailHtml(d, cfg)}` });
+          html: IMP.documentoHtml(id, { intro: `<div style="font-family:Arial,sans-serif;font-size:13px;max-width:210mm;margin:0 auto 12px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}</div>` }) });
+        IMP.contar(id);
         run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal) VALUES (?,?,?,datetime('now','localtime'),'enviado',?,'email')", d.paciente_id, para, `${d.tipo_nome} ${d.numero} enviado por e-mail`, user.id);
         D.log(user.id, 'enviar documento por e-mail', d.numero);
         return { ok: true, para };
