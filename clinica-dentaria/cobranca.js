@@ -11,7 +11,16 @@ const erro = (status, msg, codigo) => Object.assign(new Error(msg), { status, co
 const dec = n => (Number(n) || 0).toFixed(2).replace('.', ',');
 const p2 = n => String(n).padStart(2, '0');
 const hoje = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+const agora = (d = new Date()) => `${hoje(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; // como o system_entry_date dos documentos
 const MOTIVOS = { promocao: 'Promoção', cortesia: 'Cortesia', garantia: 'Garantia', outro: 'Outro' };
+// oferta_motivo como fica gravado (atos e linhas de documento): "chave" ou "chave: texto". Só estas duas funções conhecem o formato.
+const ofertaCompor = (chave, texto) => texto ? `${chave}: ${texto}` : chave;
+function ofertaDecompor(s) {
+  const [chave, ...t] = String(s || '').split(': ');
+  return { chave, texto: t.join(': '), rotulo: MOTIVOS[chave] || chave };
+}
+// data a partir da qual a cobrança é obrigatória (config cobranca_desde, posta no 1.º arranque com cobrança): o que é anterior não conta como "por cobrar"
+const desde = () => D.getConfig().cobranca_desde || '';
 const ADIANT = 'ADIANT'; // código de produto da linha de adiantamento (no SAF-T: ProductType "O")
 const DESC_ADIANT = 'Adiantamento por conta de tratamento';
 
@@ -33,6 +42,7 @@ const SQL_T = `SELECT t.*, s.nome sv_nome, s.preco sv_preco, s.iva sv_iva, s.iva
   FROM tratamentos t JOIN pacientes p ON p.id=t.paciente_id LEFT JOIN entidades e ON e.id=p.entidade_id LEFT JOIN servicos s ON s.id=t.servico_id
   LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' AND d.formacao=0`;
 const porCobrar = t => !t.doc_id && !t.oferta_motivo;
+const pendente = (t, de = desde()) => porCobrar(t) && (!t.data || t.data >= de); // os atos anteriores a cobranca_desde cobram-se se se quiser, mas não ficam pendentes
 const emDivida = t => t.doc_id ? r2(t.doc_total - t.doc_pago - t.doc_nc) : 0;
 
 // Linha de cobrança de um ato: preço do ato (o da tabela à data em que foi registado; sem preço → tabela de hoje),
@@ -53,22 +63,23 @@ function proposta(servicoId, pid) {
 }
 
 // estado da cobrança de uma marcação a partir dos atos feitos nela
-function estadoDe(m, feitos) {
-  if (feitos.some(porCobrar)) return 'por_cobrar';
-  if (!feitos.length) return m.sem_cobranca ? 'sem_cobranca' : m.fecho_clinico ? 'por_cobrar' : 'sem_atos';
+function estadoDe(m, feitos, de = desde()) {
+  if (feitos.some(t => pendente(t, de))) return 'por_cobrar';
+  if (!feitos.length) return m.sem_cobranca ? 'sem_cobranca' : m.fecho_clinico && String(m.inicio || '9') >= de ? 'por_cobrar' : 'sem_atos';
+  if (feitos.some(porCobrar)) return 'sem_atos'; // só atos anteriores a cobranca_desde: nem pendente nem cobrada
   if (feitos.every(t => t.oferta_motivo)) return 'oferta';
   return feitos.some(t => emDivida(t) > 0.004) ? 'parcial' : 'cobrada';
 }
 // junta a cada marcação { cobranca: { estado, valor } } (valor: o que falta cobrar) — agenda, Início, consulta
 function estados(rows) {
   if (!rows.length) return rows;
-  const porMarc = new Map();
+  const porMarc = new Map(), de = desde();
   for (const t of all(`${SQL_T} WHERE t.estado='realizado' AND t.marcacao_id IN (${rows.map(r => Number(r.id) || 0).join(',')})`)) {
     if (!porMarc.has(t.marcacao_id)) porMarc.set(t.marcacao_id, []);
     porMarc.get(t.marcacao_id).push(t);
   }
   for (const m of rows) {
-    const feitos = porMarc.get(m.id) || [], estado = estadoDe(m, feitos);
+    const feitos = porMarc.get(m.id) || [], estado = estadoDe(m, feitos, de);
     const valor = estado !== 'por_cobrar' ? 0 : feitos.length ? feitos.filter(porCobrar).reduce((a, t) => a + linhaDe(t).total, 0) : proposta(m.servico_id, m.paciente_id)?.total || 0;
     m.cobranca = { estado, valor: r2(valor) };
   }
@@ -76,10 +87,14 @@ function estados(rows) {
 }
 
 // ---------- adiantamentos ----------
-// saldo por abater de cada fatura-recibo de adiantamento do paciente (o abate só conta enquanto o ato estiver ligado ao documento que o abateu)
+// saldo por abater de cada fatura-recibo de adiantamento do paciente. Um abate conta enquanto o ato estiver ligado à fatura (não anulada) que o abateu;
+// num ato coberto por inteiro (documento_id NULL) o ato fica ligado a UM dos adiantamentos que o cobriram e contam os abates de todos eles.
+// A tabela só leva inserções: desfazer um abate é inserir o simétrico (ver cobrar).
 function saldosAdiantamento(pid) {
   return all(`SELECT d.id, d.numero, l.iva, d.total
-      - COALESCE((SELECT SUM(a.valor) FROM adiantamento_abates a JOIN tratamentos t ON t.id=a.tratamento_id AND t.documento_id=COALESCE(a.documento_id, a.adiantamento_id) WHERE a.adiantamento_id=d.id),0)
+      - COALESCE((SELECT SUM(a.valor) FROM adiantamento_abates a JOIN tratamentos t ON t.id=a.tratamento_id WHERE a.adiantamento_id=d.id AND CASE WHEN a.documento_id IS NULL
+          THEN EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)
+          ELSE t.documento_id=a.documento_id AND EXISTS (SELECT 1 FROM documentos f WHERE f.id=a.documento_id AND f.estado='emitido') END),0)
       - COALESCE((SELECT SUM(n.total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) saldo
     FROM documentos d JOIN documento_linhas l ON l.documento_id=d.id AND l.produto_codigo='${ADIANT}'
     WHERE d.paciente_id=? AND d.tipo='FR' AND d.estado='emitido' AND d.formacao=0 ORDER BY d.id`, pid).map(a => ({ ...a, saldo: r2(a.saldo) })).filter(a => a.saldo > 0.004);
@@ -99,7 +114,10 @@ function abater(linhas, saldos) {
     abates.push(...meus);
     if (!meus.length) { faturar.push(l); continue; }
     if (resta <= 0.004) { cobertas.push(l); continue; }
-    const nl = { ...l, ...S.linhaFiscal({ ...l, desconto_pct: (1 - resta / (l.qtd * l.preco * (1 + l.iva / 100))) * 100 }) };
+    // a percentagem com 2 casas quando chega para o total bater ao cêntimo; senão a exata (o núcleo grava o desconto_valor e a impressão mostra-o em €)
+    const exata = (1 - resta / (l.qtd * l.preco * (1 + l.iva / 100))) * 100;
+    let nl;
+    for (const pct of [Math.round(exata * 100) / 100, exata]) { nl = { ...l, ...S.linhaFiscal({ ...l, desconto_pct: pct }) }; if (Math.abs(nl.total - resta) < 0.005) break; }
     const dif = r2(nl.total - resta); // com IVA, o arredondamento pode deixar 1 cêntimo: o abate registado é o que a linha realmente levou
     if (dif) { const u = meus.at(-1); u.valor = r2(u.valor - dif); u.adiantamento.saldo = r2(u.adiantamento.saldo + dif); }
     faturar.push(nl);
@@ -107,18 +125,45 @@ function abater(linhas, saldos) {
   return { faturar, cobertas, abates, abate: r2(abates.reduce((a, x) => a + x.valor, 0)) };
 }
 
-// POST /api/pacientes/:id/adiantamento { valor, pagamentos, servico_id? } → fatura-recibo de adiantamento (art. 36.º n.º 1: na data do recebimento)
+// médico do adiantamento: o do pedido; senão o da consulta prevista (a indicada, ou a próxima marcada com o tratamento previsto); senão o único atribuído ao paciente
+function medicoDoAdiantamento(pid, b, s) {
+  if (b.medico_id) {
+    if (!get('SELECT 1 FROM medicos WHERE id=?', b.medico_id)) throw erro(400, 'Médico inválido: escolha-o na lista');
+    return Number(b.medico_id);
+  }
+  const m = b.marcacao_id ? get('SELECT medico_id FROM marcacoes WHERE id=? AND paciente_id=?', b.marcacao_id, pid)
+    : s ? get('SELECT medico_id FROM marcacoes WHERE paciente_id=? AND servico_id=? AND medico_id IS NOT NULL AND substr(inicio,1,10)>=? ORDER BY inicio LIMIT 1', pid, s.id, hoje()) : null;
+  if (m?.medico_id) return m.medico_id;
+  const meus = all('SELECT medico_id FROM pacientes_medicos WHERE paciente_id=? LIMIT 2', pid);
+  return meus.length === 1 ? meus[0].medico_id : null;
+}
+
+// POST /api/pacientes/:id/adiantamento { valor, pagamentos, servico_id?, medico_id?, marcacao_id?, confirmar? } → fatura-recibo de adiantamento
+// (art. 36.º n.º 1: na data do recebimento)
 function adiantamento(pid, b, user) {
   if (!get('SELECT 1 FROM pacientes WHERE id=?', pid)) throw erro(404, 'Paciente não encontrado');
   const valor = r2(b.valor);
   if (!(valor > 0)) throw erro(400, 'Indique o valor recebido');
   const s = b.servico_id ? get('SELECT * FROM servicos WHERE id=?', b.servico_id) : null;
   const taxa = Number(s?.iva) || 0;
-  // taxa e isenção do tratamento previsto (sem tratamento indicado: ato de saúde isento)
-  const l = { ...S.linhaFiscal({ descricao: DESC_ADIANT, qtd: 1, preco: r2(valor / (1 + taxa / 100)), iva: taxa, iva_id: s?.iva_id }), produto_codigo: ADIANT };
+  // pedido repetido (duplo clique, "voltar a tentar"): o mesmo valor para o mesmo paciente há menos de 30 s só passa com confirmação
+  const rep = b.confirmar === true ? null : get(`SELECT d.numero FROM documentos d JOIN documento_linhas l ON l.documento_id=d.id AND l.produto_codigo='${ADIANT}'
+    WHERE d.paciente_id=? AND d.tipo='FR' AND d.estado='emitido' AND d.formacao=? AND d.total=? AND d.system_entry_date>=? ORDER BY d.id DESC LIMIT 1`,
+  pid, user.formacao ? 1 : 0, valor, agora(new Date(Date.now() - 30000)));
+  if (rep) throw erro(409, `Acabou de ser registado um adiantamento de ${dec(valor)} € para este paciente (${rep.numero}). Se recebeu mesmo outro valor igual, confirme; senão, não repita.`, 'adiantamento_repetido');
+  // taxa e isenção do tratamento previsto (sem tratamento indicado: ato de saúde isento). O documento tem de dar exatamente o valor recebido:
+  // procura-se a base (ao cêntimo) cujo total com IVA é esse valor; há valores que nenhuma base dá (520,00 € a 23 %).
+  const base = r2(valor / (1 + taxa / 100));
+  const cands = [0, -0.01, 0.01, -0.02, 0.02].map(d => S.linhaFiscal({ descricao: DESC_ADIANT, qtd: 1, preco: r2(base + d), iva: taxa, iva_id: s?.iva_id }));
+  const certa = cands.find(c => c.total === valor);
+  if (!certa) {
+    const abaixo = Math.max(...cands.map(c => c.total).filter(t => t < valor)), acima = Math.min(...cands.map(c => c.total).filter(t => t > valor));
+    throw erro(400, `Com IVA a ${String(taxa).replace('.', ',')} % não há documento de exatamente ${dec(valor)} €: os valores possíveis mais próximos são ${dec(abaixo)} € e ${dec(acima)} €. Receba um deles e registe esse valor.`, 'valor_impossivel');
+  }
+  const l = { ...certa, produto_codigo: ADIANT };
   const pagamentos = Array.isArray(b.pagamentos) ? b.pagamentos : [{ metodo: b.metodo, mecanismo: b.mecanismo, valor: l.total }];
-  return S.docComLinhas(FISCAL.emitir({ tipo: 'FR', paciente_id: pid, nif: b.nif, linhas: [l], pagamentos, notas: s ? `Tratamento previsto: ${s.nome}` : null,
-    formacao: user.formacao, confirmar_relogio: b.confirmar_relogio }, user));
+  return S.docComLinhas(FISCAL.emitir({ tipo: 'FR', paciente_id: pid, nif: b.nif, medico_id: medicoDoAdiantamento(pid, b, s), linhas: [l], pagamentos,
+    notas: s ? `Tratamento previsto: ${s.nome}` : null, formacao: user.formacao, confirmar_relogio: b.confirmar_relogio }, user));
 }
 
 // ---------- a consulta ----------
@@ -155,7 +200,7 @@ function ofertaDe(l) {
   const k = String(l.oferta_motivo), texto = String(l.oferta_texto ?? '').trim().slice(0, 60);
   if (!MOTIVOS[k]) throw erro(400, 'Motivo da oferta inválido: promoção, cortesia, garantia ou outro');
   if (k === 'outro' && !texto) throw erro(400, 'Indique o motivo da oferta (um texto curto)');
-  return texto ? `${k}: ${texto}` : k;
+  return ofertaCompor(k, texto);
 }
 // passa a marcação a "Concluída" se ainda estava pendente e já não há nada por cobrar
 function concluir(mid, user) {
@@ -233,8 +278,9 @@ function cobrar(mid, b, user) {
       const usados = [...new Set(abates.filter(a => faturar.some(l => l.tratamento_id === a.tratamento_id)).map(a => a.adiantamento))];
       const base = { paciente_id: pid, nif: b.nif, entidade_id: c.paciente.entidade_id, medico_id: m.medico_id, formacao: user.formacao, confirmar_relogio: b.confirmar_relogio };
       const ft = FISCAL.emitir({ ...base, tipo: pago ? 'FR' : 'FT', data_prestacao: dataAto, linhas: [...faturar, ...naFatura], pagamentos: pago ? pags : [],
-        origem: usados.length === 1 ? usados[0].numero : null,
-        notas: usados.length ? `Abatido o adiantamento ${usados.map(a => `${a.numero} (${dec(abates.filter(x => x.adiantamento === a && faturar.some(l => l.tratamento_id === x.tratamento_id)).reduce((s, x) => s + x.valor, 0))} €)`).join(', ')}` : null }, user);
+        // referência estruturada: `origem` só leva um documento (o 1.º adiantamento); havendo mais, ficam todos, com o valor de cada um, nas notas
+        origem: usados[0]?.numero || null,
+        notas: usados.length ? `${usados.length > 1 ? 'Adiantamentos abatidos' : 'Abatido o adiantamento'}: ${usados.map(a => `${a.numero} (${dec(abates.filter(x => x.adiantamento === a && faturar.some(l => l.tratamento_id === x.tratamento_id)).reduce((s, x) => s + x.valor, 0))} €)`).join('; ')}` : null }, user);
       docs.push(ft);
       if (!pago && recebido > 0) { // parcial: fatura + recibo pelo valor recebido
         const numero = get('SELECT numero FROM documentos WHERE id=?', ft).numero;
@@ -248,7 +294,9 @@ function cobrar(mid, b, user) {
         const of = l.oferta_motivo;
         const docId = cobertas.includes(l) ? porAto.get(l.tratamento_id) : faturar.includes(l) || naFatura.length ? docs[0] : null;
         run(`UPDATE tratamentos SET documento_id=?, oferta_motivo=?, oferta_por=?, oferta_em=${of ? "strftime('%Y-%m-%d %H:%M','now','localtime')" : 'NULL'} WHERE id=?`, docId, of, of ? user.id : null, l.tratamento_id);
-        run('DELETE FROM adiantamento_abates WHERE tratamento_id=?', l.tratamento_id); // abates de uma faturação anterior entretanto anulada
+        // abates de uma cobrança anterior entretanto desfeita: a tabela só leva inserções, por isso anulam-se com o simétrico
+        run(`INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) SELECT adiantamento_id, documento_id, tratamento_id, -SUM(valor)
+          FROM adiantamento_abates WHERE tratamento_id=? GROUP BY adiantamento_id, documento_id HAVING ABS(SUM(valor)) > 0.004`, l.tratamento_id);
       }
       for (const a of abates) {
         run('INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) VALUES (?,?,?,?)', a.adiantamento.id, cobertas.some(l => l.tratamento_id === a.tratamento_id) ? null : docs[0], a.tratamento_id, a.valor);
@@ -268,6 +316,7 @@ function cobrar(mid, b, user) {
 function aoMudarEstado(m, estadoId) {
   const cat = id => get('SELECT categoria FROM estados WHERE id=?', id)?.categoria;
   if (cat(estadoId) !== 'REALIZADAS' || cat(m.estado_id) === 'REALIZADAS') return;
+  if (String(m.inicio || '9') < desde()) return; // consulta anterior à cobrança obrigatória
   const c = estados([{ ...m }])[0].cobranca;
   if (!['por_cobrar', 'sem_atos'].includes(c.estado)) return;
   run("UPDATE marcacoes SET fecho_clinico=COALESCE(fecho_clinico, strftime('%Y-%m-%d %H:%M','now','localtime')) WHERE id=?", m.id);
@@ -278,7 +327,8 @@ function aoMudarEstado(m, estadoId) {
 // GET /api/cobranca/pendentes → atos feitos sem fatura (por consulta; os da ficha, por paciente e dia) e consultas fechadas pelo médico por cobrar,
 // com os dias úteis decorridos; `atraso` a partir do 5.º dia útil (art. 36.º n.º 1 do CIVA)
 function pendentes(user) {
-  const params = [], where = S.soMeus(user, 't.paciente_id', ["t.estado='realizado'", 'd.id IS NULL', 't.oferta_motivo IS NULL'], params);
+  const de = desde(); // o que é anterior à cobrança obrigatória não é pendência
+  const params = [de], where = S.soMeus(user, 't.paciente_id', ["t.estado='realizado'", 'd.id IS NULL', 't.oferta_motivo IS NULL', '(t.data IS NULL OR t.data >= ?)'], params);
   const grupos = new Map();
   for (const t of all(`${SQL_T} WHERE ${where.join(' AND ')} ORDER BY t.data, t.id`, ...params)) {
     const k = t.marcacao_id ? 'm' + t.marcacao_id : `p${t.paciente_id}|${t.data}`;
@@ -286,7 +336,7 @@ function pendentes(user) {
     const g = grupos.get(k);
     g.atos.push(t.descricao); g.valor = r2(g.valor + linhaDe(t).total);
   }
-  const p2_ = [], w2 = S.soMeus(user, 'm.paciente_id', ['m.fecho_clinico IS NOT NULL', 'm.sem_cobranca IS NULL',
+  const p2_ = [de], w2 = S.soMeus(user, 'm.paciente_id', ['m.fecho_clinico IS NOT NULL', 'm.sem_cobranca IS NULL', 'm.inicio >= ?',
     "NOT EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado')"], p2_);
   for (const m of all(`SELECT m.id, m.paciente_id, m.servico_id, m.inicio, p.nome paciente_nome, md.nome medico_nome, s.nome servico_nome FROM marcacoes m
     JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id WHERE ${w2.join(' AND ')}`, ...p2_)) {
@@ -315,7 +365,7 @@ function listagem(tipo, q, user) {
     p.nome paciente_nome, COALESCE(md.nome,'(sem médico)') medico_nome, u.nome user_nome, d.numero documento FROM tratamentos t JOIN pacientes p ON p.id=t.paciente_id
     LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN users u ON u.id=t.oferta_por
     LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE ${where.join(' AND ')} ORDER BY t.oferta_motivo, t.oferta_em, t.id`, ...params)
-    .map(({ oferta_motivo, ...r }) => { const [k, ...nota] = oferta_motivo.split(': '); return { ...r, motivo: MOTIVOS[k] || k, nota: nota.join(': ') }; });
+    .map(({ oferta_motivo, ...r }) => { const o = ofertaDecompor(oferta_motivo); return { ...r, motivo: o.rotulo, nota: o.texto }; });
   return { titulo: 'Ofertas', grupo: 'motivo', cols: [{ k: 'data', h: 'Data', t: D_ }, { k: 'paciente_nome', h: 'Paciente' }, { k: 'medico_nome', h: 'Médico' }, { k: 'descricao', h: 'Ato' },
     { k: 'dente', h: 'Dente' }, { k: 'nota', h: 'Nota' }, { k: 'user_nome', h: 'Registada por' }, { k: 'documento', h: 'Documento' }, { k: 'valor', h: 'Valor de tabela', t: M }], rows };
 }
@@ -329,4 +379,11 @@ function api(m, [r0, r1, r2_], body, user) {
   throw erro(404, 'Rota não encontrada');
 }
 
-module.exports = { ligar: s => { S = s; return module.exports; }, api, adiantamento, estados, aoMudarEstado, listagem, pendentes, diasUteis, MOTIVOS };
+// liga as costuras do server.js; no 1.º arranque com cobrança fixa a data a partir da qual ela é obrigatória
+function ligar(s) {
+  S = s;
+  run('INSERT OR IGNORE INTO config (chave, valor) VALUES (?,?)', 'cobranca_desde', hoje());
+  return module.exports;
+}
+
+module.exports = { ligar, api, adiantamento, estados, aoMudarEstado, listagem, pendentes, saldosAdiantamento, diasUteis, MOTIVOS, ofertaCompor, ofertaDecompor };

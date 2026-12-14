@@ -6,25 +6,39 @@
 const D = require('./db');
 const { get, all, run } = D;
 const { qrSvg } = require('./qr');
-const { TIPOS } = require('./fiscal');
+const FISCAL = require('./fiscal');
+const { ofertaDecompor } = require('./cobranca');
+const { TIPOS, r2 } = FISCAL; // o mesmo arredondamento da emissão
 
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
 const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const r2 = n => Math.round((Number(n) || 0) * 100 + Number.EPSILON) / 100;
 const eur = v => (Number(v) || 0).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' €';
 const num = v => String(Number(v) || 0).replace('.', ',');
-const dataPt = iso => String(iso || '').slice(0, 10).split('-').reverse().join('/');
+// datas e horas vêm da BD como texto: saem sempre escapadas
+const dataPt = iso => esc(String(iso || '').slice(0, 10).split('-').reverse().join('/'));
+// base de uma linha a partir do que ficou gravado (preço, quantidade e valor do desconto); os documentos antigos só têm a percentagem
+const baseLinha = l => l.desconto_valor > 0 || !l.desconto_pct ? r2(r2(l.qtd * l.preco) - (l.desconto_valor || 0)) : r2(l.qtd * l.preco * (1 - l.desconto_pct / 100));
+// desconto impresso: a percentagem se tiver no máximo 2 casas; senão o valor em € (um abate de adiantamento pode não ser uma percentagem redonda)
+const desconto = l => !l.desconto_pct ? '' : Math.abs(l.desconto_pct * 100 - Math.round(l.desconto_pct * 100)) < 1e-6 || !(l.desconto_valor > 0) ? num(Math.round(l.desconto_pct * 100) / 100) + ' %' : eur(l.desconto_valor);
+const json = t => { try { const o = JSON.parse(t); return o && typeof o === 'object' ? o : null; } catch { return null; } };
 const SEM_NIF = '999999990';
 const NAO_FATURA = ['OR', 'PF', 'RG', 'RC'];
 const MOTIVO_NC = { devolucao: 'Devolução', desconto: 'Desconto posterior', rescisao: 'Rescisão', outro: 'Outro motivo' };
+// rótulo do motivo da NC: a lista do núcleo fiscal (FISCAL.MOTIVOS_NC, pares chave/rótulo em objeto ou lista) se a exportar; senão o mapa local
+function motivoNC(k) {
+  const M = FISCAL.MOTIVOS_NC;
+  const par = Array.isArray(M) ? M.find(x => (Array.isArray(x) ? x[0] : x?.chave ?? x?.k) === k) : null;
+  return (Array.isArray(par) ? par[1] : par?.rotulo ?? par?.nome) || (M && !Array.isArray(M) && M[k]) || MOTIVO_NC[k] || k;
+}
 const MENCAO_PREP = 'Documento sem validade fiscal — programa em processo de certificação pela AT';
+const AVISO_PREP = 'DOCUMENTO SEM VALIDADE FISCAL — programa em processo de certificação pela AT'; // caixa no cabeçalho de todas as páginas
 const MENCAO_LEGADO = 'Documento anterior à faturação certificada — sem validade fiscal';
 const MENCAO_FORMACAO = 'Documento emitido para fins de Formação';
 const MENCAO_NAO_FATURA = 'Este documento não serve de fatura';
 
 // ---------- paginação (mm) ----------
 // Folha A4 com 13 mm de margem em cima e 11 mm em baixo: 273 mm úteis. Valores medidos no Chromium com folga (ver test/impressao.test.js).
-const MM = { util: 273, cab1: 54, cabN: 10, aviso: 9.5, thead: 7, linha: 7.1, extra: 4.5, transporte: 7.1, rodape: 11, fecho: 52, nota: 4.6, assinaturas: 24 };
+const MM = { util: 273, cab1: 54, cabN: 10, aviso: 9.5, forte: 11, thead: 7, linha: 7.1, extra: 4.5, transporte: 7.1, rodape: 11, fecho: 52, nota: 4.6, assinaturas: 24 };
 const CHARS = 42; // caracteres por linha de texto na coluna da descrição (por baixo, para a estimativa nunca ficar curta)
 // n.º de linhas de texto que s ocupa numa coluna de `larg` caracteres médios (maiúsculas e letras largas contam mais)
 const linhasTexto = (s, larg = CHARS) => String(s || '').split('\n').reduce((n, t) => n + Math.max(1, Math.ceil((t.length + 0.8 * (t.match(/[A-ZÀ-Ýmw@%&]/g) || []).length) / larg)), 0);
@@ -90,6 +104,7 @@ body{font:9pt/1.38 "IBM Plex Sans","Segoe UI",Arial,sans-serif;color:#111;backgr
 .cli .lbl,.lbl{font-size:7pt;letter-spacing:.08em;text-transform:uppercase;color:#555}
 .cli b{font-size:10.5pt;font-weight:600}
 .aviso{border:.5pt solid #111;padding:1.2mm 3mm;text-align:center;font-weight:600;margin:0 0 2mm}
+.aviso.forte{border:1.5pt solid #000;color:#000;font-size:10pt;line-height:1.3;letter-spacing:.02em;padding:1.5mm 3mm}
 .anul{border:1pt solid #9b1c1c;color:#9b1c1c;padding:1.2mm 3mm;margin:0 0 2mm;font-weight:600}
 .marca{position:absolute;left:0;right:0;top:112mm;text-align:center;font-size:74pt;font-weight:600;letter-spacing:.12em;color:rgba(155,28,28,.13);transform:rotate(-24deg);pointer-events:none}
 main{flex:1}
@@ -118,24 +133,27 @@ footer .m{max-width:128mm}
 @media screen{body{background:#e4e5e7;padding:10px 0}.pg{margin:0 auto 10px;box-shadow:0 0 0 1px #c9ccd1}}
 `;
 
-// HTML completo e autónomo do documento. via: 1 força "Original", 2 força "2.ª via"; por omissão sai do contador de impressões.
+// HTML completo e autónomo do documento. via: 2 força "2.ª via"; de resto sai do contador de impressões ("Original" só enquanto for 0).
 // intro: HTML (já escapado) posto antes da 1.ª página — o texto do e-mail.
 function documentoHtml(id, { via, intro = '' } = {}) {
   const d = carregar(id), cfg = D.getConfig();
   const legado = d.legado === 1, anulado = d.estado === 'anulado', recibo = d.tipo === 'RG' || d.tipo === 'RC';
   const tipoNome = TIPOS[d.tipo] || (d.tipo === 'RC' ? 'Recibo' : d.tipo);
-  const segunda = Number(via) === 2 || (Number(via) !== 1 && (d.impressoes || 0) > 0);
+  const segunda = Number(via) === 2 || (d.impressoes || 0) > 0; // depois de impresso ou enviado já não há outro "Original", peça-se o que se pedir
   const viaTxt = segunda ? '2.ª via' : 'Original';
   const comIva = d.linhas.some(l => l.iva > 0);
-  const hora = ['OR', 'PF'].includes(d.tipo) && d.system_entry_date ? ' ' + d.system_entry_date.slice(11, 16) : '';
+  const hora = ['OR', 'PF'].includes(d.tipo) && d.system_entry_date ? ' ' + esc(String(d.system_entry_date).slice(11, 16)) : '';
+  const prep = !legado && d.ambiente !== 'producao';
+  // emitente e médico como ficaram gravados na emissão (documentos.emitente); os documentos anteriores a esse registo usam os dados atuais
+  const E = json(d.emitente) || { ...cfg, medico_nome: d.medico_nome };
 
   // emitente: a clínica; em formação, o produtor do programa (R1)
   const emit = d.formacao
-    ? `<b>${esc(cfg.fiscal_produtor_nome || cfg.clinica_nome)}</b>NIF ${esc(cfg.fiscal_produtor_nif || cfg.clinica_nif)}`
-    : `<b>${esc(cfg.clinica_nome)}</b>${[cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).map(esc).join('<br>')}<br>NIF ${esc(cfg.clinica_nif)}`
-      + [cfg.clinica_telefone && 'Tel. ' + cfg.clinica_telefone, cfg.clinica_email].filter(Boolean).map(v => ' · ' + esc(v)).join('')
-      + (cfg.clinica_ers ? `<br>ERS n.º ${esc(cfg.clinica_ers)}` : '')
-      + (cfg.clinica_capital || cfg.clinica_crc ? '<br>' + [cfg.clinica_capital && 'Capital social ' + cfg.clinica_capital, cfg.clinica_crc && 'CRC ' + cfg.clinica_crc].filter(Boolean).map(esc).join(' · ') : '');
+    ? `<b>${esc(cfg.fiscal_produtor_nome || E.clinica_nome)}</b>NIF ${esc(cfg.fiscal_produtor_nif || E.clinica_nif)}`
+    : `<b>${esc(E.clinica_nome)}</b>${[E.clinica_morada, E.clinica_cp].filter(Boolean).map(esc).join('<br>')}<br>NIF ${esc(E.clinica_nif)}`
+      + [E.clinica_telefone && 'Tel. ' + E.clinica_telefone, E.clinica_email].filter(Boolean).map(v => ' · ' + esc(v)).join('')
+      + (E.clinica_ers ? `<br>ERS n.º ${esc(E.clinica_ers)}` : '')
+      + (E.clinica_capital || E.clinica_crc ? '<br>' + [E.clinica_capital && 'Capital social ' + E.clinica_capital, E.clinica_crc && 'CRC ' + E.clinica_crc].filter(Boolean).map(esc).join(' · ') : '');
 
   // adquirente: o snapshot da emissão; os documentos antigos (legado) não o têm e usam a ficha
   const cli = legado ? { nome: d.p_nome, nif: d.p_nif, morada: d.p_morada, cp: d.p_cp, localidade: d.p_localidade }
@@ -144,14 +162,14 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const cliente = `<div><div class="lbl">Cliente</div><b>${esc(cli.nome || 'Consumidor final')}</b><br>
     ${[cli.morada, [cli.cp, cli.localidade].filter(Boolean).join(' ')].filter(Boolean).map(esc).join('<br>')}${cli.morada || cli.cp || cli.localidade ? '<br>' : ''}
     NIF: ${semNif ? 'Consumidor final' : esc(cli.nif)}</div>
-    <div class="r">${d.ref_numero ? `<div class="lbl">Documento de origem</div>${esc(d.ref_numero)} de ${dataPt(d.ref_data)}${d.tipo === 'NC' && d.linhas[0]?.ref_motivo ? `<br>Motivo: ${esc(MOTIVO_NC[d.linhas[0].ref_motivo] || d.linhas[0].ref_motivo)}` : ''}<br>` : ''}
-    ${d.or_validade ? `Válido até ${dataPt(d.or_validade)}<br>` : ''}${d.medico_nome ? `Médico: ${esc(d.medico_nome)}<br>` : ''}${d.paciente_numero ? `Processo n.º ${esc(d.paciente_numero)}` : ''}</div>`;
+    <div class="r">${d.ref_numero ? `<div class="lbl">Documento de origem</div>${esc(d.ref_numero)} de ${dataPt(d.ref_data)}${d.tipo === 'NC' && d.linhas[0]?.ref_motivo ? `<br>Motivo: ${esc(motivoNC(d.linhas[0].ref_motivo))}` : ''}<br>` : ''}
+    ${d.or_validade ? `Válido até ${dataPt(d.or_validade)}<br>` : ''}${E.medico_nome ? `Médico: ${esc(E.medico_nome)}<br>` : ''}${d.paciente_numero ? `Processo n.º ${esc(d.paciente_numero)}` : ''}</div>`;
 
   // menções de rodapé (todas as páginas)
   const h = d.hash, h4 = h ? h[0] + h[10] + h[20] + h[30] : '';
   const cert = (String(d.qr || '').match(/\*R:(\d+)/) || [])[1] || '0';
   const mencao = legado ? MENCAO_LEGADO
-    : d.ambiente !== 'producao' ? (h4 ? h4 + '-' : '') + MENCAO_PREP
+    : prep ? (h4 ? h4 + '-' : '') + MENCAO_PREP
       : h4 ? `${h4}-Processado por programa certificado n.º ${cert}/AT` : `Emitido por programa certificado n.º ${cert}/AT`;
   const atcud = legado || !d.atcud ? '' : `ATCUD:${esc(d.atcud)}`;
 
@@ -161,19 +179,20 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const thead = recibo ? '<tr><th scope="col">Descrição</th><th scope="col" class="r">Valor</th></tr>'
     : `<tr><th scope="col">N.º</th><th scope="col">Descrição</th><th scope="col" class="r">Qtd.</th><th scope="col" class="r">Preço unit.</th><th scope="col" class="r">Desc.</th><th scope="col" class="r">IVA</th><th scope="col" class="r">${comIva ? 'Total c/ IVA' : 'Total'}</th></tr>`;
   const nCols = recibo ? 2 : 7;
-  const descricao = l => esc(l.descricao) + (l.dente ? ` <span class="sub">· dente ${esc(l.dente)}</span>` : '') + (l.oferta_motivo ? `<div class="sub">Oferta: ${esc(l.oferta_motivo)}</div>` : '');
+  const oferta = l => { const o = ofertaDecompor(l.oferta_motivo); return 'Oferta: ' + o.rotulo + (o.texto ? ' — ' + o.texto : ''); };
+  const descricao = l => esc(l.descricao) + (l.dente ? ` <span class="sub">· dente ${esc(l.dente)}</span>` : '') + (l.oferta_motivo ? `<div class="sub">${esc(oferta(l))}</div>` : '');
   const linha = (l, i) => recibo ? `<tr><td>${descricao(l)}</td><td class="r nw">${eur(l.total)}</td></tr>`
-    : `<tr><td>${i + 1}</td><td>${descricao(l)}</td><td class="r">${num(l.qtd)}</td><td class="r nw">${eur(l.preco)}</td><td class="r nw">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
+    : `<tr><td>${i + 1}</td><td>${descricao(l)}</td><td class="r">${num(l.qtd)}</td><td class="r nw">${eur(l.preco)}</td><td class="r nw">${desconto(l)}</td>
       <td class="r nw">${l.iva > 0 ? num(l.iva) + ' %' : recibo || legado && !l.isencao_cod ? num(l.iva) + ' %' : 'Isento'}</td><td class="r nw">${eur(l.total)}</td></tr>`;
   const transporte = (txt, v) => `<tr class="tr"><td colspan="${nCols - 1}" class="r">${txt}</td><td class="r nw">${eur(v)}</td></tr>`;
 
   // fecho: totais por taxa, isenções com as linhas a que se aplicam, pagamentos, QR
   const taxas = new Map(), isen = new Map();
   d.linhas.forEach((l, i) => {
-    const base = r2(l.qtd * l.preco * (1 - (l.desconto_pct || 0) / 100));
+    const base = baseLinha(l); // soma do que está gravado: bate ao cêntimo com os totais do documento
     const t = taxas.get(l.iva) || { base: 0, iva: 0 };
     t.base = r2(t.base + base); t.iva = r2(t.iva + l.total - base); taxas.set(l.iva, t);
-    if (l.isencao_cod) { const k = `${l.isencao_motivo || 'Isento de IVA'} (${l.isencao_cod})`; isen.set(k, [...(isen.get(k) || []), i + 1]); }
+    if (l.isencao_cod) { const k = `${l.isencao_motivo || 'Isento de IVA'} (${l.isencao_cod})`; if (!isen.has(k)) isen.set(k, []); isen.get(k).push(i + 1); }
   });
   const notas = [];
   for (const [m, ns] of isen) notas.push(`<b>Motivo de isenção de IVA:</b> ${esc(m)} — ${ns.length === d.linhas.length ? 'todas as linhas' : (ns.length > 1 ? 'linhas ' : 'linha ') + intervalos(ns)}`);
@@ -190,11 +209,11 @@ function documentoHtml(id, { via, intro = '' } = {}) {
     ${d.tipo === 'OR' ? '<div class="ass"><div>O(A) médico(a)</div><div>Tomei conhecimento e aceito</div></div>' : ''}`;
   const hFecho = MM.fecho + (recibo ? 0 : taxas.size * 5.2) + notas.reduce((a, n) => a + linhasTexto(n.replace(/<[^>]+>/g, ''), 100) * MM.nota + 1, 0) + (d.tipo === 'OR' ? MM.assinaturas : 0);
 
-  const alturas = d.linhas.map(l => MM.linha + (linhasTexto(l.descricao + (l.dente ? ' · dente ' + l.dente : ''), recibo ? 90 : CHARS) - 1 + (l.oferta_motivo ? linhasTexto('Oferta: ' + l.oferta_motivo) : 0)) * MM.extra);
+  const alturas = d.linhas.map(l => MM.linha + (linhasTexto(l.descricao + (l.dente ? ' · dente ' + l.dente : ''), recibo ? 90 : CHARS) - 1 + (l.oferta_motivo ? linhasTexto(oferta(l)) : 0)) * MM.extra);
   const avisos = `${anulado ? `<div class="anul">ANULADO${d.estado_em ? ' em ' + dataPt(d.estado_em) : ''}${d.estado_motivo ? ' — Motivo: ' + esc(d.estado_motivo) : ''}</div>` : ''}
-    ${d.formacao ? `<div class="aviso">${MENCAO_FORMACAO}</div>` : ''}${NAO_FATURA.includes(d.tipo) ? `<div class="aviso">${MENCAO_NAO_FATURA}</div>` : ''}`;
-  const hAvisos = (anulado ? MM.aviso + (linhasTexto(d.estado_motivo, 85) - 1) * MM.extra : 0) + (d.formacao ? MM.aviso : 0) + (NAO_FATURA.includes(d.tipo) ? MM.aviso : 0);
-  const hEmit = d.formacao ? 0 : 3.6 * (!!cfg.clinica_ers + !!(cfg.clinica_capital || cfg.clinica_crc)); // linhas a mais no cabeçalho da clínica
+    ${prep ? `<div class="aviso forte">${AVISO_PREP}</div>` : ''}${d.formacao ? `<div class="aviso forte">${MENCAO_FORMACAO}</div>` : ''}${NAO_FATURA.includes(d.tipo) ? `<div class="aviso">${MENCAO_NAO_FATURA}</div>` : ''}`;
+  const hAvisos = (anulado ? MM.aviso + (linhasTexto(d.estado_motivo, 85) - 1) * MM.extra : 0) + (prep ? MM.forte : 0) + (d.formacao ? MM.forte : 0) + (NAO_FATURA.includes(d.tipo) ? MM.aviso : 0);
+  const hEmit = d.formacao ? 0 : 3.6 * (!!E.clinica_ers + !!(E.clinica_capital || E.clinica_crc)); // linhas a mais no cabeçalho da clínica
   const pags = paginar(alturas, hFecho, hAvisos + hEmit), Y = pags.length;
   let acumulado = 0;
   const paginas = pags.map((idx, p) => {
@@ -202,7 +221,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
     const ultima = p === Y - 1;
     return `<section class="pg">${anulado ? '<div class="marca" aria-hidden="true">ANULADO</div>' : ''}
 <header>${p === 0 ? `<div class="cab"><div class="emit">${emit}</div><div class="doc"><div class="via">${viaTxt}</div><h1>${esc(tipoNome)}</h1><div class="n">${esc(d.numero)}</div><div>Data: ${dataPt(d.data)}${hora}</div></div></div>
-<div class="cli">${cliente}</div>` : `<div class="cabn"><span>${esc(d.formacao ? cfg.fiscal_produtor_nome || cfg.clinica_nome : cfg.clinica_nome)}</span><b>${esc(tipoNome)} ${esc(d.numero)}</b></div><div style="height:3mm"></div>`}${avisos}</header>
+<div class="cli">${cliente}</div>` : `<div class="cabn"><span>${esc(d.formacao ? cfg.fiscal_produtor_nome || E.clinica_nome : E.clinica_nome)}</span><b>${esc(tipoNome)} ${esc(d.numero)}</b></div><div style="height:3mm"></div>`}${avisos}</header>
 <main>${idx.length || !ultima ? `<table class="ln"><colgroup>${cols}</colgroup><thead>${thead}</thead><tbody>${p ? transporte('Transportado', antes) : ''}${idx.map(i => linha(d.linhas[i], i)).join('')}${ultima ? '' : transporte('A transportar', acumulado)}</tbody></table>` : ''}${ultima ? fecho : ''}</main>
 <footer><div class="m"><div class="mono">${atcud}</div>${esc(mencao)}</div><div class="r nw">${esc(d.numero)} · ${viaTxt}<br>Página ${p + 1} de ${Y}</div></footer></section>`;
   }).join('\n');
@@ -219,7 +238,7 @@ ${paginas}
 function contar(id) { run('UPDATE documentos SET impressoes=COALESCE(impressoes,0)+1 WHERE id=?', id); }
 // HTML para imprimir: a 1.ª vez sai "Original", as seguintes "2.ª via"
 function imprimir(id, opts = {}) { const html = documentoHtml(id, opts); contar(id); return html; }
-// GET …/html[?via=2][&imprimir=1]: sem imprimir=1 é a pré-visualização no ecrã e não conta
+// GET …/html[?via=2][&imprimir=1] (via=1 não faz nada: não se pede outro "Original"): sem imprimir=1 é a pré-visualização no ecrã e não conta
 function pedido(id, q) { return (q.get('imprimir') === '1' ? imprimir : documentoHtml)(id, { via: q.get('via') }); }
 // o orçamento só tem documento (e impressão) depois de emitido
 function documentoDoOrcamento(orcId) {
