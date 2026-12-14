@@ -11,17 +11,27 @@ const FISCAL = require('./fiscal');
 const { ofertaDecompor } = require('./cobranca');
 const { TIPOS, r2 } = FISCAL; // o mesmo arredondamento da emissão
 
-// logótipo da clínica no cabeçalho: data/logo.png (Configuração › Empresa / clínica) ou o que vem com a aplicação; vai embutido (a CSP do documento só aceita data:)
-const F_LOGO = path.join(D.DATA_DIR, 'logo.png'), F_LOGO_FABRICA = path.join(__dirname, 'public', 'img', 'logo.png');
-const ficheiroLogo = () => fs.existsSync(F_LOGO) ? F_LOGO : F_LOGO_FABRICA;
-// relê só quando o ficheiro muda (carregar ou remover o logótipo não exige reiniciar o servidor)
-let logoCache = { chave: null, uri: '' };
-function logo() {
-  const f = ficheiroLogo();
-  let chave; try { const st = fs.statSync(f); chave = `${f}|${st.mtimeMs}|${st.size}`; } catch { return ''; }
-  if (chave !== logoCache.chave) { try { logoCache = { chave, uri: 'data:image/png;base64,' + fs.readFileSync(f).toString('base64') }; } catch { return ''; } }
-  return logoCache.uri;
+// logótipo da clínica no cabeçalho: o carregado em Configuração › Empresa / clínica (tabela ficheiros, 'logo.png') ou o que vem com a aplicação
+// (ficheiro do pacote, só de leitura); vai embutido (a CSP do documento só aceita data:)
+const C_LOGO = 'logo.png', F_LOGO_FABRICA = path.join(__dirname, 'public', 'img', 'logo.png');
+// instalação local com o logótipo ainda em disco (versão anterior, ou cópia reposta na pasta de dados): passa para a base de dados
+if (!D.remoto) {
+  const f = path.join(D.DATA_DIR, 'logo.png');
+  try { if (!D.lerFicheiro(C_LOGO)) { D.gravarFicheiro(C_LOGO, fs.readFileSync(f), 'image/png'); fs.rmSync(f, { force: true }); } } catch { /* sem ficheiro em disco */ }
 }
+// Cache em memória, válida enquanto o criado_em da linha for o mesmo (uma consulta pequena por documento; os bytes só se releem quando
+// o logótipo muda, nesta ou noutra instância). → { proprio, dados: Buffer, uri } ou null (sem logótipo nenhum)
+let logoCache = { chave: undefined, v: null };
+function logotipo() {
+  const chave = D.get('SELECT criado_em FROM ficheiros WHERE caminho=?', C_LOGO)?.criado_em ?? null;
+  if (chave !== logoCache.chave) {
+    let dados = null;
+    try { dados = chave ? D.lerFicheiro(C_LOGO).conteudo : fs.readFileSync(F_LOGO_FABRICA); } catch { /* fica sem logótipo */ }
+    logoCache = { chave, v: dados && { proprio: !!chave, dados, uri: 'data:image/png;base64,' + dados.toString('base64') } };
+  }
+  return logoCache.v;
+}
+const logo = () => logotipo()?.uri || '';
 const H_LOGO = 14.5; // mm que o logótipo acrescenta ao cabeçalho
 
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -267,4 +277,4 @@ function documentoDoOrcamento(orcId) {
 const CABECALHOS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:" };
 
-module.exports = { documentoHtml, imprimir, pedido, contar, F_LOGO, ficheiroLogo, documentoDoOrcamento, paginar, intervalos, CABECALHOS, MM };
+module.exports = { documentoHtml, imprimir, pedido, contar, C_LOGO, logotipo, documentoDoOrcamento, paginar, intervalos, CABECALHOS, MM };

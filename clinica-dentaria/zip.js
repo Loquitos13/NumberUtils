@@ -14,9 +14,11 @@ function dataDos(d = new Date()) {
   return { hora: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dia: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() };
 }
 
-// entradas: [{ nome: 'pasta/ficheiro', ficheiro: caminho no disco }]. Lança antes de escrever se exceder os limites.
+// entradas: [{ nome: 'pasta/ficheiro', ficheiro: caminho no disco }] ou [{ nome, tamanho, ler: () => Buffer }] (conteúdo que não está em disco:
+// lê-se quando chega a vez dele; ler() sem resultado = apagado entretanto). Lança antes de escrever se exceder os limites.
+const tamanho = entradas => entradas.reduce((s, e) => s + (e.ler ? e.tamanho : fs.statSync(e.ficheiro).size) + 100 + 2 * Buffer.byteLength(e.nome), 0); // por excesso
 function verificar(entradas) {
-  const total = entradas.reduce((s, e) => s + fs.statSync(e.ficheiro).size + 100 + 2 * Buffer.byteLength(e.nome), 0);
+  const total = tamanho(entradas);
   if (total >= LIMITE || entradas.length >= 0xffff) throw new Error('Cópia de segurança demasiado grande para ZIP sem ZIP64 (4 GB / 65535 ficheiros)');
 }
 
@@ -25,24 +27,39 @@ function verificar(entradas) {
 async function escrever(out, entradas) {
   const { hora, dia } = dataDos(), central = [];
   let off = 0, n = 0;
+  const local = (nome, tam, crc) => {
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); // UTF-8
+    h.writeUInt16LE(0, 8); h.writeUInt16LE(hora, 10); h.writeUInt16LE(dia, 12);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(tam, 18); h.writeUInt32LE(tam, 22); h.writeUInt16LE(nome.length, 26);
+    return h;
+  };
+  const doCentral = (nome, tam, crc) => {
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8);
+    c.writeUInt16LE(0, 10); c.writeUInt16LE(hora, 12); c.writeUInt16LE(dia, 14);
+    c.writeUInt32LE(crc, 16); c.writeUInt32LE(tam, 20); c.writeUInt32LE(tam, 24); c.writeUInt16LE(nome.length, 28);
+    c.writeUInt32LE(off, 42);
+    return c;
+  };
   async function* partes() {
     for (const e of entradas) {
+      if (e.ler) {
+        const dados = e.ler();
+        if (!dados) continue;
+        const nome = Buffer.from(e.nome), crc = zlib.crc32(dados);
+        yield Buffer.concat([local(nome, dados.length, crc), nome]);
+        if (dados.length) yield dados;
+        central.push(doCentral(nome, dados.length, crc), nome); off += 30 + nome.length + dados.length; n++;
+        continue;
+      }
       let fh;
       try { fh = await fs.promises.open(e.ficheiro); } catch (x) { if (x.code === 'ENOENT') continue; throw x; }
       try {
         const nome = Buffer.from(e.nome), tam = (await fh.stat()).size, crc = tam ? await crcDe(fh, tam) : 0;
-        const h = Buffer.alloc(30);
-        h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); // UTF-8
-        h.writeUInt16LE(0, 8); h.writeUInt16LE(hora, 10); h.writeUInt16LE(dia, 12);
-        h.writeUInt32LE(crc, 14); h.writeUInt32LE(tam, 18); h.writeUInt32LE(tam, 22); h.writeUInt16LE(nome.length, 26);
-        yield Buffer.concat([h, nome]);
+        yield Buffer.concat([local(nome, tam, crc), nome]);
         if (tam) yield* fh.createReadStream({ start: 0, end: tam - 1, autoClose: false });
-        const c = Buffer.alloc(46);
-        c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8);
-        c.writeUInt16LE(0, 10); c.writeUInt16LE(hora, 12); c.writeUInt16LE(dia, 14);
-        c.writeUInt32LE(crc, 16); c.writeUInt32LE(tam, 20); c.writeUInt32LE(tam, 24); c.writeUInt16LE(nome.length, 28);
-        c.writeUInt32LE(off, 42);
-        central.push(c, nome); off += 30 + nome.length + tam; n++;
+        central.push(doCentral(nome, tam, crc), nome); off += 30 + nome.length + tam; n++;
       } finally { await fh.close(); }
     }
     const cd = Buffer.concat(central), fim = Buffer.alloc(22);
@@ -54,4 +71,4 @@ async function escrever(out, entradas) {
   return n;
 }
 
-module.exports = { verificar, escrever };
+module.exports = { verificar, escrever, tamanho };

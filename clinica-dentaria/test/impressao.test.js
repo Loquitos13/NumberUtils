@@ -360,8 +360,8 @@ test('logótipo: carrega-se um PNG (admin), os documentos passam a sair com ele 
 
   const meu = png(7);
   const r = await logoReq('PUT', meu); assert.equal(r.status, 200, await r.clone().text()); assert.deepEqual(await r.json(), { ok: true, proprio: true });
-  assert.deepEqual(fs.readFileSync(path.join(dir, 'logo.png')), meu);
-  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'logo.png')).mode & 0o777, 0o600);
+  assert.deepEqual(D.lerFicheiro('logo.png').conteudo, meu); // vive na base de dados
+  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')));
   const g1 = await logoReq('GET'); assert.equal(g1.headers.get('x-logotipo'), 'proprio'); assert.deepEqual(Buffer.from(await g1.arrayBuffer()), meu);
   let h = await html(fr.id);
   assert.ok(h.includes(`src="data:image/png;base64,${meu.toString('base64')}"`) && !h.includes(fabrica.toString('base64')), 'o documento relê o logótipo quando muda');
@@ -373,7 +373,7 @@ test('logótipo: carrega-se um PNG (admin), os documentos passam a sair com ele 
   assert.ok(D.get("SELECT 1 x FROM logs WHERE acao='logótipo dos documentos' AND detalhe LIKE 'carregado%'"), 'fica no registo');
 
   const d = await logoReq('DELETE'); assert.deepEqual([d.status, await d.json()], [200, { ok: true, proprio: false }]);
-  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')));
+  assert.equal(D.lerFicheiro('logo.png'), undefined);
   assert.ok((await html(fr.id)).includes(fabrica.toString('base64')), 'removido: volta o de fábrica');
   assert.equal((await logoReq('DELETE')).status, 200, 'remover outra vez não dá erro');
 });
@@ -390,7 +390,7 @@ test('logótipo: só PNG a sério até 300 KB, só o administrador; nada do que 
   }
   const grande = Buffer.concat([bom.subarray(0, bom.length - 12), Buffer.alloc(300e3), bom.subarray(bom.length - 12)]);
   const g = await logoReq('PUT', grande); assert.equal(g.status, 413); assert.match((await g.json()).erro, /300 KB/);
-  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')) && !fs.existsSync(path.join(dir, 'logo.png.tmp')), 'nada recusado fica gravado');
+  assert.equal(D.lerFicheiro('logo.png'), undefined, 'nada recusado fica gravado');
   // receção: vê o logótipo (sai nos documentos que imprime) mas não o altera
   await ok('POST', 'users', { nome: 'Receção do logótipo', login: 'rec_logo', password: 'provisoria1', perfil: 'rececao' });
   const lr = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'rec_logo', password: 'provisoria1' }) });
@@ -403,5 +403,5 @@ test('logótipo: só PNG a sério até 300 KB, só o administrador; nada do que 
   // pedido de outra origem (CSRF): recusado antes de ler o corpo
   const x = await fetch(base + '/api/config/logo', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'image/png', Origin: 'http://sitio-malicioso.example' }, body: bom });
   assert.equal(x.status, 403);
-  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')));
+  assert.equal(D.lerFicheiro('logo.png'), undefined);
 });

@@ -44,6 +44,12 @@ test('documento igual logo a seguir: 409 com código e mensagem que diz o que fa
   assert.equal(r.body.codigo, 'pedido_repetido');
   assert.ok(r.body.erro.includes(d1.numero) && /confirme/.test(r.body.erro), r.body.erro);
   assert.equal(nDocs(), n, 'o pedido repetido não emite nada (nem gasta número)');
+  // o registo está na base de dados (vale para todas as instâncias e sobrevive a um reinício), não na memória do processo
+  assert.ok(D.get('SELECT 1 FROM pedidos_recentes WHERE numero=?', d1.numero));
+  // uma emissão que falha não fica registada: corrigido o pedido, o mesmo corpo não é "repetido"
+  const mau = { tipo: 'FR', paciente_id: pid, linhas: [L(33)], data: '2999-01-01' }, antes = D.get('SELECT COUNT(*) n FROM pedidos_recentes').n;
+  assert.equal((await api('POST', 'documentos', mau)).status, 400);
+  assert.equal(D.get('SELECT COUNT(*) n FROM pedidos_recentes').n, antes);
   // a ordem das chaves e os tipos (texto/número) não disfarçam o mesmo pedido
   assert.equal((await api('POST', 'documentos', { linhas: [{ iva: 0, preco: '40', descricao: 'Consulta' }, { preco: 15.0, descricao: 'Radiografia', iva: 0 }], paciente_id: String(pid), tipo: 'FR' })).status, 409);
   // confirmar tem de ser mesmo true

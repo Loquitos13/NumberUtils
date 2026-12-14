@@ -317,6 +317,7 @@ Sessões abertas (expiram ao fim de 12 horas).
 | `token` (chave) | text | sim |  | Identificador aleatório da sessão, guardado no cookie. |
 | `user_id` | integer |  |  | Utilizador da sessão (→ users.id). |
 | `criado_em` | text |  |  | Data e hora do login. |
+| `formacao` | integer |  | `0` | 1 = sessão em modo de formação (ligado pelo administrador): os documentos emitidos nesta sessão saem nas séries de formação. |
 
 ### logs
 
@@ -365,6 +366,18 @@ Terceiros pagadores: a parte de cada ato que cabe à entidade do paciente. Só l
 | `valor` | double precision |  |  | Parte da entidade, em euros, com IVA. |
 | `criado_em` | text |  | `agora()` | Data e hora do registo. |
 
+### ficheiros
+
+O que noutras versões eram ficheiros na pasta de dados: a chave privada de assinatura (`fiscal/chave-privada.pem`), os anexos dos pacientes (`anexos/<paciente>/…`) e o logótipo dos documentos (`logo.png`). Não é servida por nenhuma rota genérica nem vai no `clinica.sql`: a chave só é lida pelo núcleo fiscal e só sai na cópia de segurança (ZIP) do administrador, onde cada linha vai como um ficheiro com o seu caminho.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `caminho` (chave) | text | sim |  | Caminho que o ficheiro tinha na pasta de dados; é o nome com que vai na cópia de segurança. |
+| `conteudo` | bytea |  |  | Os bytes do ficheiro. |
+| `mime` | text |  |  | Tipo de conteúdo (image/png, application/pdf, application/x-pem-file…). |
+| `tamanho` | integer |  |  | Tamanho em bytes. |
+| `criado_em` | text |  |  | Data e hora (com microssegundos) da última gravação; é por ela que as caches sabem que o ficheiro mudou. |
+
 ## Triggers (imutabilidade dos documentos emitidos)
 
 | Trigger | Tabela | Quando dispara |
@@ -393,7 +406,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `anamnese` | Anamnese antiga do paciente (texto). | paciente_id, alergias, doencas, medicacao, fumador, gravidez, hipertensao, diabetes, cardiaco, anticoagulantes, hepatite, observacoes, atualizado_em |
 | `anamnese_perguntas` | Perguntas da anamnese definidas pelo administrador. | id, texto, tipo, opcoes, alerta, ordem, ativo |
 | `anamnese_respostas` | Respostas de cada paciente à anamnese. | paciente_id, pergunta_id, valor |
-| `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica em `anexos/`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
+| `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
 | `armazens` | Armazéns de stock. | id, nome, ativo |
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
 | `dentes_condicoes` | Condições de cada dente no odontograma. | id, paciente_id, dente, condicao, faces, notas, data |
@@ -408,6 +421,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
 | `pacientes_medicos` | Atribuição de pacientes a médicos (controlo de acesso do perfil médico). | paciente_id, medico_id, motivo, atribuido_por, atribuido_em, ordem |
+| `pedidos_recentes` | Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos. | chave, t, numero |
 | `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em |
 | `produtos` | Produtos de stock (consumíveis; não são artigos de faturação). | id, codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo, fornecedor, ativo |
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
@@ -415,3 +429,4 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
 | `sms_historico` | Histórico de SMS e e-mails enviados. | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
+| `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |

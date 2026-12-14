@@ -355,10 +355,11 @@ test('séries: criação validada, identificador único sem distinguir maiúscul
   assert.equal(F.seriesAtivas('ND').map(x => x.identificador).join(), 'Nd9');
 });
 
-test('chave privada: ficheiro 0600, nunca devolvida por nenhum endpoint; endpoints fiscais só para administradores', async () => {
-  const f = path.join(dir, 'fiscal', 'chave-privada.pem');
-  assert.match(fs.readFileSync(f, 'utf8'), /BEGIN PRIVATE KEY/);
-  if (process.platform !== 'win32') assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+test('chave privada: na base de dados (não em disco), nunca devolvida por nenhum endpoint; endpoints fiscais só para administradores', async () => {
+  assert.match(D.lerFicheiro('fiscal/chave-privada.pem').conteudo.toString(), /BEGIN PRIVATE KEY/);
+  assert.ok(!fs.existsSync(path.join(dir, 'fiscal', 'chave-privada.pem')));
+  const sql = path.join(dir, 'sem-chave.sql'); D.exportar(sql);
+  assert.ok(!/PRIVATE KEY|ficheiros/.test(fs.readFileSync(sql, 'utf8')), 'a chave não vai no clinica.sql (vai no ZIP como ficheiro)');
   for (const url of ['fiscal/estado', 'fiscal/config', 'fiscal/chave-publica', 'fiscal/series', 'fiscal/eventos', 'config', 'lookups', 'logs']) {
     const r = await api('GET', url);
     assert.equal(r.status, 200, url);

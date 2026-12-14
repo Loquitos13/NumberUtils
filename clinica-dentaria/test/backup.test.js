@@ -12,6 +12,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-teste-'));
 process.env.DATA_DIR = dir;
 process.env.ADMIN_PASSWORD = 'segredo-de-teste';
 const { server, copiaAutomatica } = require('../server');
+const D = require('../db');
 
 let base, cookie = '';
 before(async () => {
@@ -107,7 +108,8 @@ test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia int
   assert.match((await fr()).numero, /\/1$/);
   const e = lerZip(Buffer.from(await (await fetch(base + '/api/backup', { headers: { Cookie: cookie } })).arrayBuffer()));
   assert.ok(e['fiscal/chave-privada.pem'], 'falta a chave de assinatura');
-  assert.deepEqual(e['fiscal/chave-privada.pem'], fs.readFileSync(path.join(dir, 'fiscal', 'chave-privada.pem')));
+  assert.deepEqual(e['fiscal/chave-privada.pem'], D.lerFicheiro('fiscal/chave-privada.pem').conteudo); // a chave vive na base de dados
+  assert.ok(!fs.existsSync(path.join(dir, 'fiscal', 'chave-privada.pem')), 'a chave já não se escreve em disco');
   assert.equal(e['fiscal/estado.json'], undefined, 'o estado.json não vai na cópia');
   assert.match((await fr()).numero, /\/2$/); // emitido depois da cópia
   // "repor a pasta inteira": os dados de hoje noutra pasta, com tudo o que vem no ZIP posto por cima
@@ -115,13 +117,23 @@ test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia int
   try {
     fs.cpSync(path.join(dir, 'fiscal'), path.join(reposto, 'fiscal'), { recursive: true });
     for (const [nome, dados] of Object.entries(e)) { fs.mkdirSync(path.dirname(path.join(reposto, nome)), { recursive: true }); fs.writeFileSync(path.join(reposto, nome), dados); }
-    const out = execFileSync(process.execPath, ['-e', `const F = require('./fiscal'), D = require('./db'); F.arranque();
-      console.log(JSON.stringify({ n: D.getConfig().fiscal_reposicoes, series: D.all("SELECT identificador, estado, ultimo FROM series_fiscais WHERE tipo_doc='FR' ORDER BY id") }))`],
+    fs.writeFileSync(path.join(reposto, 'logo.png'), 'logótipo-reposto');
+    const out = execFileSync(process.execPath, ['-e', `const F = require('./fiscal'), D = require('./db'); F.arranque(); require('./anexos'); require('./impressao');
+      console.log(JSON.stringify({ n: D.getConfig().fiscal_reposicoes, series: D.all("SELECT identificador, estado, ultimo FROM series_fiscais WHERE tipo_doc='FR' ORDER BY id"),
+        chave: D.lerFicheiro('fiscal/chave-privada.pem').conteudo.toString(), assinaturas: F.verificar({}).problemas, logo: D.lerFicheiro('logo.png').conteudo.toString(),
+        anexos: D.all("SELECT a.ficheiro, f.tamanho FROM anexos a LEFT JOIN ficheiros f ON f.caminho='anexos/' || a.ficheiro ORDER BY a.id") }))`],
     { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: reposto } }).toString();
     const r = JSON.parse(out.trim().split('\n').pop());
     assert.equal(r.n, '1', 'reposição detetada');
     assert.deepEqual(r.series.map(s => [s.estado, s.ultimo]), [['F', 1], ['A', 0]]); // a série afetada fecha e abre-se outra: o n.º 2 não se repete
     assert.match(r.series[1].identificador, /\.R1$/);
+    // o que veio em ficheiros (chave, anexos, logótipo) passou para a base de dados; anexos e logótipo saem do disco, a chave fica onde estava
+    assert.equal(r.chave, e['fiscal/chave-privada.pem'].toString(), 'a chave da cópia foi importada');
+    assert.deepEqual(r.assinaturas, [], 'os documentos repostos verificam-se com a chave importada');
+    assert.equal(r.logo, 'logótipo-reposto');
+    assert.ok(r.anexos.length && r.anexos.every(a => a.tamanho === e['anexos/' + a.ficheiro].length), JSON.stringify(r.anexos));
+    assert.ok(r.anexos.every(a => !fs.existsSync(path.join(reposto, 'anexos', a.ficheiro))) && !fs.existsSync(path.join(reposto, 'logo.png')));
+    assert.ok(fs.existsSync(path.join(reposto, 'fiscal', 'chave-privada.pem')));
   } finally { fs.rmSync(reposto, { recursive: true, force: true }); }
 });
 
@@ -129,7 +141,7 @@ test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia int
 test('cópia automática: uma por dia em data/copias, com o conteúdo da cópia manual, e rotação às 14', async () => {
   const jget = url => fetch(base + '/api/' + url, { headers: { Cookie: cookie } }).then(r => r.json());
   const copias = path.join(dir, 'copias'), lista = () => fs.readdirSync(copias).sort();
-  fs.writeFileSync(path.join(dir, 'logo.png'), 'logótipo-da-clínica'); // o logótipo carregado em Configuração › Empresa / clínica
+  D.gravarFicheiro('logo.png', Buffer.from('logótipo-da-clínica'), 'image/png'); // o logótipo carregado em Configuração › Empresa / clínica (vive na base de dados)
   const f = await copiaAutomatica('2026-01-01');
   assert.equal(f, path.join(copias, 'clinica-copia-2026-01-01.zip'));
   assert.equal(await copiaAutomatica('2026-01-01'), null, 'a do dia já existe: não se repete');

@@ -187,6 +187,14 @@ const T = {
     token: 'Identificador aleatório da sessão, guardado no cookie.',
     user_id: 'Utilizador da sessão (→ users.id).',
     criado_em: 'Data e hora do login.',
+    formacao: '1 = sessão em modo de formação (ligado pelo administrador): os documentos emitidos nesta sessão saem nas séries de formação.',
+  }],
+  ficheiros: ['O que noutras versões eram ficheiros na pasta de dados: a chave privada de assinatura (`fiscal/chave-privada.pem`), os anexos dos pacientes (`anexos/<paciente>/…`) e o logótipo dos documentos (`logo.png`). Não é servida por nenhuma rota genérica nem vai no `clinica.sql`: a chave só é lida pelo núcleo fiscal e só sai na cópia de segurança (ZIP) do administrador, onde cada linha vai como um ficheiro com o seu caminho.', {
+    caminho: 'Caminho que o ficheiro tinha na pasta de dados; é o nome com que vai na cópia de segurança.',
+    conteudo: 'Os bytes do ficheiro.',
+    mime: 'Tipo de conteúdo (image/png, application/pdf, application/x-pem-file…).',
+    tamanho: 'Tamanho em bytes.',
+    criado_em: 'Data e hora (com microssegundos) da última gravação; é por ela que as caches sabem que o ficheiro mudou.',
   }],
   logs: ['Registo de atividade: quem fez o quê e quando (emissões, anulações, cópias de segurança, atribuições…).', {
     id: 'Chave interna.',
@@ -276,7 +284,9 @@ const T = {
   }],
   // tabelas sem dados fiscais: só a descrição da tabela
   anamnese: ['Anamnese antiga do paciente (texto).'], anamnese_perguntas: ['Perguntas da anamnese definidas pelo administrador.'], anamnese_respostas: ['Respostas de cada paciente à anamnese.'],
-  anexos: ['Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica em `anexos/`.'], armazens: ['Armazéns de stock.'], bloqueios: ['Bloqueios de agenda (férias, ausências).'],
+  anexos: ['Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`.'],
+  tentativas_login: ['Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos.'],
+  pedidos_recentes: ['Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos.'], armazens: ['Armazéns de stock.'], bloqueios: ['Bloqueios de agenda (férias, ausências).'],
   dentes_condicoes: ['Condições de cada dente no odontograma.'], especialidades: ['Especialidades clínicas.'], estados: ['Estados das consultas e cores.'], feriados: ['Feriados.'], gabinetes: ['Gabinetes.'],
   laboratorios: ['Laboratórios de prótese.'], lista_espera: ['Lista de espera.'], marcacoes: ['Consultas marcadas na agenda.'], medicos: ['Médicos (cor na agenda, comissão).'], movimentos_stock: ['Entradas, saídas e ajustes de stock.'],
   notas_clinicas: ['Notas clínicas.'], pacientes_medicos: ['Atribuição de pacientes a médicos (controlo de acesso do perfil médico).'], perio_exames: ['Exames periodontais.'], produtos: ['Produtos de stock (consumíveis; não são artigos de faturação).'],

@@ -80,6 +80,35 @@ test('triggersFiscais repete-se sem erro; db.exec aceita várias instruções', 
   assert.equal(D.get("SELECT COUNT(*) c FROM gabinetes WHERE nome IN ('f','g')").c, 2);
 });
 
+test('ficheiros na base de dados: 3 MB de bytes quaisquer vão e voltam iguais, como Buffer; gravar por cima substitui; listar não traz o conteúdo', () => {
+  const crypto = require('node:crypto');
+  const dados = crypto.randomBytes(3 * 1024 * 1024);
+  assert.equal(D.lerFicheiro('teste/grande.bin'), undefined);
+  D.gravarFicheiro('teste/grande.bin', dados, 'application/octet-stream');
+  const f = D.lerFicheiro('teste/grande.bin');
+  assert.ok(Buffer.isBuffer(f.conteudo));
+  assert.equal(Buffer.compare(f.conteudo, dados), 0);
+  assert.deepEqual([f.mime, f.tamanho], ['application/octet-stream', dados.length]);
+  assert.match(f.criado_em, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}$/);
+  // todos os valores de byte, incluindo 0x00 e sequências que não são UTF-8
+  const todos = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  D.gravarFicheiro('teste/bytes.bin', todos);
+  assert.deepEqual(D.lerFicheiro('teste/bytes.bin').conteudo, todos);
+  D.gravarFicheiro('teste/grande.bin', Buffer.from('curto'), 'text/plain');
+  const g = D.lerFicheiro('teste/grande.bin');
+  assert.deepEqual([g.conteudo.toString(), g.mime, g.tamanho], ['curto', 'text/plain', 5]);
+  assert.notEqual(g.criado_em, f.criado_em, 'a data muda quando o conteúdo muda (é a chave das caches)');
+  D.gravarFicheiro('outra/x', Buffer.from('x'));
+  assert.deepEqual(D.listarFicheiros('teste/').map(x => [x.caminho, x.tamanho, x.conteudo]), [['teste/bytes.bin', 256, undefined], ['teste/grande.bin', 5, undefined]]);
+  assert.throws(() => D.gravarFicheiro('teste/texto', 'não é um Buffer'), TypeError);
+  assert.equal(D.apagarFicheiro('teste/grande.bin'), true);
+  assert.equal(D.apagarFicheiro('teste/grande.bin'), false);
+  assert.equal(D.lerFicheiro('teste/grande.bin'), undefined);
+  // uma gravação desfeita com a transação não deixa nada
+  assert.throws(() => D.tx(() => { D.gravarFicheiro('teste/desfeito', Buffer.from('a')); throw new Error('desfaz'); }), /desfaz/);
+  assert.equal(D.lerFicheiro('teste/desfeito'), undefined);
+});
+
 test('a mesma pasta de dados não se abre em dois processos ao mesmo tempo (o segundo recebe um erro claro)', () => {
   assert.throws(() => execFileSync(process.execPath, ['-e', "require('./db')"], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: dir }, stdio: 'pipe', timeout: 60000 }),
     e => /já está aberta por outro processo/.test(String(e.stderr)));

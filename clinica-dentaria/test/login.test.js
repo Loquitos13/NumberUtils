@@ -70,6 +70,19 @@ test('variantes do login não autenticam nem contam como outra conta', async () 
   assert.equal((await entrar('joao', { $gt: '' }, { ip })).status, 401, 'objeto na palavra-passe');
 });
 
+test('as falhas ficam na base de dados (valem para todas as instâncias); o sucesso apaga-as e as que expiraram saem com a falha seguinte', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.now() }); t.after(() => mock.timers.reset());
+  const ip = novoIp(), linhas = () => D.all("SELECT chave, n FROM tentativas_login WHERE chave LIKE '%conta:t8%' OR chave = ? ORDER BY chave", 'ip:' + ip);
+  for (let i = 0; i < 2; i++) assert.equal((await entrar('T8', 'errada', { ip })).status, 401);
+  assert.deepEqual(linhas(), [{ chave: 'conta:t8', n: 2 }, { chave: `conta:t8|ip:${ip}`, n: 2 }, { chave: 'ip:' + ip, n: 2 }]);
+  assert.equal((await entrar('t8', 'palavra-boa-1', { ip })).status, 200);
+  assert.deepEqual(linhas(), []);
+  assert.equal((await entrar('t8', 'errada', { ip })).status, 401);
+  mock.timers.tick(16 * 60e3); // passou a janela: a falha de outro posto limpa estas
+  assert.equal((await entrar('ninguem', 'errada', { ip: novoIp() })).status, 401);
+  assert.deepEqual(linhas(), []);
+});
+
 test('ataque distribuído: muitas falhas na mesma conta a partir de IPs diferentes atrasam a conta', async () => {
   for (let i = 0; i < 40; i++) await entrar('alvo', 'tentativa' + i, { ip: novoIp() });
   assert.equal((await entrar('alvo', 'tentativa-41', { ip: novoIp() })).status, 429);
