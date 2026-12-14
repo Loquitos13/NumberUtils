@@ -3,12 +3,17 @@
 // O HTML é feito aqui, só a partir do que está gravado (snapshot do cliente, linhas, string do QR congelada): o layout é do produtor.
 // As páginas são cortadas no servidor (alturas estimadas em mm) para haver "Página X de Y", "A transportar / Transportado",
 // ATCUD em todas as páginas e totais só na última, em qualquer browser.
+const fs = require('node:fs'), path = require('node:path');
 const D = require('./db');
 const { get, all, run } = D;
 const { qrSvg } = require('./qr');
 const FISCAL = require('./fiscal');
 const { ofertaDecompor } = require('./cobranca');
 const { TIPOS, r2 } = FISCAL; // o mesmo arredondamento da emissão
+
+// logótipo da clínica no cabeçalho: data/logo.png (se a clínica puser o seu) ou o que vem com a aplicação; vai embutido (a CSP do documento só aceita data:)
+const LOGO = (() => { for (const f of [path.join(D.DATA_DIR, 'logo.png'), path.join(__dirname, 'public', 'img', 'logo.png')]) { try { return 'data:image/png;base64,' + fs.readFileSync(f).toString('base64'); } catch { /* sem logótipo */ } } return ''; })();
+const H_LOGO = 14.5; // mm que o logótipo acrescenta ao cabeçalho
 
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
 const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -93,6 +98,7 @@ body{font:9pt/1.38 "IBM Plex Sans","Segoe UI",Arial,sans-serif;color:#111;backgr
 .r{text-align:right}.nw{white-space:nowrap}
 .cab{display:flex;justify-content:space-between;gap:10mm;border-bottom:.5pt solid #111;padding-bottom:3mm}
 .emit{font-size:8pt;color:#333;max-width:95mm}
+.logo{display:block;height:13mm;width:auto;margin-bottom:1.5mm}
 .emit b{display:block;font-size:12.5pt;font-weight:600;color:#111;line-height:1.2;margin-bottom:1mm}
 .doc{text-align:right}
 .doc .via{font-size:8pt;letter-spacing:.08em;text-transform:uppercase;color:#333}
@@ -150,7 +156,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   // emitente: a clínica; em formação, o produtor do programa (R1)
   const emit = d.formacao
     ? `<b>${esc(cfg.fiscal_produtor_nome || E.clinica_nome)}</b>NIF ${esc(cfg.fiscal_produtor_nif || E.clinica_nif)}`
-    : `<b>${esc(E.clinica_nome)}</b>${[E.clinica_morada, E.clinica_cp].filter(Boolean).map(esc).join('<br>')}<br>NIF ${esc(E.clinica_nif)}`
+    : `${LOGO ? `<img class="logo" src="${LOGO}" alt="">` : ''}<b>${esc(E.clinica_nome)}</b>${[E.clinica_morada, E.clinica_cp].filter(Boolean).map(esc).join('<br>')}<br>NIF ${esc(E.clinica_nif)}`
       + [E.clinica_telefone && 'Tel. ' + E.clinica_telefone, E.clinica_email].filter(Boolean).map(v => ' · ' + esc(v)).join('')
       + (E.clinica_ers ? `<br>ERS n.º ${esc(E.clinica_ers)}` : '')
       + (E.clinica_capital || E.clinica_crc ? '<br>' + [E.clinica_capital && 'Capital social ' + E.clinica_capital, E.clinica_crc && 'CRC ' + E.clinica_crc].filter(Boolean).map(esc).join(' · ') : '');
@@ -213,7 +219,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const avisos = `${anulado ? `<div class="anul">ANULADO${d.estado_em ? ' em ' + dataPt(d.estado_em) : ''}${d.estado_motivo ? ' — Motivo: ' + esc(d.estado_motivo) : ''}</div>` : ''}
     ${prep ? `<div class="aviso forte">${AVISO_PREP}</div>` : ''}${d.formacao ? `<div class="aviso forte">${MENCAO_FORMACAO}</div>` : ''}${NAO_FATURA.includes(d.tipo) ? `<div class="aviso">${MENCAO_NAO_FATURA}</div>` : ''}`;
   const hAvisos = (anulado ? MM.aviso + (linhasTexto(d.estado_motivo, 85) - 1) * MM.extra : 0) + (prep ? MM.forte : 0) + (d.formacao ? MM.forte : 0) + (NAO_FATURA.includes(d.tipo) ? MM.aviso : 0);
-  const hEmit = d.formacao ? 0 : 3.6 * (!!E.clinica_ers + !!(E.clinica_capital || E.clinica_crc)); // linhas a mais no cabeçalho da clínica
+  const hEmit = d.formacao ? 0 : (LOGO ? H_LOGO : 0) + 3.6 * (!!E.clinica_ers + !!(E.clinica_capital || E.clinica_crc)); // linhas a mais no cabeçalho da clínica
   const pags = paginar(alturas, hFecho, hAvisos + hEmit), Y = pags.length;
   let acumulado = 0;
   const paginas = pags.map((idx, p) => {

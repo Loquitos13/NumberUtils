@@ -88,7 +88,8 @@ test('fatura-recibo isenta sem NIF: consumidor final, ATCUD acima do QR, isenç�
   const r = await api('GET', `documentos/${fr.id}/html`);
   assert.equal(r.status, 200); assert.match(r.tipo, /^text\/html; charset=utf-8/);
   const h = r.body;
-  assert.match(h, /^<!doctype html>/); assert.doesNotMatch(h, /<script|<link|<img|https?:\/\/(?!www\.w3\.org)/, 'autónomo: sem scripts nem recursos de fora');
+  assert.match(h, /^<!doctype html>/); assert.doesNotMatch(h, /<script|<link|<img(?! class="logo" src="data:image\/png;base64,)|https?:\/\/(?!www\.w3\.org)/, 'autónomo: sem scripts nem recursos de fora (o logótipo vai embutido)');
+  assert.equal(h.split('<img class="logo"').length - 1, 1, 'logótipo da clínica no cabeçalho da 1.ª página');
   assert.ok(h.includes('Fatura-recibo') && h.includes(fr.numero) && h.includes(dataPt(fr.data)));
   assert.ok(h.includes('NIF: Consumidor final'), 'sem NIF');
   assert.ok(h.includes('Rui &lt;b&gt;Sem&lt;/b&gt; Nif') && !h.includes('<b>Sem</b>'), 'campos escapados');
