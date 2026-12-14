@@ -1,7 +1,7 @@
 'use strict';
 /* Faturação, recibos, conta corrente e orçamentos */
 const METODOS = ['Numerário', 'Multibanco', 'MB Way', 'Transferência', 'Cheque', 'Cartão de crédito'];
-const TIPO_NOME = { FT: 'Fatura', FS: 'Fatura simplificada', FR: 'Fatura-recibo', ND: 'Nota de débito', NC: 'Nota de crédito', RC: 'Recibo', PF: 'Fatura pró-forma', OR: 'Orçamento' };
+const TIPO_NOME = { FT: 'Fatura', FS: 'Fatura simplificada', FR: 'Fatura-recibo', ND: 'Nota de débito', NC: 'Nota de crédito', RC: 'Recibo', RG: 'Recibo', PF: 'Fatura pró-forma', OR: 'Orçamento' };
 const TIPOS_EMITIR = [['FR', 'Fatura-recibo · pago no ato'], ['FT', 'Fatura · paga depois'], ['FS', 'Fatura simplificada · até 100 €'], ['PF', 'Fatura pró-forma · sem valor fiscal']];
 const DEBITO = ['FT', 'FS', 'FR', 'ND'];
 function docChip(tipo) { return `<span class="dt dt-${esc(tipo)}" title="${esc(TIPO_NOME[tipo] || tipo)}">${esc(tipo)}</span>`; }
