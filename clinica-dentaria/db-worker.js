@@ -5,6 +5,8 @@
 // Só aqui se sabe qual é o backend: PGlite (Postgres embutido, grava em <dir>/pg) ou, com DATABASE_URL, um Postgres real (driver pg).
 const { Worker, MessageChannel, receiveMessageOnPort, isMainThread, workerData } = require('node:worker_threads');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 
 if (isMainThread) {
   // uma ligação por pasta de dados e por processo (o PGlite não aguenta duas sobre a mesma pasta): quem abre a mesma pasta outra vez
@@ -58,11 +60,26 @@ if (isMainThread) {
       const res = r => { r = Array.isArray(r) ? r.at(-1) : r; return { rows: r.rows || [], n: r.rowCount || 0 }; };
       return { query: (t, p) => c.query(t, p).then(res), exec: t => c.query(t).then(res), close: () => c.end() };
     }
+    trancar();
     const { PGlite } = await import('@electric-sql/pglite');
     const db = new PGlite(path.join(dir, 'pg'), { parsers: OIDS });
     await db.waitReady;
     const res = r => ({ rows: r.rows, n: r.affectedRows || 0 });
-    return { query: (t, p) => db.query(t, p).then(res), exec: t => db.exec(t).then(r => res(r.at(-1) || { rows: [] })), close: () => db.close() };
+    return { query: (t, p) => db.query(t, p).then(res), exec: t => db.exec(t).then(r => res(r.at(-1) || { rows: [] })), close: async () => { await db.close(); fs.rmSync(TRANCA, { force: true }); } };
+  }
+
+  // O PGlite não impede dois processos de abrirem a mesma pasta (e estragavam-na: cada um com o seu estado). A tranca é um ficheiro com o pid
+  // de quem a abriu e a hora de arranque do computador: de um processo que já morreu, ou de antes de um reinício, é ignorada.
+  const TRANCA = path.join(dir, 'pg.lock');
+  function trancar() {
+    const eu = { pid: process.pid, arranque: Math.round(Date.now() / 1000 - os.uptime()) };
+    try {
+      const outro = JSON.parse(fs.readFileSync(TRANCA, 'utf8'));
+      let vivo = outro.pid !== eu.pid && Math.abs(outro.arranque - eu.arranque) < 120;
+      if (vivo) try { process.kill(outro.pid, 0); } catch (e) { vivo = e.code === 'EPERM'; }
+      if (vivo) throw Object.assign(new Error(`A base de dados em ${dir} já está aberta por outro processo (pid ${outro.pid}): feche-o primeiro`), { code: 'ABERTA' });
+    } catch (e) { if (e.code === 'ABERTA') throw e; /* sem tranca, ou ilegível */ }
+    fs.writeFileSync(TRANCA, JSON.stringify(eu));
   }
 
   let ligacao;

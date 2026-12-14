@@ -97,11 +97,16 @@ function tx(fn) {
 }
 
 // funções de apoio: agora() é a data-hora de Lisboa em texto (as datas são TEXT, como sempre foram); round(double, casas) não existe no Postgres
+// e tem de dar os mesmos cêntimos que o ROUND do SQLite: arredonda o valor binário exato do double (1.005 é 1.00499999…, dá 1.00), e não a sua
+// escrita decimal curta, como faria round(x::numeric, 2). x = m·2^(e-1075) = m·5^k/10^k com k = 1075-e: contas exatas em numeric.
 const SCHEMA = `
 CREATE OR REPLACE FUNCTION agora(desvio interval DEFAULT '0') RETURNS text LANGUAGE sql AS
   $f$ SELECT to_char((clock_timestamp() AT TIME ZONE 'Europe/Lisbon') + desvio, 'YYYY-MM-DD HH24:MI:SS') $f$;
-CREATE OR REPLACE FUNCTION round(double precision, integer) RETURNS double precision LANGUAGE sql IMMUTABLE AS
-  $f$ SELECT round($1::numeric, $2)::double precision $f$;
+CREATE OR REPLACE FUNCTION round(x double precision, n integer) RETURNS double precision LANGUAGE sql IMMUTABLE AS $f$
+  SELECT CASE WHEN x IS NULL OR n IS NULL THEN NULL WHEN e = 0 THEN 0 WHEN e = 2047 OR k <= n THEN x
+    ELSE sign(x) * (div(m * power(5::numeric, k) * 2 + power(10::numeric, k - n), power(10::numeric, k - n) * 2) / power(10::numeric, n))::double precision END
+  FROM (SELECT (b >> 52) & 2047 AS e, 1075 - ((b >> 52) & 2047) AS k, ((b & 4503599627370495) + 4503599627370496)::numeric AS m
+        FROM (SELECT ('x' || encode(float8send(x), 'hex'))::bit(64)::bigint AS b) bits) partes $f$;
 
 CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT);
 

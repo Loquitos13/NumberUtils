@@ -80,6 +80,12 @@ test('triggersFiscais repete-se sem erro; db.exec aceita várias instruções', 
   assert.equal(D.get("SELECT COUNT(*) c FROM gabinetes WHERE nome IN ('f','g')").c, 2);
 });
 
+test('a mesma pasta de dados não se abre em dois processos ao mesmo tempo (o segundo recebe um erro claro)', () => {
+  assert.throws(() => execFileSync(process.execPath, ['-e', "require('./db')"], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: dir }, stdio: 'pipe', timeout: 60000 }),
+    e => /já está aberta por outro processo/.test(String(e.stderr)));
+  assert.equal(D.get('SELECT 1 a').a, 1);
+});
+
 test('um processo que termina sem fechar a base de dados não fica pendurado e os dados ficam gravados', () => {
   const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-db2-'));
   const corre = js => execFileSync(process.execPath, ['-e', `const D = require('./db'); ${js}`], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: d2 }, encoding: 'utf8', timeout: 60000 }).trim();
