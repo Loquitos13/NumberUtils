@@ -44,7 +44,7 @@ async function check(nome, fn) {
 }
 
 // ---------- utilitários de página ----------
-const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/orcamentos',
+const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
   '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config'];
 const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos'];
 
@@ -360,6 +360,80 @@ async function main() {
     });
     await toasts();
 
+    // ---------- faturação certificada e SAF-T (admin) ----------
+    await check('Fiscal: erro do servidor fica por baixo do campo e o campo mantém o foco', async () => {
+      await nav('#/config/fiscal'); await page.waitForSelector('#fc-novaserie'); await toasts();
+      aceita400 = true;
+      await page.fill('#fc-cert', '99999'); await page.keyboard.press('Tab'); await page.waitForSelector('.fc-erro:not(:empty)'); await idle();
+      aceita400 = false;
+      const r = await page.evaluate(() => ({ msg: document.querySelector('.fc-erro').textContent, foco: document.activeElement.id, inval: document.activeElement.getAttribute('aria-invalid') }));
+      assert.match(r.msg, /certificado inválido/); assert.equal(r.foco, 'fc-cert'); assert.equal(r.inval, 'true');
+      await page.fill('#fc-cert', '9999'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/); await idle();
+      assert.equal(await page.evaluate(() => document.querySelector('.fc-erro').textContent), '', 'o erro não saiu depois de corrigir');
+      return r.msg.slice(0, 40);
+    });
+    await check('Fiscal: lista do que falta é viva; "Entrar em produção" só com tudo feito (só teclado)', async () => {
+      const falta = () => page.$$eval('.fc-check .badge.danger', l => l.length);
+      const antes = await falta();
+      assert.ok(await page.isDisabled('#fc-producao'), 'botão ativo com pontos em falta');
+      // "Resolver" leva o foco ao campo
+      await page.focus('.fc-check a[href="#fc-pnif"]'); await page.keyboard.press('Enter');
+      assert.equal((await ativo()).id, 'fc-pnif');
+      await page.keyboard.type('123456789'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/);
+      await page.keyboard.type('Produtor de Teste, Lda.'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/); await idle();
+      // nova série: propõe o ano e os tipos em falta; Enter no botão cria
+      await page.focus('#fc-novaserie'); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} input[name=identificador]`);
+      assert.equal(await page.inputValue(`${modalTopo} input[name=identificador]`), String(new Date().getFullYear()));
+      await tabAte(a => a.inModal && a.txt === 'Criar', 20); await page.keyboard.press('Enter'); await esperaToast(/séries criadas/); await idle();
+      const cods = await page.$$eval('[data-cod]', l => l.map(i => i.id));
+      assert.ok(cods.length >= 5, `${cods.length} séries à espera de código`);
+      // formato validado pelo servidor ao sair do campo; código de teste "AA" recusado em produção
+      aceita400 = true;
+      await page.fill('#' + cods[0], 'abc'); await page.keyboard.press('Tab'); await page.waitForSelector('#fc-series .fc-erro:not(:empty)'); await idle();
+      assert.match(await page.innerText('#fc-series .fc-erro'), /Código de validação inválido/);
+      await page.fill('#' + cods[0], 'AABCDFGH'); await page.keyboard.press('Tab'); await idle();
+      assert.match(await page.innerText('#fc-series .fc-erro'), /Código de teste/);
+      aceita400 = false;
+      for (const [k, id] of cods.entries()) { await page.fill('#' + id, 'BCDFGHJ' + (k + 2)); await page.keyboard.press('Tab'); await esperaToast(/Código guardado/); await idle(); }
+      assert.equal(await falta(), 0, 'ainda há pontos em falta'); assert.ok(!(await page.isDisabled('#fc-producao')), 'botão desativado com tudo feito');
+      // confirmação séria: sem o visto não avança (não se entra em produção: os outros fluxos emitem em preparação)
+      await page.click('#fc-producao'); await page.waitForSelector(`${modalTopo} #fc-sei`);
+      assert.match(await page.innerText(modalTopo), /Não há volta atrás/i);
+      await page.click(`${modalTopo} footer button.danger`); await esperaToast(/não há volta atrás/);
+      await page.keyboard.press('Escape'); await page.waitForSelector('.modal-bg', { state: 'detached' });
+      assert.equal(await page.evaluate(async () => (await GET('fiscal/estado')).ambiente), 'preparacao');
+      const n = await page.evaluate(() => [...document.querySelectorAll('#cf-body button, #cf-body a, #cf-body input, #cf-body select, #cf-body textarea')].filter(e => e.getClientRects().length).length);
+      assert.ok(n <= 25, `${n} controlos visíveis`);
+      return `${antes} em falta → 0; ${n} controlos`;
+    });
+    await check('SAF-T: mês anterior por omissão; erro legível; erros bloqueiam "Exportar", avisos não; descarrega', async () => {
+      // a rota é de outra faixa: aqui o servidor é simulado
+      let resp = { status: 400, json: { erro: 'O mês pedido ainda não tem documentos' } };
+      await page.route('**/api/saft/verificar*', r => r.fulfill(resp));
+      await page.route(/\/api\/saft\?/, r => r.fulfill({ status: 200, contentType: 'application/xml', headers: { 'Content-Disposition': 'attachment; filename="SAFT-PT_teste.xml"' }, body: '<AuditFile/>' }));
+      try {
+        await nav('#/saft'); await page.waitForSelector('#sf-verificar'); await toasts();
+        const ant = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+        assert.deepEqual([await page.inputValue('#sf-mes'), await page.inputValue('#sf-ano')], [String(ant.getMonth() + 1), String(ant.getFullYear())]);
+        assert.match(await page.innerText('#sf-prazo'), /Enviar à AT até dia 5 de \p{L}+.*(faltam \d+ dias?|termina hoje|terminou há \d+ dias?)/u);
+        assert.ok(await page.isDisabled('#sf-exportar'), 'exporta sem verificar');
+        aceita400 = true; await page.click('#sf-verificar'); await page.waitForSelector('#sf-res .alert.danger'); aceita400 = false;
+        assert.match(await page.innerText('#sf-res'), /Não foi possível verificar\. O mês pedido ainda não tem documentos/);
+        const resumo = { faturas: 41, notas_credito: 2, recibos: 37, orcamentos: 5, total_credito: 4312.5, total_debito: 120 };
+        resp = { json: { ok: false, resumo, problemas: [{ nivel: 'erro', texto: 'Falta o código postal da clínica.' }, { nivel: 'aviso', texto: '2 clientes sem país.' }] } };
+        await page.click('#sf-verificar'); await page.waitForSelector('#sf-res .facts');
+        assert.match(await page.innerText('#sf-res'), /Falta o código postal[\s\S]*Corrija o erro para poder exportar/); assert.ok(await page.isDisabled('#sf-exportar'), 'exporta com erros');
+        resp = { json: { ok: true, resumo, problemas: [{ nivel: 'aviso', texto: '2 clientes sem país.' }] } };
+        await page.focus('#sf-verificar'); await page.keyboard.press('Enter'); await page.waitForSelector('#sf-exportar:not([disabled])');
+        assert.equal((await ativo()).id, 'sf-exportar', 'o foco não passou para Exportar');
+        const [dl] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]); await esperaToast(/SAF-T exportado/);
+        await page.selectOption('#sf-mes', String(new Date().getMonth() + 1));
+        assert.ok(await page.isDisabled('#sf-exportar'), 'mudar o mês não obriga a verificar outra vez');
+        return dl.suggestedFilename();
+      } finally { aceita400 = false; await page.unroute('**/api/saft/verificar*'); await page.unroute(/\/api\/saft\?/); }
+    });
+    await toasts();
+
     // ---------- varrimento de rotas ----------
     const extra = [];
     await nav('#/config'); extra.push(...(await page.$$eval('[data-s]', l => l.map(b => '#/config/' + b.dataset.s))).filter(h => h !== '#/config/clinica'));
@@ -496,6 +570,15 @@ async function main() {
         return r.map(x => x.id);
       }, [alheio.id, meu.id, anaMed]);
 
+      await check('Receção e médico: não veem "Faturação certificada" nem a tab SAF-T', async () => {
+        for (const s of [rec, ana]) {
+          await s.nav('#/config'); assert.ok(!(await s.pg.$$eval('.subnav button', l => l.map(b => b.dataset.s))).includes('fiscal'), 'secção visível');
+          await s.nav('#/faturacao'); assert.ok(!(await s.pg.$$eval('.tabs a', l => l.map(a => a.getAttribute('href')))).includes('#/saft'), 'tab visível');
+          await s.nav('#/config/fiscal'); assert.match(await s.pg.innerText('#cf-body'), /Sem permissão/);
+          await s.nav('#/saft'); assert.match(await s.pg.innerText('#view'), /Só os administradores/);
+          assert.equal(s.erros.length + s.r403.length, 0, 'pedidos recusados ou erros na consola');
+        }
+      });
       await check('Receção: atribuir 2.º médico com motivo e retirar (ficha)', async () => {
         const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
         await pg.click('#pf-medicos'); await pg.waitForSelector(`${modalTopo} select[name=medico_id]`);

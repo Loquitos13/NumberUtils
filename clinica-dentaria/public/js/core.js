@@ -399,10 +399,10 @@ function hbars(rows, { label = 'nome', value = 'n', color, fmt = v => v } = {}) 
 }
 
 // ---------- separadores de secção (links) ----------
-const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa']];
+const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
 const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas']];
 function secTabs(items, active) {
-  return `<nav class="tabs" aria-label="Secção">${items.map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
+  return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || App.user.perfil === i[2]).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 }
 
 // ---------- router ----------
@@ -412,7 +412,7 @@ let renderSeq = 0, lastHash = location.hash;
 async function render() {
   const [name, ...params] = location.hash.replace(/^#\/?/, '').split('/');
   const r = App.routes[name || 'inicio'] || App.routes.inicio;
-  const sec = { orcamentos: 'faturacao', estatisticas: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
+  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
   App.current = name; App.dirty = false; lastHash = location.hash;
