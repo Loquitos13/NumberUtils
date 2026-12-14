@@ -118,14 +118,17 @@ test('Original na 1.ª impressão e 2.ª via nas seguintes; ver no ecrã não co
   for (let i = 0; i < 2; i++) assert.ok((await html(fr.id)).includes('<div class="via">Original</div>'), 'pré-visualização');
   assert.equal(D.get('SELECT impressoes FROM documentos WHERE id=?', fr.id).impressoes, 0);
   assert.ok((await html(fr.id, '?via=2')).includes('<div class="via">2.ª via</div>'), 'via pedida');
+  // um GET nunca conta, nem com o antigo ?imprimir=1: imprimir é POST …/impressao
   assert.ok((await html(fr.id, '?imprimir=1')).includes('<div class="via">Original</div>'));
-  const segunda = await html(fr.id, '?imprimir=1');
-  assert.ok(segunda.includes('<div class="via">2.ª via</div>') && !segunda.includes('Original'));
+  assert.equal(D.get('SELECT impressoes FROM documentos WHERE id=?', fr.id).impressoes, 0);
+  const imprimir = async () => { const r = await api('POST', `documentos/${fr.id}/impressao`, {}); assert.equal(r.status, 200); assert.match(r.tipo, /text\/html/); return r.body.replace(/\u00a0/g, ' '); };
+  assert.ok((await imprimir()).includes('<div class="via">Original</div>'));
+  const segunda = await imprimir();
   assert.ok(segunda.includes('Rui &lt;b&gt;Sem&lt;/b&gt; Nif') && segunda.includes('Multibanco 75,00'), 'a 2.ª via tem o conteúdo do original');
   assert.equal(D.get('SELECT impressoes FROM documentos WHERE id=?', fr.id).impressoes, 2);
   assert.equal((await ok('GET', `documentos/${fr.id}`)).hash, fr.hash, 'imprimir não mexe no documento');
   // S6: depois de impresso, pedir via=1 já não devolve um "Original"
-  for (const q of ['?via=1', '?via=1&imprimir=1']) { const h = await html(fr.id, q); assert.ok(h.includes('<div class="via">2.ª via</div>') && !h.includes('Original'), q); }
+  for (const q of ['?via=1']) { const h = await html(fr.id, q); assert.ok(h.includes('<div class="via">2.ª via</div>') && !h.includes('Original'), q); }
 });
 
 test('nota de crédito: documento de origem e motivo', async () => {
@@ -337,4 +340,69 @@ test('M4: nenhum campo vindo da BD sai sem escape — <style>/<script> em todos 
     D.run('UPDATE documentos SET tipo=? WHERE id=?', X, an.id);
   });
   for (const id of ids) ver(IMP.documentoHtml(id), 'com emitente gravado, documento ' + id);
+});
+
+// ---------- logótipo configurável (Configuração › Empresa / clínica) ----------
+// PNG mínimo válido: assinatura + IHDR + IDAT + IEND (cor: um píxel, para os dois logótipos de teste serem diferentes)
+function png(cor = 0) {
+  const zlib = require('node:zlib');
+  const bloco = (tipo, dados) => { const b = Buffer.concat([Buffer.from(tipo, 'latin1'), dados]), c = Buffer.alloc(4), t = Buffer.alloc(4); t.writeUInt32BE(dados.length); c.writeUInt32BE(zlib.crc32(b)); return Buffer.concat([t, b, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), bloco('IHDR', ihdr), bloco('IDAT', zlib.deflateSync(Buffer.from([0, cor]))), bloco('IEND', Buffer.alloc(0))]);
+}
+const logoReq = (metodo, corpo, ck = cookie) => fetch(base + '/api/config/logo', { method: metodo, headers: { Cookie: ck, ...(corpo ? { 'Content-Type': 'image/png' } : {}) }, body: corpo });
+
+test('logótipo: carrega-se um PNG (admin), os documentos passam a sair com ele sem reiniciar, e remove-se', async () => {
+  const fabrica = fs.readFileSync(path.join(__dirname, '..', 'public', 'img', 'logo.png'));
+  const g0 = await logoReq('GET');
+  assert.deepEqual([g0.status, g0.headers.get('content-type'), g0.headers.get('x-logotipo'), g0.headers.get('x-content-type-options')], [200, 'image/png', 'fabrica', 'nosniff']);
+  assert.deepEqual(Buffer.from(await g0.arrayBuffer()), fabrica);
+  assert.ok((await html(fr.id)).includes(fabrica.toString('base64')), 'sem logótipo próprio sai o de fábrica');
+
+  const meu = png(7);
+  const r = await logoReq('PUT', meu); assert.equal(r.status, 200, await r.clone().text()); assert.deepEqual(await r.json(), { ok: true, proprio: true });
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'logo.png')), meu);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'logo.png')).mode & 0o777, 0o600);
+  const g1 = await logoReq('GET'); assert.equal(g1.headers.get('x-logotipo'), 'proprio'); assert.deepEqual(Buffer.from(await g1.arrayBuffer()), meu);
+  let h = await html(fr.id);
+  assert.ok(h.includes(`src="data:image/png;base64,${meu.toString('base64')}"`) && !h.includes(fabrica.toString('base64')), 'o documento relê o logótipo quando muda');
+  // trocar por outro do mesmo tamanho também se nota (a cache não fica presa ao primeiro)
+  const outro = png(9); assert.equal(outro.length, meu.length);
+  await new Promise(r_ => setTimeout(r_, 20));
+  assert.equal((await logoReq('PUT', outro)).status, 200);
+  h = await html(fr.id); assert.ok(h.includes(outro.toString('base64')) && !h.includes(meu.toString('base64')));
+  assert.ok(D.get("SELECT 1 x FROM logs WHERE acao='logótipo dos documentos' AND detalhe LIKE 'carregado%'"), 'fica no registo');
+
+  const d = await logoReq('DELETE'); assert.deepEqual([d.status, await d.json()], [200, { ok: true, proprio: false }]);
+  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')));
+  assert.ok((await html(fr.id)).includes(fabrica.toString('base64')), 'removido: volta o de fábrica');
+  assert.equal((await logoReq('DELETE')).status, 200, 'remover outra vez não dá erro');
+});
+
+test('logótipo: só PNG a sério até 300 KB, só o administrador; nada do que é recusado fica no disco', async () => {
+  const bom = png(1);
+  const maus = { 'texto': Buffer.from('<script>alert(1)</script>'), 'JPEG': Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100)]), 'vazio': Buffer.alloc(0),
+    'SVG': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'), 'só a assinatura PNG': bom.subarray(0, 8),
+    'assinatura PNG + HTML': Buffer.concat([bom.subarray(0, 8), Buffer.from('<html><script>alert(1)</script></html>'.padEnd(80))]), 'PNG truncado': bom.subarray(0, bom.length - 5),
+    'PNG com lixo no fim': Buffer.concat([bom, Buffer.from('<script>')]), 'dimensões absurdas': (() => { const b = Buffer.from(bom); b.writeUInt32BE(50000, 16); return b; })() };
+  for (const [nome, corpo] of Object.entries(maus)) {
+    const r = await logoReq('PUT', corpo.length ? corpo : undefined);
+    assert.equal(r.status, 400, nome); assert.match((await r.json()).erro, /PNG|dimensões/, nome);
+  }
+  const grande = Buffer.concat([bom.subarray(0, bom.length - 12), Buffer.alloc(300e3), bom.subarray(bom.length - 12)]);
+  const g = await logoReq('PUT', grande); assert.equal(g.status, 413); assert.match((await g.json()).erro, /300 KB/);
+  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')) && !fs.existsSync(path.join(dir, 'logo.png.tmp')), 'nada recusado fica gravado');
+  // receção: vê o logótipo (sai nos documentos que imprime) mas não o altera
+  await ok('POST', 'users', { nome: 'Receção do logótipo', login: 'rec_logo', password: 'provisoria1', perfil: 'rececao' });
+  const lr = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'rec_logo', password: 'provisoria1' }) });
+  const ckRec = lr.headers.get('set-cookie').split(';')[0];
+  assert.equal((await api('POST', 'password', { atual: 'provisoria1', nova: 'uma-nova-boa' }, ckRec)).status, 200);
+  assert.equal((await logoReq('GET', undefined, ckRec)).status, 200);
+  assert.equal((await logoReq('PUT', bom, ckRec)).status, 403);
+  assert.equal((await logoReq('DELETE', undefined, ckRec)).status, 403);
+  assert.equal((await fetch(base + '/api/config/logo')).status, 401);
+  // pedido de outra origem (CSRF): recusado antes de ler o corpo
+  const x = await fetch(base + '/api/config/logo', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'image/png', Origin: 'http://sitio-malicioso.example' }, body: bom });
+  assert.equal(x.status, 403);
+  assert.ok(!fs.existsSync(path.join(dir, 'logo.png')));
 });

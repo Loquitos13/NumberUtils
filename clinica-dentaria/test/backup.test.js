@@ -11,7 +11,7 @@ const { execFileSync } = require('node:child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-teste-'));
 process.env.DATA_DIR = dir;
 process.env.ADMIN_PASSWORD = 'segredo-de-teste';
-const { server } = require('../server');
+const { server, copiaAutomatica } = require('../server');
 const { DatabaseSync } = require('node:sqlite');
 
 let base, cookie = '';
@@ -120,6 +120,84 @@ test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia int
     assert.deepEqual(r.series.map(s => [s.estado, s.ultimo]), [['F', 1], ['A', 0]]); // a série afetada fecha e abre-se outra: o n.º 2 não se repete
     assert.match(r.series[1].identificador, /\.R1$/);
   } finally { fs.rmSync(reposto, { recursive: true, force: true }); }
+});
+
+// Cópia automática diária em data/copias: o mesmo ZIP da cópia manual, uma por dia, ficam as últimas 14.
+test('cópia automática: uma por dia em data/copias, com o conteúdo da cópia manual, e rotação às 14', async () => {
+  const jget = url => fetch(base + '/api/' + url, { headers: { Cookie: cookie } }).then(r => r.json());
+  const copias = path.join(dir, 'copias'), lista = () => fs.readdirSync(copias).sort();
+  fs.writeFileSync(path.join(dir, 'logo.png'), 'logótipo-da-clínica'); // o logótipo carregado em Configuração › Empresa / clínica
+  const f = await copiaAutomatica('2026-01-01');
+  assert.equal(f, path.join(copias, 'clinica-copia-2026-01-01.zip'));
+  assert.equal(await copiaAutomatica('2026-01-01'), null, 'a do dia já existe: não se repete');
+  const e = lerZip(fs.readFileSync(f));
+  assert.ok(e['clinica.db'] && e['fiscal/chave-privada.pem'], 'base de dados e chave de assinatura');
+  assert.ok(Object.keys(e).some(n => n.startsWith('anexos/')), 'anexos');
+  assert.equal(e['logo.png'].toString(), 'logótipo-da-clínica', 'o logótipo da clínica vai na cópia');
+  assert.equal(e['fiscal/estado.json'], undefined);
+  assert.ok(!Object.keys(e).some(n => n.startsWith('copias/')), 'as cópias não vão dentro das cópias');
+  fs.writeFileSync(path.join(dir, 'auto.db'), e['clinica.db']);
+  const db = new DatabaseSync(path.join(dir, 'auto.db'));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM pacientes WHERE nome='Paciente Backup'").get().n, 1); db.close();
+  if (process.platform !== 'win32') { assert.equal(fs.statSync(f).mode & 0o777, 0o600); assert.equal(fs.statSync(copias).mode & 0o777, 0o700); }
+  // 16 dias seguidos: ficam os 14 mais recentes e nenhum ficheiro temporário
+  for (let d = 2; d <= 16; d++) await copiaAutomatica(`2026-01-${String(d).padStart(2, '0')}`);
+  assert.deepEqual(lista(), Array.from({ length: 14 }, (_, k) => `clinica-copia-2026-01-${String(k + 3).padStart(2, '0')}.zip`));
+  assert.deepEqual(fs.readdirSync(dir).filter(n => n.includes('backup')), []);
+  // ficheiros de outra origem na pasta não são apagados pela rotação
+  fs.writeFileSync(path.join(copias, 'notas.txt'), 'x');
+  await copiaAutomatica('2026-01-17');
+  assert.ok(lista().includes('notas.txt') && !lista().includes('clinica-copia-2026-01-03.zip') && lista().includes('clinica-copia-2026-01-17.zip'));
+  const est = await jget('backup/estado');
+  assert.deepEqual([est.automatica_em, est.automaticas, est.max, est.pasta], ['2026-01-17', 14, 14, copias]);
+});
+
+test('estado das cópias: a data da descarregada só muda com a cópia manual; só o administrador o vê; não se altera pela configuração', async () => {
+  const jget = url => fetch(base + '/api/' + url, { headers: { Cookie: cookie } }).then(r => r.json());
+  const cfg = await jget('config');
+  assert.match(cfg.instalado_em, /^\d{4}-\d\d-\d\d$/, 'a instalação fica datada: é dela que conta o aviso enquanto não houver cópia descarregada');
+  const antes = (await jget('backup/estado')).descarregada_em;
+  await copiaAutomatica('2026-02-01');
+  assert.equal((await jget('backup/estado')).descarregada_em, antes, 'a cópia automática fica no mesmo disco: não conta como guardada fora');
+  await (await fetch(base + '/api/backup', { headers: { Cookie: cookie } })).arrayBuffer();
+  assert.match((await jget('backup/estado')).descarregada_em, /^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+  assert.equal((await jget('config')).backup_descarregado_em, (await jget('backup/estado')).descarregada_em, 'vai nos lookups para a faixa do topo');
+  const put = await fetch(base + '/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ backup_descarregado_em: '2099-01-01 00:00' }) });
+  assert.equal(put.status, 400);
+  assert.equal((await fetch(base + '/api/backup/estado')).status, 401);
+});
+
+test('diasSemCopia (faixa do topo): conta desde a última cópia descarregada ou, sem nenhuma, desde a instalação', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'core.js'), 'utf8');
+  const diasSemCopia = new Function(src.slice(src.indexOf('function diasSemCopia'), src.indexOf('// ---------- faixa global')) + '; return diasSemCopia;')();
+  const hoje = new Date(2026, 11, 14, 15);
+  assert.equal(diasSemCopia({ backup_descarregado_em: '2026-12-14 09:00' }, hoje), 0);
+  assert.equal(diasSemCopia({ backup_descarregado_em: '2026-12-06 23:59', instalado_em: '2020-01-01' }, hoje), 8);
+  assert.equal(diasSemCopia({ instalado_em: '2026-12-07' }, hoje), 7);
+  assert.equal(diasSemCopia({}, hoje), 0);
+});
+
+// Fecho limpo: o servidor verifica a integridade fiscal também ao fechar (SIGINT/SIGTERM), como no arranque.
+test('ao fechar o servidor (SIGTERM) corre a verificação de integridade fiscal e sai com código 0', { skip: process.platform === 'win32' }, async () => {
+  const { spawn } = require('node:child_process');
+  const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-fecho-'));
+  try {
+    const porta = await new Promise(res => { const x = require('node:net').createServer().listen(0, '127.0.0.1', () => { const n = x.address().port; x.close(() => res(n)); }); });
+    const filho = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, DATA_DIR: d2, PORT: String(porta), ADMIN_PASSWORD: 'segredo-de-teste' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; filho.stdout.on('data', c => { out += c; }); filho.stderr.on('data', c => { out += c; });
+    await new Promise((res, rej) => { filho.stdout.on('data', () => /servidor ativo/.test(out) && res()); filho.on('exit', c => rej(new Error('o servidor saiu ' + c + ': ' + out))); });
+    const db = new DatabaseSync(path.join(d2, 'clinica.db'));
+    const quando = () => JSON.parse(db.prepare("SELECT valor FROM config WHERE chave='fiscal_integridade'").get().valor).quando;
+    const arranque = quando();
+    await new Promise(r => setTimeout(r, 1100)); // a data da verificação tem resolução de 1 s
+    filho.removeAllListeners('exit');
+    const codigo = new Promise(r => filho.on('exit', (c, sinal) => r(c ?? sinal)));
+    filho.kill('SIGTERM');
+    assert.equal(await codigo, 0, out);
+    assert.match(out, /Verificação de integridade ao fechar: \d+ documentos, sem problemas/);
+    assert.ok(quando() > arranque, 'a verificação do fecho ficou registada');
+    db.close();
+  } finally { fs.rmSync(d2, { recursive: true, force: true }); }
 });
 
 test('a base de dados e a pasta de dados ficam só para o dono (600 / 700)', { skip: process.platform === 'win32' }, () => {

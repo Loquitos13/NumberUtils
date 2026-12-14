@@ -213,9 +213,11 @@ Testes: `test/login.test.js`, `test/financeiro.test.js`, `test/fiscal.test.js` (
 
 ## 9. Cópias de segurança
 
-O administrador descarrega um ZIP (`GET /api/backup`) com uma cópia coerente da base de dados (`VACUUM INTO`), a pasta `anexos/` e a chave privada da pasta `fiscal/`. O `estado.json` fica de fora (secção 7). Cada cópia fica no registo de atividade. Como leva a chave de assinatura em claro, o ecrã da cópia avisa que o ficheiro tem de ser guardado em local seguro.
+O administrador descarrega um ZIP (`GET /api/backup`) com uma cópia coerente da base de dados (`VACUUM INTO`), a pasta `anexos/`, o logótipo (`logo.png`, se existir) e a chave privada da pasta `fiscal/`. O `estado.json` fica de fora (secção 7). Cada cópia fica no registo de atividade. Como leva a chave de assinatura em claro, o ecrã da cópia avisa que o ficheiro tem de ser guardado em local seguro.
 
-A cópia é feita a pedido: o programa não a agenda nem avisa quando está em atraso. A periodicidade (diária) e a guarda em local distinto por 10 anos são procedimentos da clínica, descritos em [guia.md](guia.md).
+Além da cópia a pedido, o servidor grava sozinho uma cópia por dia (o mesmo ZIP) em `DATA_DIR/copias/`, pasta com modo 0700 e ficheiros com modo 0600, e mantém as 14 mais recentes (`server.js` `copiaAutomatica`). Estas cópias ficam no mesmo disco e não substituem a guarda em local distinto: a data da última cópia descarregada fica em `config` (`backup_descarregado_em`) e, passados 7 dias, o administrador vê um aviso no topo. A guarda fora do computador por 10 anos continua a ser procedimento da clínica, descrito em [guia.md](guia.md).
+
+Ao fechar de forma ordenada (SIGINT ou SIGTERM), o servidor repete a verificação de integridade antes de sair (`verificarAoFechar`); o resultado fica no estado fiscal e é o que o arranque seguinte encontra. Um fecho abrupto (corte de energia, `kill -9`) não passa por aqui: vale a verificação do arranque.
 
 Reposição: com o servidor parado, substituem-se `clinica.db` e `anexos/`; da pasta `fiscal/` só se repõe `chave-privada.pem` se faltar (secção 7).
 

@@ -11,6 +11,8 @@ const { all, get, run } = D;
 const { r2, hoje, MOTIVOS_NC, COD_SAFT } = F;
 
 const NS = 'urn:OECD:StandardAuditFile-Tax:PT_1.04_01';
+// documentos.origem pode trazer vários números separados por "; " (fatura que abate mais de um adiantamento)
+const origens = d => String(d.origem || '').split('; ').filter(n => RE_NUMERO.test(n));
 const RE_NUMERO = /^[^ ]+ [^/^ ]+\/[0-9]+$/, RE_DATAHORA = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/, RE_DATA = /^\d{4}-\d\d-\d\d$/;
 const TAXAS = { ISE: 'Isento', RED: 'Taxa reduzida', INT: 'Taxa intermédia', NOR: 'Taxa normal' };
 const VERSAO = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
@@ -73,10 +75,33 @@ function ler(p) {
   if (producao && !cert) prob('erro', `N.º de certificado do programa em falta (${ondeF})`);
   if (!producao) prob('aviso', 'Programa em preparação (ainda sem certificado da AT): este ficheiro serve para testar e não para entregar no e-Fatura');
 
+  const DO_PERIODO = 'd.legado IS NOT 1 AND COALESCE(d.formacao,0)=0 AND d.ambiente=? AND d.data BETWEEN ? AND ?', pp = [producao ? 'producao' : 'preparacao', per.de, per.ate];
   const docs = all(`SELECT d.*, u.login login, ua.login login_estado FROM documentos d LEFT JOIN users u ON u.id=d.user_id LEFT JOIN users ua ON ua.id=d.estado_por
-    WHERE d.legado IS NOT 1 AND COALESCE(d.formacao,0)=0 AND d.ambiente=? AND d.data BETWEEN ? AND ? ORDER BY d.tipo, d.serie_id, d.seq`, producao ? 'producao' : 'preparacao', per.de, per.ate);
-  const dataDe = {}; // data de um documento pelo número (faturas liquidadas, orçamentos faturados)
+    WHERE ${DO_PERIODO} ORDER BY d.tipo, d.serie_id, d.seq`, ...pp);
+  // linhas e pagamentos do período inteiro em duas consultas, agrupados em memória por documento (em vez de duas ou três consultas por documento)
+  const porDoc = (rows, k) => { const m = new Map(); for (const r of rows) (m.get(r[k]) || m.set(r[k], []).get(r[k])).push(r); return m; };
+  const linhasDe = porDoc(all(`SELECT l.*, COALESCE(NULLIF(l.regiao,''), v.regiao) regiao, s.nome servico_nome FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id
+    LEFT JOIN ivas v ON v.id=l.iva_id LEFT JOIN servicos s ON s.id=l.servico_id WHERE ${DO_PERIODO} ORDER BY l.id`, ...pp), 'documento_id');
+  const pagsDe = porDoc(all(`SELECT g.recibo_id, g.mecanismo, g.valor, g.data FROM pagamentos g JOIN documentos d ON d.id=g.recibo_id WHERE ${DO_PERIODO} ORDER BY g.id`, ...pp), 'recibo_id');
+  // data de um documento pelo número (faturas liquidadas, orçamentos faturados): os do período já cá estão; os de fora vêm em lotes
+  const dataDe = {}, numeroDe = {};
+  for (const d of docs) { dataDe[d.numero] = d.data; numeroDe[d.id] = d.numero; }
+  const refs = new Set(docs.flatMap(origens));
+  for (const ls of linhasDe.values()) for (const l of ls) if (l.ref_documento) refs.add(l.ref_documento);
+  const fora = [...refs].filter(n => !(n in dataDe));
+  for (let i = 0; i < fora.length; i += 500) {
+    const lote = fora.slice(i, i + 500);
+    for (const r of all(`SELECT numero, data FROM documentos WHERE legado IS NOT 1 AND numero IN (${lote.map(() => '?').join(',')})`, ...lote)) dataDe[r.numero] = r.data;
+  }
   const dataDoc = numero => numero && (dataDe[numero] ??= get('SELECT data FROM documentos WHERE numero=? AND legado IS NOT 1', numero)?.data || null);
+  // orçamentos já faturados (ainda que em parte): há fatura que os refere (índice documentos(origem)) ou tratamentos deles já faturados. Só se houver orçamentos no período.
+  const faturadoEm = new Map(), marca = (k, em) => { if (em && !(faturadoEm.get(k) <= em)) faturadoEm.set(k, em); };
+  if (docs.some(d => F.CLASSES[d.tipo] === 'WD')) {
+    const FATURA = "f.estado='emitido' AND f.legado IS NOT 1 AND COALESCE(f.formacao,0)=0 AND f.tipo IN ('FT','FS','FR')";
+    for (const r of all(`SELECT f.origem k, MIN(f.system_entry_date) em FROM documentos f WHERE f.origem IS NOT NULL AND ${FATURA} GROUP BY f.origem`)) for (const k of r.k.split('; ')) marca(k, r.em);
+    for (const r of all(`SELECT o.documento_id k, MIN(f.system_entry_date) em FROM orcamentos o JOIN tratamentos t ON t.orcamento_id=o.id JOIN documentos f ON f.id=t.documento_id
+      WHERE o.documento_id IS NOT NULL AND ${FATURA} GROUP BY o.documento_id`)) marca(numeroDe[r.k], r.em);
+  }
 
   const nomesNif = new Map(); // NIF → nomes diferentes com que aparece nos documentos
   const clientes = new Map(), produtos = new Map(), taxas = new Map(), semMorada = new Set(), seqs = new Map();
@@ -99,20 +124,19 @@ function ler(p) {
     // cliente: o genérico só para quem não deu nenhum dado; com NIF um por NIF, só com nome um por ficha
     const cnif = String(d.cliente_nif || '').replace(/\s/g, ''), cnome = limpo(d.cliente_nome, 100), comNif = cnif && cnif !== '999999990';
     const generico = !comNif && (!cnome || /^consumidor final$/i.test(cnome));
-    const cid = generico ? 'CF' : comNif ? cnif : 'P' + d.paciente_id;
+    const cid = generico ? 'CF' : comNif ? cnif : d.paciente_id ? 'P' + d.paciente_id : d.entidade_id ? 'E' + d.entidade_id : 'D' + d.id; // fatura a entidade sem paciente
     const pais = /^[A-Z]{2}$/.test(d.cliente_pais || '') ? d.cliente_pais : null;
     clientes.set(cid, generico ? { id: cid, nif: '999999990', nome: 'Consumidor final' }
       : { id: cid, nif: cnif || '999999990', nome: cnome, morada: d.cliente_morada, cidade: d.cliente_localidade, cp: d.cliente_cp, pais });
     if (comNif) (nomesNif.get(cnif) || nomesNif.set(cnif, new Set()).get(cnif)).add(cnome);
     if (!generico && comNif && !(limpo(d.cliente_morada) && limpo(d.cliente_localidade) && limpo(d.cliente_cp) && pais)) semMorada.add(cnome);
 
-    const ls = all(`SELECT l.*, COALESCE(NULLIF(l.regiao,''), v.regiao) regiao, s.nome servico_nome FROM documento_linhas l LEFT JOIN ivas v ON v.id=l.iva_id LEFT JOIN servicos s ON s.id=l.servico_id
-      WHERE l.documento_id=? ORDER BY l.id`, d.id);
+    const ls = linhasDe.get(d.id) || [];
     if (!ls.length) p('sem linhas');
     let somaLinhas = 0;
     const linhas = ls.map((l, i) => {
       if (classe === 'PY') { // recibo: cada linha liquida uma fatura
-        const origem = l.ref_documento || (d.ref_documento_id && get('SELECT numero FROM documentos WHERE id=?', d.ref_documento_id)?.numero) || null;
+        const origem = l.ref_documento || (d.ref_documento_id && (numeroDe[d.ref_documento_id] ??= get('SELECT numero FROM documentos WHERE id=?', d.ref_documento_id)?.numero)) || null;
         const temOrigem = origem && dataDoc(origem);
         if (!temOrigem) pc('recibo sem fatura de origem ("por conta"): não pode ir no SAF-T. Anule-o e emita uma fatura-recibo de adiantamento.');
         if (!(l.total >= 0)) p('valores negativos');
@@ -143,17 +167,12 @@ function ler(p) {
     if (Math.abs(r2(somaLinhas) - (classe === 'PY' ? d.total : d.total_base)) > 0.005) p('as linhas não somam o total do documento');
 
     let estado = anulado ? 'A' : 'N', estadoEm = anulado ? d.estado_em : d.system_entry_date;
-    if (classe === 'WD' && !anulado) { // orçamento faturado (ainda que em parte): há fatura que o refere, ou tratamentos dele já faturados
-      const f = get(`SELECT MIN(f.system_entry_date) em FROM documentos f WHERE f.estado='emitido' AND f.legado IS NOT 1 AND COALESCE(f.formacao,0)=0 AND f.tipo IN ('FT','FS','FR')
-        AND (f.origem=? OR f.id IN (SELECT t.documento_id FROM tratamentos t JOIN orcamentos o ON o.id=t.orcamento_id WHERE o.documento_id=?))`, d.numero, d.id);
-      if (f.em) { estado = 'F'; estadoEm = f.em; }
-    }
+    if (classe === 'WD' && !anulado && faturadoEm.has(d.numero)) { estado = 'F'; estadoEm = faturadoEm.get(d.numero); }
     if (estado === 'N') tot[classe][debito ? 0 : 1] += somaLinhas; // totais: só documentos normais (nem anulados, nem orçamentos já faturados)
-    const pags = classe === 'WD' ? [] : all('SELECT mecanismo, valor, data FROM pagamentos WHERE recibo_id=? ORDER BY id', d.id)
+    const pags = classe === 'WD' ? [] : (pagsDe.get(d.id) || [])
       .map(g => ({ mec: COD_SAFT.includes(g.mecanismo) ? g.mecanismo : 'OU', valor: g.valor, data: RE_DATA.test(g.data || '') ? g.data : d.data }));
-    const origemON = RE_NUMERO.test(d.origem || '') ? d.origem : null;
     sec[classe].push({ d, cid, linhas, estado, estadoEm, motivo: anulado ? d.estado_motivo : null, fonte: d.login || 'Desconhecido',
-      fonteEstado: (anulado ? d.login_estado : null) || d.login || 'Desconhecido', pags, origemON, origemData: dataDoc(origemON) });
+      fonteEstado: (anulado ? d.login_estado : null) || d.login || 'Desconhecido', pags, origens: origens(d).map(n => ({ n, data: dataDoc(n) })) });
   }
   // numeração sem falhas dentro do período (cada série)
   for (const ds of seqs.values()) for (let i = 1; i < ds.length; i++) {
@@ -172,7 +191,7 @@ function ler(p) {
 // ---------- XML (a ordem dos elementos é a do XSD) ----------
 function xmlLinha(l, d, o, monta) {
   return grupo('Line', el('LineNumber', l.n),
-    o.origemON && grupo('OrderReferences', el('OriginatingON', o.origemON, 60), el('OrderDate', o.origemData)),
+    o.origens.map(g => grupo('OrderReferences', el('OriginatingON', g.n, 60), el('OrderDate', g.data))),
     el('ProductCode', l.pcod, 60), el('ProductDescription', l.pdesc, 200), el('Quantity', String(Number(l.qtd))), el('UnitOfMeasure', l.unidade, 20), el('UnitPrice', dec(l.unit)),
     el('TaxPointDate', d.data_prestacao && RE_DATA.test(d.data_prestacao) && d.data_prestacao <= d.data ? d.data_prestacao : d.data),
     l.ref && grupo('References', el('Reference', l.ref, 60), el('Reason', l.refMotivo, 50)),
@@ -237,10 +256,31 @@ function exportar(p) {
 // → Buffer em Windows-1252
 const gerarSaft = p => exportar(p).buf;
 
-// rotas (só administradores: o server.js valida antes de chamar): GET /api/saft?ano=&mes= e GET /api/saft/verificar?ano=&mes=
-function api(m, recurso, q, user, res) {
+// ---------- meses já entregues à AT ----------
+// A aplicação não envia o ficheiro: é o administrador que diz que o entregou. Fica em config.saft_enviados ({ 'AAAA-MM': { em, por } })
+// e, por ser um facto fiscal, no registo fiscal (que não se altera): marcar e desfazer são dois eventos.
+function enviados() { try { const o = JSON.parse(D.getConfig().saft_enviados || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } }
+function marcarEnviado(b, user) {
+  const per = periodo({ ano: b?.ano, mes: b?.mes });
+  if (!per.mes) throw erro(400, 'Escolha o mês (o SAF-T entrega-se mês a mês)');
+  if (per.ate >= hoje()) throw erro(409, `O mês ${per.nome} ainda não acabou: só se marca como enviado depois de exportar e entregar o ficheiro.`);
+  const mapa = enviados(), ja = !!mapa[per.nome], quer = b.enviado !== false && b.enviado !== 0;
+  if (ja !== quer) D.tx(() => {
+    if (quer) mapa[per.nome] = { em: hoje() + 'T' + new Date().toTimeString().slice(0, 5), por: user?.nome || user?.login || null }; else delete mapa[per.nome];
+    run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', 'saft_enviados', JSON.stringify(mapa));
+    run('INSERT INTO fiscal_eventos (user_id, tipo, detalhe) VALUES (?,?,?)', user?.id || null, quer ? 'SAF-T marcado como enviado à AT' : 'SAF-T desmarcado (não enviado)', per.nome);
+    D.log(user?.id, quer ? 'marcar SAF-T enviado' : 'desmarcar SAF-T enviado', per.nome);
+  });
+  return enviados();
+}
+
+// rotas (só administradores: o server.js valida antes de chamar): GET /api/saft?ano=&mes=, GET /api/saft/verificar?ano=&mes=,
+// GET /api/saft/enviados e POST /api/saft/enviado { ano, mes, enviado }
+function api(m, recurso, q, user, res, body) {
   const p = { ano: q.get('ano'), mes: q.get('mes') };
   if (m === 'GET' && recurso === 'verificar') return verificarSaft(p);
+  if (m === 'GET' && recurso === 'enviados') return enviados();
+  if (m === 'POST' && recurso === 'enviado') return marcarEnviado(body, user);
   if (m !== 'GET' || recurso) throw erro(404, 'Rota não encontrada');
   const r = exportar(p), buf = r.buf;
   run('INSERT INTO fiscal_eventos (user_id, tipo, detalhe) VALUES (?,?,?)', user?.id || null, 'exportação SAF-T',
@@ -252,4 +292,4 @@ function api(m, recurso, q, user, res) {
   return undefined;
 }
 
-module.exports = { gerarSaft, verificarSaft, win1252, api };
+module.exports = { gerarSaft, verificarSaft, win1252, api, enviados };

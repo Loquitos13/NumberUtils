@@ -113,7 +113,7 @@ Os nomes dos campos no ecrã do Portal podem ser ligeiramente diferentes (a conf
 
 **Passo 4. Entre em produção.** No mesmo ecrã, a lista **O que falta para entrar em produção** marca cada ponto com "Feito" ou "Falta". Quando estiver tudo feito, carregue em **Entrar em produção** e confirme. A aplicação fecha as séries de preparação e passa a emitir só nas novas. A partir daqui os documentos são faturas verdadeiras, com a frase "Processado por programa certificado n.º …/AT", e a faixa amarela do topo desaparece.
 
-**Todos os anos, em dezembro:** comunique à AT as séries do ano seguinte (identificador `2028`, e assim por diante), crie-as na aplicação e cole os códigos. Um documento com data de 2028 sai na série que tiver `2028` no identificador. Se essa série não existir, a aplicação continua a numerar na série ativa do ano anterior, sem recomeçar do 1. Numa série sem código de validação a aplicação não emite.
+**Todos os anos, em dezembro:** comunique à AT as séries do ano seguinte (identificador `2028`, e assim por diante), crie-as na aplicação e cole os códigos. Um documento com data de 2028 sai na série que tiver `2028` no identificador. Se essa série não existir, a aplicação continua a numerar na série ativa do ano anterior, sem recomeçar do 1. Numa série sem código de validação a aplicação não emite. A partir de 1 de dezembro, o ecrã **Configuração › Faturação certificada** lembra-o com o aviso "Crie e comunique as séries de <ano seguinte>" e diz a que tipos de documento falta a série; em janeiro, se ainda faltar, o aviso passa a "Falta".
 
 ## 7. Rotina mensal
 
@@ -122,19 +122,26 @@ Até ao **dia 5 de cada mês**, entregue à AT o SAF-T do mês anterior:
 1. **Faturação › SAF-T**, escolha o mês (a aplicação propõe o mês anterior), **Verificar**, depois **Exportar SAF-T**.
 2. Envie o ficheiro no portal e-Fatura (ou mande-o ao contabilista, se for ele a tratar disso).
 
-O ecrã lembra o prazo e, em **Exportações feitas**, mostra o que já foi exportado.
+3. Depois de entregar, volte ao ecrã e carregue em **Marcar como enviado à AT**. Fica registado quem marcou e quando; se se enganou, **Desfazer** repõe.
 
-Num mês **sem faturação**, a lei manda comunicar à AT que não houve faturas. Isso faz-se no Portal das Finanças; a aplicação não o faz por si. O sítio exato no portal é a confirmar com o contabilista.
+O ecrã lembra o prazo a vermelho só enquanto o mês não estiver marcado como enviado e, em **Exportações feitas**, mostra o que já foi exportado e o que já foi enviado. A marca é um apontamento da clínica: a aplicação não fala com a AT e não confirma a entrega.
+
+Num mês **sem faturação**, a lei manda comunicar à AT que não houve faturas. Isso faz-se no Portal das Finanças; a aplicação não o faz por si. O sítio exato no portal é a confirmar com o contabilista. Quando verifica um mês sem faturas, o ecrã do SAF-T lembra esta obrigação.
 
 ## 8. Cópias de segurança e os 10 anos
 
 A lei obriga a guardar as faturas, as cópias de segurança e esta documentação durante **10 anos**, com cópias num local diferente do computador da clínica.
 
-- Em **Configuração › Cópia de segurança**, carregue em **Descarregar cópia de segurança** todos os dias. O ficheiro `.zip` tem a base de dados, os ficheiros dos pacientes e a chave de assinatura das faturas (`fiscal/chave-privada.pem`).
+- A aplicação faz sozinha uma cópia por dia para a pasta `data/copias` e guarda as últimas 14. **Estas cópias estão no mesmo disco: não protegem de uma avaria, de um roubo nem de um incêndio.** Servem para voltar atrás depois de um engano.
+- Por isso, em **Configuração › Cópia de segurança**, carregue em **Descarregar cópia de segurança** e leve o ficheiro para fora do computador, de preferência todos os dias. O ecrã mostra a data da última cópia descarregada e, se passarem mais de 7 dias, o administrador vê uma faixa vermelha no topo. O ficheiro `.zip` tem a base de dados, os ficheiros dos pacientes, o logótipo e a chave de assinatura das faturas (`fiscal/chave-privada.pem`).
 - **A cópia contém a chave de assinatura.** Quem tiver o ficheiro tem os dados de saúde dos pacientes e pode assinar documentos em nome da clínica. Guarde as cópias como guarda as chaves da clínica e não as envie por e-mail.
 - Guarde-as fora da clínica: um disco externo que vai para casa, ou um serviço de armazenamento cifrado.
 - O ficheiro `estado.json`, onde a aplicação aponta o último número de cada série, fica de fora da cópia de propósito. Assim, mesmo que alguém reponha a cópia inteira por cima da pasta `data`, o `estado.json` que está no computador continua lá e a aplicação dá pela reposição (ponto 10).
 - Se trocar de computador, leve a pasta `data` inteira.
+
+O logótipo que sai nos documentos muda-se em **Configuração › Clínica › Logótipo dos documentos** (ficheiro PNG até 300 KB); vai também na cópia de segurança.
+
+Se alguém carregar duas vezes em emitir o mesmo documento para o mesmo paciente em menos de 10 segundos, a aplicação pergunta antes de emitir o segundo, para não saírem faturas em duplicado por engano.
 
 ## 9. Se a aplicação bloquear a emissão
 
@@ -205,3 +212,6 @@ Perguntas e decisões sobre terceiros pagadores e comissões:
 25. Convenções diferentes. ADSE, seguradoras e cheque-dentista têm regras próprias (tabelas de preços, quem recebe a fatura do valor total). A aplicação só faz uma repartição por percentagem, igual para todos os atos da entidade. Há alguma convenção da clínica em que a fatura do valor total tem de sair em nome do paciente, ou em que o valor é fixo por ato e não uma percentagem? Enquanto não houver resposta, deixe a comparticipação a zero nessas entidades e fature como até aqui.
 
 Dois limites desta versão: o pagamento que a entidade fizer não tem ainda recibo na aplicação ("Receber pagamento" é por paciente), e uma comparticipação de 100 % não é aceite, porque daria ao paciente uma fatura de total zero.
+
+26. Séries por ano. A aplicação avisa em dezembro para criar e comunicar séries com o ano seguinte no identificador. É obrigatório abrir séries novas todos os anos, ou a clínica pode continuar a numerar nas mesmas? (Se puder, ignore o aviso: a aplicação continua na série ativa.)
+27. Prazo do SAF-T. O ecrã usa o dia 5 do mês seguinte como prazo de entrega. Confirma-se esta data para a clínica?

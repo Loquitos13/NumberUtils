@@ -438,6 +438,22 @@ function linhaFiscal(l, doServico) {
 // médico: fatura e recebe, mas não desfaz documentos (auditoria M2)
 function naoMedico(user, acao) { if (restrito(user)) throw new HttpError(403, `O perfil de médico não pode ${acao}: peça à receção ou a um administrador.`); }
 function limites(o) { const fora = FISCAL.foraDosLimites(o); if (fora) throw new HttpError(400, fora); }
+// Pedido repetido (duplo clique, reenvio por falha de rede): o mesmo utilizador a emitir o mesmo (paciente, tipo, linhas e valores) em menos de 10 s
+// recebe 409 "pedido_repetido", salvo confirmar: true. Devolve a função que regista a emissão quando esta fica gravada.
+// shortcut: em memória (um só processo); com vários processos ou para sobreviver a um reinício, passar para a base de dados.
+// Liga-se no servidor a sério (10 s); nos testes que carregam o servidor em processo fica desligado, salvo REPETIDO_MS (emitem documentos iguais de seguida, de propósito).
+const REPETIDO_MS = process.env.REPETIDO_MS != null ? Number(process.env.REPETIDO_MS) || 0 : require.main === module ? 10e3 : 0;
+const recentes = new Map(); // chave → { t, numero }, pela ordem em que foram emitidos
+function pedidoRepetido(user, body, partes) {
+  const chave = crypto.createHash('sha1').update(JSON.stringify([user.id, user.formacao, ...partes])).digest('hex'), t = Date.now();
+  for (const [k, v] of recentes) { if (t - v.t < REPETIDO_MS) break; recentes.delete(k); }
+  const r = recentes.get(chave);
+  if (r && body.confirmar !== true) {
+    throw Object.assign(new HttpError(409, `Acabou de emitir um documento igual para este paciente (${r.numero}). Se é mesmo outro, confirme; senão, não repita.`), { codigo: 'pedido_repetido' });
+  }
+  return d => { recentes.delete(chave); recentes.set(chave, { t: Date.now(), numero: d.numero }); return d; };
+}
+const n0 = v => Number(v) || 0;
 function criarDocumento(body, user) {
   const tipo = body.tipo;
   if (!['FT', 'FS', 'FR', 'ND', 'NC', 'PF'].includes(tipo)) throw new HttpError(400, 'Tipo de documento inválido');
@@ -445,13 +461,15 @@ function criarDocumento(body, user) {
   const corrige = tipo === 'NC' || tipo === 'ND';
   if (corrige) naoMedico(user, 'emitir notas de crédito ou de débito');
   limites({ linhas, notas: body.notas, origem: body.origem });
+  const emitido = pedidoRepetido(user, body, ['doc', tipo, n0(body.paciente_id), n0(body.entidade_id), n0(body.ref_documento_id),
+    linhas.map(l => [String(l.descricao), l.qtd == null || l.qtd === '' ? 1 : n0(l.qtd), n0(l.preco), n0(l.desconto_pct), n0(l.iva_id), n0(l.iva), n0(l.servico_id), n0(l.tratamento_id), String(l.dente ?? '')])]);
   const ligar = DEBITO.includes(tipo) && !user.formacao; // os documentos de formação não mexem nos tratamentos
   if (ligar) for (const l of linhas) if (l.tratamento_id) {
     const t = get(`SELECT t.paciente_id, d.numero FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
     if (!t || Number(t.paciente_id) !== Number(body.paciente_id)) throw new HttpError(400, 'Tratamento não pertence a este paciente');
     if (t.numero) throw new HttpError(409, `"${l.descricao}" já está faturado (${t.numero}). Atualize a página.`);
   }
-  return tx(() => {
+  return emitido(tx(() => {
     const ls = linhas.map(l => linhaFiscal(l, !corrige));
     // FR (e FS paga no ato) sem pagamentos discriminados: um só, pelo total, no meio indicado
     const noAto = tipo === 'FR' || (tipo === 'FS' && body.pago_ato !== false && body.pago_ato !== 0);
@@ -463,7 +481,7 @@ function criarDocumento(body, user) {
     const data = body.data || today();
     if (ligar) for (const l of linhas) if (l.tratamento_id) run("UPDATE tratamentos SET documento_id=?, estado=CASE WHEN estado='planeado' THEN 'realizado' ELSE estado END, data=COALESCE(data, ?) WHERE id=?", docId, data, l.tratamento_id);
     return docComLinhas(docId);
-  });
+  }));
 }
 
 function emAberto(pid) {
@@ -479,10 +497,11 @@ function criarRecibo(body, user) {
   if (!(valor > 0 && Number.isFinite(valor))) throw new HttpError(400, 'Valor inválido');
   limites({ notas: body.notas });
   const ids = (Array.isArray(body.documento_ids) ? body.documento_ids : body.documento_id ? [body.documento_id] : []).map(Number);
+  const emitido = pedidoRepetido(user, body, ['recibo', n0(body.paciente_id), valor, [...ids].sort((a, b) => a - b), String(body.metodo ?? '')]);
   const abertos = emAberto(body.paciente_id).filter(d => ids.includes(d.id));
   const legados = abertos.filter(d => d.legado === 1);
   if (legados.length && legados.length < abertos.length) throw new HttpError(400, 'Os documentos anteriores à faturação certificada recebem-se num recibo à parte: escolha só esses, ou só os outros.');
-  return tx(() => {
+  return emitido(tx(() => {
     const linhas = [], pagamentos = [], meio = { metodo: body.metodo, mecanismo: body.mecanismo, notas: body.notas };
     let resto = valor;
     for (const d of abertos) {
@@ -498,7 +517,7 @@ function criarRecibo(body, user) {
     if (legados.length) return docComLinhas(reciboLegado(body, linhas, pagamentos, user));
     return docComLinhas(FISCAL.emitir({ tipo: 'RG', paciente_id: body.paciente_id, data: body.data, notas: body.notas, ref_documento_id: abertos.length === 1 ? abertos[0].id : null,
       linhas, pagamentos, formacao: user.formacao, confirmar_relogio: body.confirmar_relogio }, user));
-  });
+  }));
 }
 // Pagamento de documentos anteriores à certificação: recibo interno marcado como legado (sem série, assinatura nem ATCUD; fora do SAF-T).
 // Um RG certificado não pode referir uma fatura que o SAF-T não leva.
@@ -678,30 +697,43 @@ function lotes(pid) {
 }
 
 // ---------- estatísticas ----------
-function estatisticas(q) {
+// Quem vê o quê: admin e receção veem a clínica toda ('clinica'); o médico só os seus números — as suas consultas e os seus atos — e nenhum
+// total da clínica ('medico'); os outros perfis (assistente) veem a atividade sem valores em euros ('atividade').
+const ambitoDe = u => ['admin', 'rececao'].includes(u.perfil) ? 'clinica' : restrito(u) ? 'medico' : 'atividade';
+// faturação por ato: o médico do tratamento faturado; sem tratamento, o do documento
+const SQL_ATOS = `FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id LEFT JOIN tratamentos t ON t.id=l.tratamento_id
+  LEFT JOIN medicos md ON md.id=COALESCE(t.medico_id, d.medico_id)
+  WHERE d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_FAT}`, SQL_ATO = "CASE WHEN d.tipo='NC' THEN -l.total ELSE l.total END", SQL_MED_ATO = 'COALESCE(t.medico_id, d.medico_id)';
+function estatisticas(q, user) {
   const de = q.get('de') || today().slice(0, 8) + '01';
   const ate = q.get('ate') || today();
   const ateFim = ate + 'T23:59';
-  const porEstado = all(`SELECT e.nome, e.cor, COUNT(*) n FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ? GROUP BY e.id ORDER BY e.ordem`, de, ateFim);
+  const ambito = ambitoDe(user), medico = ambito === 'medico', clinica = ambito === 'clinica';
+  const pm = medico ? [user.medico_id ?? -1] : [], so = col => medico ? ` AND ${col}=?` : ''; // o médico sem medico_id não vê nada
+  const porEstado = all(`SELECT e.nome, e.cor, COUNT(*) n FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ?${so('m.medico_id')} GROUP BY e.id ORDER BY e.ordem`, de, ateFim, ...pm);
   const porMedico = all(`SELECT md.nome, md.cor, COUNT(*) n,
     SUM(CASE WHEN e.categoria='REALIZADAS' THEN 1 ELSE 0 END) realizadas, SUM(CASE WHEN e.categoria='FALTAS' THEN 1 ELSE 0 END) faltas
-    FROM marcacoes m JOIN medicos md ON md.id=m.medico_id LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ? GROUP BY md.id ORDER BY n DESC`, de, ateFim);
-  const fatMedico = all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(c.valor),2) total
-    FROM (${SQL_COMISSAO}) c LEFT JOIN medicos md ON md.id=c.medico_id WHERE c.data BETWEEN ? AND ? GROUP BY md.id ORDER BY total DESC`, de, ate);
+    FROM marcacoes m JOIN medicos md ON md.id=m.medico_id LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ?${so('m.medico_id')} GROUP BY md.id ORDER BY n DESC`, de, ateFim, ...pm);
+  const fatMedico = ambito === 'atividade' ? [] : all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(c.valor),2) total
+    FROM (${SQL_COMISSAO}) c LEFT JOIN medicos md ON md.id=c.medico_id WHERE c.data BETWEEN ? AND ?${so('c.medico_id')} GROUP BY md.id ORDER BY total DESC`, de, ate, ...pm);
   for (const f of fatMedico) f.comissao = r2(f.total * (f.comissao_pct || 0) / 100);
-  const fatMes = all(`SELECT substr(data,1,7) mes, ROUND(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),2) total FROM documentos
-    WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data BETWEEN ? AND ? GROUP BY mes ORDER BY mes`, de, ate);
-  const recebMetodo = all(`SELECT COALESCE(metodo,'-') metodo, ROUND(SUM(valor),2) total FROM pagamentos WHERE estado='ativo' AND data BETWEEN ? AND ? GROUP BY metodo ORDER BY total DESC`, de, ate);
+  const fatMes = clinica ? all(`SELECT substr(data,1,7) mes, ROUND(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),2) total FROM documentos
+    WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data BETWEEN ? AND ? GROUP BY mes ORDER BY mes`, de, ate)
+    : medico ? all(`SELECT substr(d.data,1,7) mes, ROUND(SUM(${SQL_ATO}),2) total ${SQL_ATOS} AND d.data BETWEEN ? AND ? AND ${SQL_MED_ATO}=? GROUP BY mes ORDER BY mes`, de, ate, ...pm) : [];
+  const recebMetodo = clinica ? all(`SELECT COALESCE(metodo,'-') metodo, ROUND(SUM(valor),2) total FROM pagamentos WHERE estado='ativo' AND data BETWEEN ? AND ? GROUP BY metodo ORDER BY total DESC`, de, ate) : [];
   const topServicos = all(`SELECT COALESCE(s.nome, t.descricao) nome, COUNT(*) n, ROUND(SUM(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)),2) valor FROM tratamentos t LEFT JOIN servicos s ON s.id=t.servico_id
-    WHERE t.estado='realizado' AND t.data BETWEEN ? AND ? GROUP BY COALESCE(s.nome, t.descricao) ORDER BY n DESC LIMIT 10`, de, ate);
-  const novos = get(`SELECT COUNT(*) n FROM pacientes WHERE substr(criado_em,1,10) BETWEEN ? AND ?`, de, ate).n;
-  const razoes = all(`SELECT r.descricao nome, COUNT(*) n FROM pacientes p JOIN razoes_visita r ON r.id=p.razao_visita_id WHERE substr(p.criado_em,1,10) BETWEEN ? AND ? GROUP BY r.id ORDER BY n DESC`, de, ate);
+    WHERE t.estado='realizado' AND t.data BETWEEN ? AND ?${so('t.medico_id')} GROUP BY COALESCE(s.nome, t.descricao) ORDER BY n DESC LIMIT 10`, de, ate, ...pm);
+  if (ambito === 'atividade') for (const t of topServicos) delete t.valor;
+  const pn = [de, ate], meus = soMeus(user, 'p.id', [], pn).map(w => ' AND ' + w).join(''); // novos pacientes: para o médico, só os que lhe estão atribuídos
+  const novos = get(`SELECT COUNT(*) n FROM pacientes p WHERE substr(p.criado_em,1,10) BETWEEN ? AND ?${meus}`, ...pn).n;
+  const razoes = all(`SELECT r.descricao nome, COUNT(*) n FROM pacientes p JOIN razoes_visita r ON r.id=p.razao_visita_id WHERE substr(p.criado_em,1,10) BETWEEN ? AND ?${meus} GROUP BY r.id ORDER BY n DESC`, ...pn);
   const totalMarc = porEstado.reduce((a, b) => a + b.n, 0);
-  const faltas = all(`SELECT COUNT(*) n FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE e.categoria='FALTAS' AND m.inicio BETWEEN ? AND ?`, de, ateFim)[0].n;
-  const faturado = r2(fatMes.reduce((a, b) => a + b.total, 0));
-  const recebido = r2(recebMetodo.reduce((a, b) => a + b.total, 0));
-  const emDivida = q.get('sem_divida') === '1' ? undefined : r2(saldosPacientes().reduce((a, p) => a + (p.saldo > 0 ? p.saldo : 0), 0));
-  return { de, ate, porEstado, porMedico, fatMedico, fatMes, recebMetodo, topServicos, razoes,
+  const faltas = all(`SELECT COUNT(*) n FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE e.categoria='FALTAS' AND m.inicio BETWEEN ? AND ?${so('m.medico_id')}`, de, ateFim, ...pm)[0].n;
+  // em euros: a clínica toda só para admin/receção; o médico leva o total dos seus atos; os outros perfis nenhum valor
+  const faturado = ambito === 'atividade' ? undefined : r2(fatMes.reduce((a, b) => a + b.total, 0));
+  const recebido = clinica ? r2(recebMetodo.reduce((a, b) => a + b.total, 0)) : undefined;
+  const emDivida = !clinica || q.get('sem_divida') === '1' ? undefined : r2(saldosPacientes().reduce((a, p) => a + (p.saldo > 0 ? p.saldo : 0), 0));
+  return { de, ate, ambito, porEstado, porMedico, fatMedico, fatMes, recebMetodo, topServicos, razoes,
     kpi: { marcacoes: totalMarc, faltas, taxaFaltas: totalMarc ? r2(faltas * 100 / totalMarc) : 0, novos, faturado, recebido, emDivida } };
 }
 
@@ -784,14 +816,17 @@ async function lembretesAutomaticos() {
 }
 
 // ---------- backup ----------
-// ZIP com clinica.db (cópia VACUUM INTO) e as pastas anexos/ e fiscal/ (a chave de assinatura: sem ela a cópia não serve)
-async function backup(res) {
+const setCfg = (k, v) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, String(v));
+// ZIP com clinica.db (cópia VACUUM INTO), as pastas anexos/ e fiscal/ (a chave de assinatura: sem ela a cópia não serve) e o logótipo da clínica.
+// antes(): corre com a cópia pronta, imediatamente antes de escrever (os cabeçalhos da resposta só saem quando já não há erro por dar)
+async function escreverCopia(out, antes) {
   // dentro de DATA_DIR e só legível pelo dono; nome aleatório (dois backups em simultâneo não colidem); apagada no fim
   const tmp = path.join(D.DATA_DIR, `.clinica-backup-${crypto.randomBytes(6).toString('hex')}.db`);
   try {
     D.db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
     fs.chmodSync(tmp, 0o600);
     const entradas = [{ nome: 'clinica.db', ficheiro: tmp }];
+    if (fs.existsSync(IMP.F_LOGO)) entradas.push({ nome: 'logo.png', ficheiro: IMP.F_LOGO });
     for (const pasta of ['anexos', 'fiscal']) {
       const dir = path.join(D.DATA_DIR, pasta);
       for (const rel of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
@@ -801,14 +836,73 @@ async function backup(res) {
       }
     }
     ZIP.verificar(entradas);
+    antes?.();
+    return await ZIP.escrever(out, entradas);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+// cópia pedida pelo administrador: é a única que sai do computador, por isso é a data dela que conta para o aviso dos 7 dias
+async function backup(res) {
+  try {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="clinica-backup-${stamp}.zip"` });
-    await ZIP.escrever(res, entradas);
+    await escreverCopia(res, () => res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="clinica-backup-${stamp}.zip"` }));
+    setCfg('backup_descarregado_em', agora());
     return true;
   } catch (e) {
     if (!res.headersSent) throw e; // ainda dá para responder com o erro normal
     console.error('backup:', e.message); res.destroy(); return false;
-  } finally { fs.rmSync(tmp, { force: true }); }
+  }
+}
+// Cópia automática: uma por dia em data/copias/ (o mesmo ZIP da cópia manual), ficam as últimas 14. Fica no mesmo disco:
+// protege de um engano ou de uma base de dados estragada, não de uma avaria do disco (para isso é a cópia descarregada).
+const DIR_COPIAS = path.join(D.DATA_DIR, 'copias'), MAX_COPIAS = 14, RE_COPIA = /^clinica-copia-(\d{4}-\d\d-\d\d)\.zip$/;
+const copiasLocais = () => { try { return fs.readdirSync(DIR_COPIAS).filter(f => RE_COPIA.test(f)).sort(); } catch { return []; } };
+let copiaEmCurso = false;
+// → caminho da cópia feita, ou null se a de hoje já existe (ou não foi possível: fica no log do servidor e tenta-se na hora seguinte)
+async function copiaAutomatica(dia = today()) {
+  const destino = path.join(DIR_COPIAS, `clinica-copia-${dia}.zip`);
+  if (copiaEmCurso || fs.existsSync(destino)) return null;
+  copiaEmCurso = true;
+  try {
+    fs.mkdirSync(DIR_COPIAS, { recursive: true, mode: 0o700 });
+    await escreverCopia(fs.createWriteStream(destino + '.tmp', { mode: 0o600 }));
+    fs.renameSync(destino + '.tmp', destino); // só fica com o nome final depois de completa
+    for (const f of copiasLocais().slice(0, -MAX_COPIAS)) fs.rmSync(path.join(DIR_COPIAS, f), { force: true });
+    D.log(null, 'cópia automática', path.basename(destino));
+    return destino;
+  } catch (e) { console.error('cópia automática:', e.message); fs.rmSync(destino + '.tmp', { force: true }); return null; }
+  finally { copiaEmCurso = false; }
+}
+function estadoCopias() {
+  const c = D.getConfig(), locais = copiasLocais();
+  return { descarregada_em: c.backup_descarregado_em || null, automatica_em: locais.length ? RE_COPIA.exec(locais.at(-1))[1] : null, automaticas: locais.length, max: MAX_COPIAS, pasta: DIR_COPIAS };
+}
+
+// ---------- logótipo dos documentos ----------
+const LOGO_MAX = 300e3, PNG_ASSINATURA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// PNG a sério: assinatura, primeiro bloco IHDR com dimensões plausíveis e último bloco IEND (ficheiro inteiro). O conteúdo nunca é interpretado no servidor.
+function validarPng(buf) {
+  const msg = 'O logótipo tem de ser uma imagem PNG (até 300 KB). Exporte-o como PNG e tente outra vez.';
+  if (!Buffer.isBuffer(buf) || buf.length < 57 || !buf.subarray(0, 8).equals(PNG_ASSINATURA) || buf.toString('latin1', 12, 16) !== 'IHDR' || buf.toString('latin1', buf.length - 8, buf.length - 4) !== 'IEND') throw new HttpError(400, msg);
+  const larg = buf.readUInt32BE(16), alt = buf.readUInt32BE(20);
+  if (!(larg >= 1 && larg <= 4000 && alt >= 1 && alt <= 4000)) throw new HttpError(400, 'O logótipo tem dimensões inválidas: use uma imagem até 4000 × 4000 píxeis.');
+}
+async function logotipo(m, req, res, user) {
+  if (m === 'GET') { // o que os documentos levam: o da clínica ou, sem ele, o que vem com a aplicação
+    const f = IMP.ficheiroLogo();
+    let dados; try { dados = fs.readFileSync(f); } catch { throw new HttpError(404, 'Sem logótipo'); }
+    send(res, 200, dados, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Logotipo': f === IMP.F_LOGO ? 'proprio' : 'fabrica' });
+    return undefined;
+  }
+  requireAdmin(user);
+  if (m === 'PUT') {
+    let buf; try { buf = await readBody(req, res, LOGO_MAX, true); } catch (e) { if (e.status === 413) e.message = 'O logótipo tem de ter no máximo 300 KB. Reduza a imagem e tente outra vez.'; throw e; }
+    validarPng(buf);
+    fs.writeFileSync(IMP.F_LOGO + '.tmp', buf, { mode: 0o600 }); fs.renameSync(IMP.F_LOGO + '.tmp', IMP.F_LOGO);
+    D.log(user.id, 'logótipo dos documentos', `carregado (${buf.length} bytes)`);
+    return { ok: true, proprio: true };
+  }
+  if (m === 'DELETE') { fs.rmSync(IMP.F_LOGO, { force: true }); D.log(user.id, 'logótipo dos documentos', 'removido'); return { ok: true, proprio: false }; }
+  throw new HttpError(405, 'Método não suportado');
 }
 
 // ---------- listagens ----------
@@ -1001,7 +1095,7 @@ async function api(req, res, url) {
   }
   // sem sessão, recusa antes de ler/analisar o corpo (não gasta CPU nem memória com pedidos anónimos)
   if (parts[0] !== 'login' && !currentUser(req)) { res.setHeader('Connection', 'close'); throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.'); }
-  const binario = m === 'POST' && parts[0] === 'pacientes' && parts[2] === 'anexos'; // upload: corpo binário, lido em anexos.js
+  const binario = (m === 'POST' && parts[0] === 'pacientes' && parts[2] === 'anexos') || (parts[0] === 'config' && parts[1] === 'logo'); // upload: corpo binário, lido em anexos.js / logotipo()
   const body = ['POST', 'PUT'].includes(m) && !binario ? await readBody(req, res, parts[0] === 'login' ? 64e3 : 5e6) : {};
 
   if (parts[0] === 'login') {
@@ -1052,9 +1146,11 @@ async function api(req, res, url) {
       return { ok: true };
     }
     case 'config':
+      if (r1 === 'logo') return logotipo(m, req, res, user); // GET/PUT/DELETE /api/config/logo
       if (m === 'GET') return cfgPublica();
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
+      if (Object.keys(body).some(k => /^(backup_|saft_|instalado_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
       // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
       if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS NOT 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
@@ -1299,6 +1395,7 @@ async function api(req, res, url) {
           LEFT JOIN medicos md ON md.id=o.medico_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.data DESC, o.id DESC LIMIT 500`, ...params);
       }
       if (m === 'GET' && id && r2_ === 'html') { send(res, 200, IMP.pedido(IMP.documentoDoOrcamento(id), q), IMP.CABECALHOS); return; }
+      if (m === 'POST' && id && r2_ === 'impressao') { send(res, 200, IMP.imprimir(IMP.documentoDoOrcamento(id), { via: body.via }), IMP.CABECALHOS); return; }
       if (m === 'GET' && id) return orcamentoCompleto(id);
       if (m === 'POST' && id && r2_ === 'aceitar') return aceitarOrcamento(id, user);
       if (m === 'POST' && id && r2_ === 'emitir') return emitirOrcamento(id, body, user);
@@ -1328,8 +1425,9 @@ async function api(req, res, url) {
           + COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) pago FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id
           ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY d.data DESC, d.id DESC LIMIT 1000`, ...params);
       }
-      // HTML do documento feito no servidor (impressao.js). Sem ?imprimir=1 é só para ver no ecrã e não conta como impressão.
+      // HTML do documento feito no servidor (impressao.js). O GET é só para ver no ecrã; imprimir é um POST, que conta a impressão (a seguinte sai "2.ª via").
       if (m === 'GET' && id && r2_ === 'html') { send(res, 200, IMP.pedido(id, q), IMP.CABECALHOS); return; }
+      if (m === 'POST' && id && r2_ === 'impressao') { send(res, 200, IMP.imprimir(id, { via: body.via }), IMP.CABECALHOS); return; }
       if (m === 'GET' && id) return docComLinhas(id);
       if (m === 'POST' && id && r2_ === 'anular') return anularDocumento(id, user, body.motivo);
       if (m === 'POST' && id && r2_ === 'email') {
@@ -1387,7 +1485,7 @@ async function api(req, res, url) {
         LEFT JOIN medicos md ON md.id=pr.medico_id LEFT JOIN laboratorios l ON l.id=pr.laboratorio_id
         ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY pr.data_prevista, pr.id DESC`, ...params);
     }
-    case 'estatisticas': return estatisticas(q);
+    case 'estatisticas': return estatisticas(q, user);
     case 'revisoes': { // última consulta realizada há mais de um ano e nenhuma marcação futura
       const params = [], meus = soMeus(user, 'p.id', [], params).map(w => 'AND ' + w).join('');
       return all(`SELECT p.id, p.numero, p.nome, p.telemovel, p.email, p.sms_ok, u.ultima FROM pacientes p
@@ -1427,14 +1525,17 @@ async function api(req, res, url) {
       const d = today(), pAniv = [d.slice(5)], wAniv = soMeus(user, 'id', ['ativo=1', 'substr(data_nasc,6)=?'], pAniv);
       const marc = all(`${AGENDA_SQL} WHERE m.inicio >= ? AND m.inicio < ? ORDER BY m.inicio`, d, d + 'U'); // intervalo (não LIKE): usa o índice
       const conta = (t, where, ...params) => get(`SELECT COUNT(*) n FROM ${t} WHERE ${soMeus(user, 'paciente_id', where, params).join(' AND ')}`, ...params).n;
+      const ambito = ambitoDe(user); // totais em euros: a clínica só para admin/receção; o médico vê os seus atos de hoje; os outros perfis nada
       return {
+        ambito,
         hoje: agendaPara(user, marc),
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
         aniversarios: all(`SELECT id, nome, data_nasc FROM pacientes WHERE ${wAniv.join(' AND ')}`, ...pAniv),
-        faturado_hoje: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data=?`, d).s),
-        recebido_hoje: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND data=?", d).s),
+        faturado_hoje: ambito === 'clinica' ? r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data=?`, d).s)
+          : ambito === 'medico' ? r2(get(`SELECT COALESCE(SUM(${SQL_ATO}),0) s ${SQL_ATOS} AND d.data=? AND ${SQL_MED_ATO}=?`, d, user.medico_id ?? -1).s) : undefined,
+        recebido_hoje: ambito === 'clinica' ? r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND data=?", d).s) : undefined,
         orcamentos_abertos: conta('orcamentos', ["estado='aberto'"]),
         feriado: feriadosAno(new Date().getFullYear()).find(f => f.data === d) || null,
       };
@@ -1450,8 +1551,10 @@ async function api(req, res, url) {
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
-    case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res); // SAF-T (PT): só administradores
-    case 'backup': requireAdmin(user); D.log(user.id, await backup(res) ? 'backup' : 'backup falhou', ''); return undefined;
+    case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res, body); // SAF-T (PT): só administradores
+    case 'backup': requireAdmin(user);
+      if (r1 === 'estado') return estadoCopias();
+      D.log(user.id, await backup(res) ? 'backup' : 'backup falhou', ''); return undefined;
   }
   throw new HttpError(404, 'Rota não encontrada');
 }
@@ -1487,15 +1590,35 @@ async function tratar(req, res) {
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)
 // chave, triggers, reposição de cópias e verificação rápida de integridade
+run('INSERT OR IGNORE INTO config VALUES (?,?)', 'instalado_em', today()); // de quando conta o aviso da cópia de segurança enquanto nunca se descarregou nenhuma
 if (FISCAL.arranque().bloqueada) console.error('\n  ATENÇÃO: a verificação de integridade da faturação falhou. A emissão está bloqueada (Configuração › Faturação certificada).\n');
 const server = HTTPS ? https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, tratar) : http.createServer(tratar);
 
 // rede local: cabeçalhos em 20 s (slowloris); 120 s para o pedido inteiro (anexos de 20 MB em Wi-Fi lento)
 Object.assign(server, { headersTimeout: 20000, requestTimeout: 120000, keepAliveTimeout: 5000 });
 
+// fecho limpo (Ctrl+C, fecho da janela, paragem do serviço): verifica a integridade fiscal como no arranque, para um problema ficar registado já e não só na manhã seguinte
+function verificarAoFechar() {
+  try {
+    const v = FISCAL.verificar({ completo: false });
+    console.log(`\n  Verificação de integridade ao fechar: ${v.ok ? `${v.verificados} documentos, sem problemas` : `${v.problemas.length} problema(s)${v.bloqueada ? ' — a emissão fica bloqueada' : ''}`}`);
+    return v;
+  } catch (e) { console.error('verificação ao fechar:', e.message); return null; }
+}
+
 if (require.main === module) {
+  let aFechar = false;
+  for (const sinal of ['SIGINT', 'SIGTERM']) process.on(sinal, () => {
+    if (aFechar) return; aFechar = true;
+    verificarAoFechar();
+    server.close(() => process.exit(0)); server.closeAllConnections();
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
   setInterval(lembretesAutomaticos, 5 * 60 * 1000);
   setTimeout(lembretesAutomaticos, 15 * 1000);
+  // cópia de segurança automática do dia: 5 minutos depois de arrancar e depois de hora a hora (só faz alguma coisa se a de hoje ainda não existir)
+  setTimeout(() => copiaAutomatica(), 5 * 60 * 1000).unref();
+  setInterval(() => copiaAutomatica(), 60 * 60 * 1000).unref();
   server.listen(PORT, '0.0.0.0', () => {
     const ips = Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
     console.log(`\n  Clínica Dentária — servidor ativo`);
@@ -1512,4 +1635,4 @@ if (require.main === module) {
   }).listen(RED, '0.0.0.0', () => console.log(`  Redireciona http://…:${RED} para https\n`));
 }
 
-module.exports = { lembretesAutomaticos, server, pascoa, r2 };
+module.exports = { lembretesAutomaticos, server, pascoa, r2, copiaAutomatica, verificarAoFechar };

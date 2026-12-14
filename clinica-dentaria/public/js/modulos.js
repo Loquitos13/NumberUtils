@@ -12,7 +12,8 @@ route('inicio', async (view) => {
     ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}</div>
     <div class="facts">
       <a class="fact" href="#/agenda"><div class="l">Marcações hoje</div><div class="v">${ativas.length}</div><div class="small muted">${hoje.filter(m => m.estado_nome === 'Presente').length} presente(s)</div></a>
-      <a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>
+      ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
+        : d.faturado_hoje != null ? `<div class="fact"><div class="l">Os meus atos faturados hoje</div><div class="v ok">${eur(d.faturado_hoje)}</div></div>` : ''}
       <a class="fact" href="#/proteses/atraso"><div class="l">Próteses em atraso</div><div class="v ${d.proteses_atraso ? 'danger' : ''}">${d.proteses_atraso}</div><div class="small muted">${d.proteses_clinica} na clínica p/ entrega</div></a>
       <a class="fact" href="#/stocks"><div class="l">Alertas de stock</div><div class="v ${d.stock_alertas ? 'warn' : ''}">${d.stock_alertas}</div><div class="small muted">${d.orcamentos_abertos} orçamento(s) em aberto</div></a>
     </div>
@@ -203,18 +204,18 @@ route('estatisticas', async (view) => {
     const k = s.kpi;
     $('#es-body').innerHTML = `<div class="facts">
       <div class="fact"><div class="l">Marcações</div><div class="v">${k.marcacoes}</div><div class="small muted">${k.faltas} faltas (${num(k.taxaFaltas, 1)}%)</div></div>
-      <div class="fact"><div class="l">Faturado</div><div class="v">${eur(k.faturado)}</div></div>
-      <div class="fact"><div class="l">Recebido</div><div class="v ok">${eur(k.recebido)}</div></div>
-      <div class="fact"><div class="l">Novos pacientes</div><div class="v">${k.novos}</div><div class="small muted">Dívida total: ${eur(k.emDivida)}</div></div></div>
+      ${k.faturado != null ? `<div class="fact"><div class="l">${s.ambito === 'medico' ? 'Os meus atos faturados' : 'Faturado'}</div><div class="v">${eur(k.faturado)}</div></div>` : ''}
+      ${k.recebido != null ? `<div class="fact"><div class="l">Recebido</div><div class="v ok">${eur(k.recebido)}</div></div>` : ''}
+      <div class="fact"><div class="l">Novos pacientes</div><div class="v">${k.novos}</div>${k.emDivida != null ? `<div class="small muted">Dívida total: ${eur(k.emDivida)}</div>` : ''}</div></div>
       <div class="grid g2">
         <div class="card"><h2 style="font-size:.92rem">Marcações por estado</h2>${hbars(s.porEstado, { color: r => r.cor })}</div>
         <div class="card"><h2 style="font-size:.92rem">Marcações por médico</h2>${table(s.porMedico, [{ h: 'Médico', f: r => `<span class="dot" style="background:${esc(r.cor)}"></span>${esc(r.nome)}` },
           { h: 'Total', cls: 'right', f: r => r.n }, { h: 'Realizadas', cls: 'right', f: r => r.realizadas }, { h: 'Faltas', cls: 'right', f: r => r.faltas }], { empty: 'Sem dados' })}</div>
-        <div class="card"><h2 style="font-size:.92rem" title="Valor dos atos faturados por cada médico (preço menos descontos comerciais), seja quem for que os pague: paciente, adiantamento ou entidade">Atos faturados por médico e comissões</h2>${table(s.fatMedico, [{ h: 'Médico', f: r => esc(r.nome) }, { h: 'Valor dos atos', cls: 'right', f: r => eur(r.total) },
+        ${k.faturado != null ? `<div class="card"><h2 style="font-size:.92rem" title="Valor dos atos faturados por cada médico (preço menos descontos comerciais), seja quem for que os pague: paciente, adiantamento ou entidade">${s.ambito === 'medico' ? 'Os meus atos faturados e comissão' : 'Atos faturados por médico e comissões'}</h2>${table(s.fatMedico, [{ h: 'Médico', f: r => esc(r.nome) }, { h: 'Valor dos atos', cls: 'right', f: r => eur(r.total) },
           { h: '%', cls: 'right', f: r => num(r.comissao_pct || 0) + '%' }, { h: 'Comissão', cls: 'right', f: r => eur(r.comissao) }], { empty: 'Sem faturação' })}</div>
-        <div class="card"><h2 style="font-size:.92rem">Faturação mensal</h2>${s.fatMes.length ? `<div class="vbars">${s.fatMes.map(m => `<div class="vb" title="${eur(m.total)}"><div class="small">${eur(m.total).replace(/,\d+\s/, ' ')}</div><div class="fill" style="height:${(m.total / Math.max(...s.fatMes.map(x => x.total), 1)) * 140}px"></div><div>${MESES[Number(m.mes.slice(5)) - 1].slice(0, 3)}</div></div>`).join('')}</div>` : '<div class="empty">Sem faturação</div>'}</div>
+        <div class="card"><h2 style="font-size:.92rem">${s.ambito === 'medico' ? 'Os meus atos faturados por mês' : 'Faturação mensal'}</h2>${s.fatMes.length ? `<div class="vbars">${s.fatMes.map(m => `<div class="vb" title="${eur(m.total)}"><div class="small">${eur(m.total).replace(/,\d+\s/, ' ')}</div><div class="fill" style="height:${(m.total / Math.max(...s.fatMes.map(x => x.total), 1)) * 140}px"></div><div>${MESES[Number(m.mes.slice(5)) - 1].slice(0, 3)}</div></div>`).join('')}</div>` : '<div class="empty">Sem faturação</div>'}</div>` : ''}
         <div class="card"><h2 style="font-size:.92rem">Tratamentos mais realizados</h2>${hbars(s.topServicos)}</div>
-        <div class="card"><h2 style="font-size:.92rem">Recebimentos por método</h2>${hbars(s.recebMetodo, { label: 'metodo', value: 'total', fmt: eur })}<h2 style="font-size:.92rem;margin-top:16px">Razão da 1.ª visita (novos)</h2>${hbars(s.razoes)}</div>
+        <div class="card">${k.recebido != null ? `<h2 style="font-size:.92rem">Recebimentos por método</h2>${hbars(s.recebMetodo, { label: 'metodo', value: 'total', fmt: eur })}` : ''}<h2 style="font-size:.92rem${k.recebido != null ? ';margin-top:16px' : ''}">Razão da 1.ª visita (novos)</h2>${hbars(s.razoes)}</div>
       </div>`;
   };
   $$('[data-pr]', view).forEach(b => b.onclick = () => {

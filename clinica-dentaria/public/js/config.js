@@ -123,8 +123,41 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Validade dos orçamentos (dias)', inp('validade_orcamento_dias', c.validade_orcamento_dias, 'type="number"'))}
       ${fld('Representante legal (temas fiscais)', inp('representante_nome', c.representante_nome))}${fld('NIF do representante', inp('representante_nif', c.representante_nif))}<div></div>
       ${fld('Rodapé / notas dos documentos', txt('doc_rodape', c.doc_rodape), 's4')}
-      <div class="s4 row end"><button class="primary" id="cf-save">Guardar</button></div></form>`;
+      <div class="s4 row end"><button class="primary" id="cf-save">Guardar</button></div></form>
+      <h2 class="h-card" style="margin-top:8px" id="cf-logo-h">Logótipo dos documentos</h2>
+      <div class="row" style="align-items:center">
+        <img id="cf-logo-img" alt="Logótipo que sai nos documentos" hidden style="height:52px;max-width:240px;object-fit:contain;background:#fff;border:1px solid var(--rule);border-radius:var(--r);padding:4px">
+        ${admin ? `<div><input type="file" id="cf-logo-f" accept="image/png" aria-labelledby="cf-logo-h" aria-describedby="cf-logo-nota"> <button type="button" id="cf-logo-rm" hidden>Remover</button></div>` : ''}
+      </div>
+      <p class="muted small" id="cf-logo-nota" style="margin:4px 0 0"></p>`;
     $('#cf-save').onclick = () => saveCfg($('form', body));
+    // logótipo: fica guardado ao escolher o ficheiro (PNG até 300 KB, validado no servidor); sai no cabeçalho de faturas, recibos e orçamentos
+    const logo = async () => {
+      const r = await fetch('/api/config/logo?t=' + Date.now()), proprio = r.headers.get('x-logotipo') === 'proprio', dados = r.ok ? await r.blob() : null;
+      const img = $('#cf-logo-img');
+      if (!img) return; // mudou de ecrã enquanto o logótipo vinha
+      if (img.src) URL.revokeObjectURL(img.src);
+      img.hidden = !dados; if (dados) img.src = URL.createObjectURL(dados);
+      if (admin) $('#cf-logo-rm').hidden = !proprio;
+      $('#cf-logo-nota').textContent = (proprio ? 'Logótipo da clínica. ' : 'A usar o logótipo que vem com a aplicação. ') + (admin ? 'Para o trocar, escolha um ficheiro PNG até 300 KB: fica guardado logo e entra na cópia de segurança.' : 'Só o administrador o altera.');
+    };
+    if (admin) {
+      $('#cf-logo-f').onchange = async e => {
+        const f = e.target.files[0]; if (!f) return;
+        try {
+          if (f.size > 300e3) throw new Error(`O logótipo tem de ter no máximo 300 KB (este tem ${Math.ceil(f.size / 1000)} KB). Reduza a imagem e tente outra vez.`);
+          const r = await fetch('/api/config/logo', { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: f });
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro || 'Não foi possível guardar o logótipo');
+          toast('Logótipo guardado: os documentos já saem com ele');
+        } catch (er) { toast(er.message, true); }
+        e.target.value = ''; await logo(); e.target.focus();
+      };
+      $('#cf-logo-rm').onclick = async () => {
+        if (!await confirmDlg('Remover o logótipo da clínica? Os documentos voltam a sair com o logótipo que vem com a aplicação.', 'Remover')) return;
+        await act(() => DEL('config/logo'), 'Logótipo removido'); await logo(); $('#cf-logo-f').focus();
+      };
+    }
+    logo().catch(() => {}); // a pré-visualização não atrasa nem estraga o resto do ecrã
     return;
   }
   if (sec === 'agenda') {
@@ -222,11 +255,17 @@ route('config', async (view, [sec = 'clinica']) => {
     return;
   }
   if (sec === 'backup') {
-    body.innerHTML = `<h2 class="h-card">Cópia de segurança</h2><p>Descarrega um ficheiro <strong>.zip</strong> com a base de dados (pacientes, agenda, faturação, stocks e configuração) e os ficheiros dos pacientes (RX, fotos, documentos).
-      Recomenda-se uma cópia diária.</p>
+    const e = admin ? await GET('backup/estado') : null, dias = diasSemCopia(c), nunca = e && !e.descarregada_em;
+    body.innerHTML = `<h2 class="h-card">Cópia de segurança</h2><p>Descarrega um ficheiro <strong>.zip</strong> com a base de dados (pacientes, agenda, faturação, stocks e configuração), os ficheiros dos pacientes (RX, fotos, documentos) e o logótipo.
+      Guarde-a fora deste computador pelo menos uma vez por semana.</p>
+      ${e ? `<p id="bk-estado"><b class="${dias > 7 ? 'danger' : nunca ? '' : 'ok'}">${nunca ? 'Ainda não descarregou nenhuma cópia.' : `Última cópia descarregada: ${fmtDT(e.descarregada_em)}${dias > 0 ? ` (há ${dias} dia${dias === 1 ? '' : 's'})` : ' (hoje)'}.`}</b><br>
+        <span class="muted">Cópia automática diária neste computador: ${e.automatica_em ? `última em ${fmtDate(e.automatica_em)}, ${e.automaticas} guardada${e.automaticas === 1 ? '' : 's'}` : 'ainda nenhuma (a primeira faz-se poucos minutos depois de ligar o servidor)'}; ficam as últimas ${e.max}, em <code>${esc(e.pasta)}</code>.
+        Estão no mesmo disco: não protegem de uma avaria, roubo ou incêndio — para isso é a cópia descarregada.</span></p>` : ''}
       <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail.</div>
-      <p><a class="btn primary" href="/api/backup" ${admin ? '' : 'onclick="return false" aria-disabled="true" style="opacity:.5"'}>Descarregar cópia de segurança</a></p>
-      <p class="muted small">Para restaurar: extraia o .zip, pare o servidor, substitua <code>data/clinica.db</code> e a pasta <code>data/anexos</code> pelos do .zip e volte a iniciar.
+      <p><a class="btn primary" id="bk-descarregar" href="/api/backup" ${admin ? '' : 'onclick="return false" aria-disabled="true" style="opacity:.5"'}>Descarregar cópia de segurança</a></p>
+      <p class="muted small">Para restaurar: extraia o .zip (o descarregado ou um da pasta das cópias automáticas), pare o servidor, substitua <code>data/clinica.db</code>, a pasta <code>data/anexos</code> e o <code>data/logo.png</code> pelos do .zip e volte a iniciar.
         Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p>`;
+    // depois de descarregar, a data (e a faixa do topo) atualizam-se sem sair do ecrã
+    if (admin) $('#bk-descarregar').addEventListener('click', () => setTimeout(async () => { await refreshLookups(); if (location.hash === '#/config/backup' && !$('.modal')) render(); }, 2500));
   }
 });

@@ -11,7 +11,16 @@ function saftPrazo(ano, mes, hoje = new Date()) {
   const dias = Math.round((limite - new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate())) / 864e5);
   return { dia: 5, mes: limite.getMonth() + 1, ano: limite.getFullYear(), dias, fechado: new Date(ano, mes, 1) <= hoje };
 }
-if (typeof module !== 'undefined') module.exports = { saftPrazo };
+// Séries anuais de produção: a partir de 1 de dezembro pedem-se as do ano seguinte; de janeiro em diante, as do próprio ano enquanto só houver as do ano anterior.
+// Só olha para as séries com o ano no identificador (quem usa outro esquema não é avisado). → { ano, atrasado, tipos } ou null
+function seriesAnoNovo(series, hoje = new Date()) {
+  const dez = hoje.getMonth() === 11, ano = hoje.getFullYear() + (dez ? 1 : 0);
+  const prod = (series || []).filter(s => s.estado === 'A' && s.ambiente === 'producao');
+  const tem = v => prod.some(s => s.tipo_doc === v.tipo_doc && s.tipo_serie === v.tipo_serie && String(s.identificador).includes(ano));
+  const falta = prod.filter(s => String(s.identificador).includes(ano - 1) && !tem(s));
+  return falta.length ? { ano, atrasado: !dez, tipos: [...new Set(falta.map(s => s.tipo_doc + (s.tipo_serie === 'F' ? ' (formação)' : '')))] } : null;
+}
+if (typeof module !== 'undefined') module.exports = { saftPrazo, seriesAnoNovo };
 
 // o registo guarda nomes internos: troca-os pelos rótulos do ecrã
 const FC_NOMES = { producao: 'produção', preparacao: 'preparação', fiscal_cert_numero: 'n.º do certificado', fiscal_produtor_nif: 'NIF do produtor', fiscal_produtor_nome: 'nome do produtor',
@@ -70,7 +79,9 @@ async function fiscalSection(body) {
   // ---------- estado e o que falta ----------
   const ONDE = [[/certificado/i, '#fc-cert'], [/produtor/i, '#fc-pnif'], [/cl[ií]nica/i, '#/config/clinica'], [/s[ée]ries/i, '#fc-novaserie']];
   const topo = async () => {
-    est = await GET('fiscal/estado');
+    [est, series] = await Promise.all([GET('fiscal/estado'), GET('fiscal/series')]);
+    if (!body.isConnected) return; // saiu deste ecrã enquanto a resposta vinha: não há onde desenhar
+    const novo = seriesAnoNovo(series), novoTxt = novo && `Crie e comunique as séries de ${novo.ano}`;
     // a faixa do topo acompanha o que este ecrã acabou de mudar (produção, bloqueio)
     Object.assign(L().config, { fiscal_ambiente: est.ambiente, fiscal_bloqueio: est.bloqueada ? '1' : '0' }); faixaFiscal();
     const i = est.integridade || {}, probs = i.problemas || [];
@@ -85,10 +96,14 @@ async function fiscalSection(body) {
       ${est.bloqueada ? `<div class="alert danger" style="margin-top:8px"><strong>A emissão de documentos está bloqueada.</strong> A verificação encontrou documentos alterados ou em falta. Para voltar a emitir, descreva o que aconteceu e o que foi feito; fica no registo fiscal.
         <div class="field" style="margin-top:6px"><label class="f" for="fc-relato">O que aconteceu e o que foi feito</label><textarea id="fc-relato" rows="2" minlength="20" required></textarea></div>
         <button class="primary" id="fc-relatar">Registar e desbloquear</button></div>` : ''}
+      ${novo ? `<div class="alert danger" style="margin-top:8px" id="fc-anonovo"><strong>${novoTxt}.</strong> ${novo.atrasado
+        ? `Enquanto não existirem, os documentos continuam a sair nas séries de ${novo.ano - 1}.` : `A partir de 1 de janeiro os documentos passam a sair nas séries de ${novo.ano}, se já existirem e tiverem o código da AT.`}
+        Faltam: ${esc(novo.tipos.join(', '))}. <a href="#fc-novaserie" data-onde>Nova série</a></div>` : ''}
     </section>
     ${emProd() ? '' : `<section aria-labelledby="fc-h-falta"><h2 class="h-card" id="fc-h-falta">O que falta para entrar em produção</h2>
       <ul class="fc-check">${est.checklist.map(x => { const onde = x.ok ? null : ONDE.find(([re]) => re.test(x.item));
-        return `<li><span class="badge ${x.ok ? 'ok' : 'danger'}">${x.ok ? 'Feito' : 'Falta'}</span><span>${esc(x.item)}${x.detalhe ? ` <span class="muted">(${esc(x.detalhe)})</span>` : ''}${onde ? ` <a href="${onde[1]}" data-onde>Resolver</a>` : ''}</span></li>`; }).join('')}</ul>
+        return `<li><span class="badge ${x.ok ? 'ok' : 'danger'}">${x.ok ? 'Feito' : 'Falta'}</span><span>${esc(x.item)}${x.detalhe ? ` <span class="muted">(${esc(x.detalhe)})</span>` : ''}${onde ? ` <a href="${onde[1]}" data-onde>Resolver</a>` : ''}</span></li>`; }).join('')}
+        ${novo ? `<li><span class="badge ${novo.atrasado ? 'danger">Falta' : 'warn">Em breve'}</span><span>${novoTxt} <span class="muted">(${esc(novo.tipos.join(', '))})</span> <a href="#fc-novaserie" data-onde>Resolver</a></span></li>` : ''}</ul>
       <div class="row"><button class="primary" id="fc-producao" ${est.pronto ? '' : 'disabled'} aria-describedby="fc-prod-nota">Entrar em produção</button>
         <span class="muted" id="fc-prod-nota">${est.pronto ? 'Está tudo pronto. Depois de entrar não há volta atrás.' : `Fica disponível quando ${falta === 1 ? 'o ponto em falta estiver feito' : `os ${falta} pontos em falta estiverem feitos`}.`}</span></div>
     </section>`}`;
@@ -130,6 +145,7 @@ async function fiscalSection(body) {
   ];
   const desenharSeries = async () => {
     series = await GET('fiscal/series');
+    if (!body.isConnected) return;
     const ordem = s => FC_TIPOS.findIndex(t => t[0] === s.tipo_doc);
     const ativas = series.filter(s => s.estado === 'A'), fechadas = series.filter(s => s.estado !== 'A');
     const linhas = ativas.sort((a, b) => ordem(a) - ordem(b) || a.id - b.id);
@@ -162,13 +178,13 @@ async function fiscalSection(body) {
       buttons: [{ label: 'Cancelar' }, { label: 'Fechar série', cls: 'danger', onClick: async c => { await PUT('fiscal/series/' + $('#fc-qual', c.body).value, { estado: 'F' }); toast('Série fechada'); await tudo(); } }] });
     $('#fc-novaserie').onclick = () => {
       const tem = t => ativas.some(s => s.tipo_doc === t && s.ambiente === 'producao' && s.tipo_serie !== 'F');
-      const ano = new Date().getFullYear();
+      const ano = seriesAnoNovo(series)?.ano || new Date().getFullYear(); // em dezembro, com as séries deste ano feitas, propõe as do ano seguinte
       modal({ title: 'Nova série de produção', size: 'sm', body: `<form onsubmit="return false">
         ${emProd() ? `<label class="check"><input type="checkbox" name="formacao" id="fc-serie-f" aria-describedby="fc-serie-f-nota"> Série de formação</label>
           <p class="muted small" id="fc-serie-f-nota" style="margin:0 0 8px">Para os documentos de treino do modo de formação. Comunica-se à AT como série de formação e também precisa de código.</p>` : ''}
         ${fld('Identificador *', inp('identificador', ano, 'required maxlength="35"') + '<div class="muted small">Normalmente o ano. Não pode repetir um identificador já usado.</div>')}
         <fieldset class="fc-tipos"><legend class="f">Tipos de documento</legend>${FC_TIPOS.map(([t, n]) => `<label class="check"><input type="checkbox" name="${t}" ${!tem(t) && !['ND', 'PF'].includes(t) ? 'checked' : ''}> ${n}</label>`).join('')}</fieldset>
-        ${fld('Data prevista de início', inp('data_prevista', isoDate(), 'type="date"'))}</form>`,
+        ${fld('Data prevista de início', inp('data_prevista', ano > new Date().getFullYear() ? `${ano}-01-01` : isoDate(), 'type="date"'))}</form>`,
       buttons: [{ label: 'Cancelar' }, { label: 'Criar', cls: 'primary', onClick: async c => {
         const f = readForm(c.body), tipos = FC_TIPOS.map(t => t[0]).filter(t => f[t]);
         if (!String(f.identificador).trim()) throw new Error('Preencha: Identificador');
@@ -185,7 +201,7 @@ async function fiscalSection(body) {
 
   const registo = async () => {
     const ev = await GET('fiscal/eventos');
-    $('#fc-registo').innerHTML = `<div class="tbl-wrap" style="max-height:260px">${table(ev.slice(0, 30), [{ h: 'Quando', cls: 'nowrap', f: e => fmtDT(e.quando) }, { h: 'Quem', f: e => esc(e.user_nome || 'Sistema') },
+    if (body.isConnected) $('#fc-registo').innerHTML = `<div class="tbl-wrap" style="max-height:260px">${table(ev.slice(0, 30), [{ h: 'Quando', cls: 'nowrap', f: e => fmtDT(e.quando) }, { h: 'Quem', f: e => esc(e.user_nome || 'Sistema') },
       { h: 'O quê', f: e => esc(e.tipo) }, { h: 'Detalhe', f: e => esc(fcDetalhe(e.detalhe)) }], { empty: 'Ainda sem eventos', caption: 'Últimos eventos fiscais' })}</div>`;
   };
   // topo primeiro: as séries usam o estado (ambiente, n.º do certificado)
@@ -220,21 +236,35 @@ if (typeof route === 'function') route('saft', async view => {
       <div id="sf-res" role="status" aria-live="polite"><p class="muted" id="sf-nota" style="margin:0">Verifique o mês antes de exportar.</p></div>
       <p class="muted small" style="margin:10px 0 0">Onde se envia: Portal das Finanças → e-Fatura → Enviar ficheiro SAF-T.</p>
     </div>
-    <div class="card"><h2 class="h-card">Exportações feitas</h2><div id="sf-hist"></div></div>`;
+    <div class="card"><h2 class="h-card">Exportações feitas</h2><div id="sf-hist" class="tbl-wrap"></div></div>`;
   const per = () => `ano=${$('#sf-ano').value}&mes=${$('#sf-mes').value}`;
+  let enviados = await GET('saft/enviados'); // { 'AAAA-MM': { em, por } }: meses que o administrador marcou como entregues à AT
+  const chaveMes = () => `${$('#sf-ano').value}-${pad($('#sf-mes').value)}`;
+  const marcar = async enviado => {
+    enviados = await act(() => POST('saft/enviado', { ano: Number($('#sf-ano').value), mes: Number($('#sf-mes').value), enviado }), enviado ? 'Mês marcado como enviado à AT' : 'O mês voltou a ficar por enviar');
+    prazo(); await hist(); $('#sf-marcar')?.focus();
+  };
   const nota = (html, cls = 'muted') => { $('#sf-res').innerHTML = `<p class="${cls}" id="sf-nota" style="margin:0">${html}</p>`; };
   const falha = (oque, e) => nota(`<b>Não foi possível ${oque}.</b> ${esc(e.message || 'Tente outra vez dentro de momentos.')}`, 'alert danger');
   const prazo = () => {
     const p = saftPrazo(Number($('#sf-ano').value), Number($('#sf-mes').value)), ate = `Enviar à AT até dia ${p.dia} de ${MESES[p.mes - 1]}${p.ano !== h.getFullYear() ? ' de ' + p.ano : ''}`;
-    $('#sf-prazo').innerHTML = !p.fechado ? `<span class="muted">${ate}. Este mês ainda não acabou: exporte depois do último dia.</span>`
-      : p.dias < 0 ? `<b class="danger">${ate}: o prazo terminou há ${fcDias(-p.dias)}.</b>` : `<b>${ate}</b>; ${p.dias ? `faltam ${fcDias(p.dias)}` : 'termina hoje'}.`;
+    const env = enviados[chaveMes()];
+    // vermelho só enquanto o mês estiver por enviar; depois de marcado fica azul (feito) e pode desfazer-se
+    $('#sf-prazo').innerHTML = env ? `<b class="ok">Enviado à AT</b> <span class="muted">— marcado em ${fmtDT(env.em)}${env.por ? ' por ' + esc(env.por) : ''}.</span> <button class="sm" id="sf-marcar" data-enviado="0">Desfazer</button>`
+      : !p.fechado ? `<span class="muted">${ate}. Este mês ainda não acabou: exporte depois do último dia.</span>`
+      : `${p.dias < 0 ? `<b class="danger">${ate}: o prazo terminou há ${fcDias(-p.dias)}.</b>` : `<b>${ate}</b>; ${p.dias ? `faltam ${fcDias(p.dias)}` : 'termina hoje'}.`} <button class="sm" id="sf-marcar" data-enviado="1" title="Depois de entregar o ficheiro no Portal das Finanças">Marcar como enviado à AT</button>`;
+    const b = $('#sf-marcar'); if (b) b.onclick = () => marcar(b.dataset.enviado === '1');
   };
   const mudou = () => { prazo(); $('#sf-exportar').disabled = true; nota('Verifique o mês antes de exportar.'); };
   $('#sf-ano').onchange = $('#sf-mes').onchange = mudou;
   const hist = async () => {
     const ev = (await GET('fiscal/eventos')).filter(e => /saf-?t/i.test(e.tipo + ' ' + (e.detalhe || '')));
-    $('#sf-hist').innerHTML = table(ev, [{ h: 'Quando', cls: 'nowrap', f: e => fmtDT(e.quando) }, { h: 'Quem', f: e => esc(e.user_nome || 'Sistema') }, { h: 'Exportação', f: e => esc(fcDetalhe(e.detalhe) || e.tipo) }],
-      { empty: 'Ainda não exportou nenhum SAF-T', caption: 'Exportações SAF-T' });
+    // estado de cada exportação mensal: enviado (azul), por enviar com o mês já acabado (vermelho) ou nada (mês a decorrer, exportação anual)
+    const estado = e => { const m = /^exporta/.test(e.tipo) && /^(\d{4})-(\d\d)\b/.exec(e.detalhe || ''); if (!m) return '';
+      const env = enviados[m[0]]; return env ? `<span class="badge ok">Enviado em ${fmtDate(env.em)}</span>` : saftPrazo(Number(m[1]), Number(m[2])).fechado ? '<span class="badge danger">Por enviar</span>' : '<span class="muted">Mês a decorrer</span>'; };
+    if ($('#sf-hist')) $('#sf-hist').innerHTML = table(ev, [{ h: 'Quando', cls: 'nowrap', f: e => fmtDT(e.quando) }, { h: 'Quem', f: e => esc(e.user_nome || 'Sistema') },
+      { h: 'Registo', f: e => /^exporta/.test(e.tipo) ? esc(fcDetalhe(e.detalhe) || e.tipo) : `${esc(e.tipo)}: ${esc(e.detalhe)}` }, { h: 'Envio à AT', cls: 'nowrap', f: estado }],
+      { empty: 'Ainda não exportou nenhum SAF-T', caption: 'Exportações SAF-T e meses marcados como enviados' });
   };
   $('#sf-verificar').onclick = async () => {
     const b = $('#sf-exportar'), v = $('#sf-verificar'); b.disabled = v.disabled = true;
@@ -243,6 +273,7 @@ if (typeof route === 'function') route('saft', async view => {
     const f = (l, v) => `<div class="fact"><div class="l">${l}</div><div class="v">${v}</div></div>`;
     $('#sf-res').innerHTML = `<div class="facts">${f('Faturas', esc(s.faturas ?? 0))}${f('Notas de crédito', esc(s.notas_credito ?? 0))}${f('Recibos', esc(s.recibos ?? 0))}${f('Orçamentos', esc(s.orcamentos ?? 0))}${f('Total a crédito', eur(s.total_credito))}${f('Total a débito', eur(s.total_debito))}</div>
       ${ps.length ? `<ul class="fc-probs">${ps.map(p => `<li><span class="badge ${p.nivel === 'erro' ? 'danger' : 'warn'}">${p.nivel === 'erro' ? 'Erro' : 'Aviso'}</span> ${esc(p.texto)}</li>`).join('')}</ul>` : ''}
+      ${(s.faturas || 0) + (s.notas_credito || 0) === 0 && !erros.length ? '<div class="alert" style="margin:0 0 6px"><strong>Mês sem faturação.</strong> A lei manda comunicar à AT que não houve faturas neste mês. Isso faz-se no Portal das Finanças; a aplicação não o faz por si. Confirme com o seu contabilista onde.</div>' : ''}
       <p id="sf-nota" style="margin:0" class="${erros.length ? 'danger bold' : 'ok bold'}">${erros.length ? `Corrija ${erros.length === 1 ? 'o erro' : `os ${erros.length} erros`} para poder exportar.` : ps.length ? 'Pode exportar. Os avisos não impedem a exportação.' : 'Tudo certo: pode exportar.'}</p>`;
     b.disabled = erros.length > 0; if (!b.disabled) b.focus();
   };
