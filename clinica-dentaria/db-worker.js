@@ -14,7 +14,7 @@ if (isMainThread) {
   const abertas = new Map();
   const ESPERA_MS = 10 * 60 * 1000;
 
-  // → { q(sql, params, opcoes) → { rows, n }, fechar(), tx: profundidade da transação em curso }
+  // → { q(sql, params, opcoes) → { rows, n }, fechar(), tx: profundidade da transação em curso, n, perdida }
   module.exports.abrir = function abrir(dir) {
     dir = path.resolve(dir);
     if (abertas.has(dir)) { abertas.get(dir).refs++; return abertas.get(dir); }
@@ -30,14 +30,21 @@ if (isMainThread) {
       // em ciclo: o notify da resposta anterior pode chegar já depois de este wait ter começado (acordava sem resposta)
       while (Atomics.load(flag, 0) === 0) if (Atomics.wait(flag, 0, 0, ESPERA_MS) === 'timed-out') throw new Error('a base de dados não respondeu');
       const r = receiveMessageOnPort(port1).message;
-      if (r.erro) throw Object.assign(new Error(r.erro), { code: r.code, detail: r.detail, constraint: r.constraint });
+      if (r.erro) throw Object.assign(new Error(r.erro), { code: r.code, detail: r.detail, constraint: r.constraint, ...(r.status && { status: r.status }) });
+      for (const col of r.bin || []) for (const l of r.rows) if (l[col]) l[col] = Buffer.from(l[col].buffer, l[col].byteOffset, l[col].byteLength);
       return r;
     };
     const ponte = {
-      tx: 0, refs: 1,
+      tx: 0, refs: 1, n: 0, perdida: false, // n: instruções pedidas até agora (para contar as de cada pedido HTTP)
       // opcoes.multi: várias instruções separadas por ';' (sem parâmetros). Dentro de uma transação cada instrução vai num
       // SAVEPOINT: um erro desfaz só essa instrução (como no SQLite) em vez de deixar a transação inteira abortada.
-      q: (sql, params = [], { multi = false, sp = ponte.tx > 0 } = {}) => pedir({ sql, params, multi, sp }),
+      q(sql, params = [], { multi = false, sp = ponte.tx > 0 } = {}) {
+        // a ligação caiu a meio da transação em curso: o servidor já a desfez, nada do que vier a seguir pode ficar gravado como se fosse dela
+        if (ponte.perdida && ponte.tx > 0) throw Object.assign(new Error('Base de dados indisponível: a ligação caiu a meio da operação'), { code: 'INDISPONIVEL', status: 503 });
+        ponte.n++;
+        try { return pedir({ sql, params, multi, sp }); }
+        catch (e) { if (e.code === 'INDISPONIVEL' && ponte.tx > 0) ponte.perdida = true; throw e; }
+      },
       fechar() { if (fechada || --ponte.refs > 0) return; try { pedir({ fechar: true }); } finally { fechada = true; abertas.delete(dir); port1.close(); } },
     };
     abertas.set(dir, ponte);
@@ -49,23 +56,98 @@ if (isMainThread) {
   const num = v => Number(v), bool = v => (v === 't' || v === true ? 1 : 0);
   // int8 (COUNT, SUM de inteiros) e numeric chegam como Number; boolean como 0/1 (o código compara com 1, como no SQLite)
   const OIDS = { 20: num, 1700: num, 16: bool };
+  const URL_PG = process.env.DATABASE_URL || process.env.TEST_DATABASE_URL;
 
-  // → { query(sql, params), exec(sql), close() }; as duas primeiras devolvem { rows, n }
-  async function ligar() {
-    if (process.env.DATABASE_URL) { // Postgres real (Neon, …): ponto de extensão da faixa "driver pg"; ainda não exercitado pelos testes
-      const pg = require('pg');
-      for (const [oid, f] of Object.entries(OIDS)) pg.types.setTypeParser(Number(oid), f);
-      const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
-      await c.connect();
-      const res = r => { r = Array.isArray(r) ? r.at(-1) : r; return { rows: r.rows || [], n: r.rowCount || 0 }; };
-      return { query: (t, p) => c.query(t, p).then(res), exec: t => c.query(t).then(res), close: () => c.end() };
+  // Um parâmetro escrito como literal SQL de tipo "unknown" (entre plicas, também os números): o Postgres infere-lhe o tipo pelo contexto,
+  // tal como a um parâmetro $n. A forma E'…' com as barras dobradas lê-se da mesma maneira com standard_conforming_strings ligado ou desligado.
+  const literal = v => v == null ? 'NULL' : v instanceof Uint8Array ? `E'\\\\x${Buffer.from(v).toString('hex')}'`
+    : (/\\/.test(v = String(v)) ? 'E' : '') + "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "''") + "'";
+  // troca cada $n fora de literais '…' pelo literal do parâmetro
+  function comLiterais(sql, params) {
+    let s = '', aspas = false;
+    for (let i = 0; i < sql.length; i++) {
+      const c = sql[i];
+      if (c === "'") aspas = !aspas;
+      if (c === '$' && !aspas) { const n = /^\d+/.exec(sql.slice(i + 1, i + 7)); if (n) { s += literal(params[n[0] - 1]); i += n[0].length; continue; } }
+      s += c;
     }
+    return s;
+  }
+  if (literal("a'\\b") !== "E'a''\\\\b'" || comLiterais("SELECT $1, '$2', $2::int, $3", ['x', 5, null]) !== "SELECT 'x', '$2', '5'::int, NULL") throw new Error('db-worker: literais');
+
+  // → { query(sql, params), exec(sql), close() }; as duas primeiras devolvem { rows, n, bin } (bin: colunas bytea, que a thread principal converte em Buffer)
+  const ligar = URL_PG ? ligarPg : ligarPglite;
+
+  // ----- Postgres real (Neon, …): uma ligação por processo, que se refaz quando cai -----
+  // Serve a ligação "pooled" do Neon (pgbouncer em modo transação): não há prepared statements com nome nem SET de sessão.
+  async function ligarPg() {
+    const pg = require('pg');
+    for (const [oid, f] of Object.entries(OIDS)) pg.types.setTypeParser(Number(oid), f);
+    const T_LIGAR = 10000, T_QUERY = 20000;
+    const indisponivel = e => Object.assign(new Error('Base de dados indisponível: ' + (e.message || e)), { code: 'INDISPONIVEL', status: 503 });
+    // erros da ligação (não da instrução): sem código SQLSTATE, classe 08 (ligação) ou 57P (o servidor está a fechar/arrancar)
+    const caiu = e => !/^[0-9A-Z]{5}$/.test(e.code || '') || /^(08|57P)/.test(e.code);
+    let url = URL_PG;
+    if (!process.env.DATABASE_URL) url = await baseDeTeste(pg, url); // testes: uma base de dados por pasta de dados
+    // o pg trata sslmode=require como verify-full (certificado verificado) mas avisa a cada arranque; dito assim não avisa
+    url = url.replace(/([?&]sslmode=)(require|prefer|verify-ca)\b/, '$1verify-full');
+    let c = null, emTx = false; // ligação viva; emTx: há uma transação aberta nela (ReadyForQuery 'T' ou 'E')
+    async function cliente() {
+      if (c) return c;
+      const n = new pg.Client({ connectionString: url, connectionTimeoutMillis: T_LIGAR, query_timeout: T_QUERY, keepAlive: true });
+      n.on('error', () => { if (c === n) c = null; }); // caiu enquanto estava parada (o Neon suspende a base ao fim de minutos sem uso)
+      n.on('end', () => { if (c === n) c = null; });
+      await n.connect();
+      n.connection.on('readyForQuery', m => { emTx = m.status !== 'I'; });
+      emTx = false;
+      return (c = n);
+    }
+    const largar = () => { const v = c; c = null; emTx = false; try { v?.connection.stream.destroy(); } catch { /* já fechada */ } };
+    // Fora de transação, uma ligação caída refaz-se e a instrução repete-se uma vez. Dentro de transação não: o que já lá ia perdeu-se
+    // (o servidor desfez), e quem chamou tem de saber. Um tempo limite também não se repete: a instrução pode ter chegado a correr.
+    async function pedir(f) {
+      for (let vez = 0; ; vez++) {
+        const dentro = emTx;
+        try {
+          if (dentro && !c) throw new Error('a ligação caiu a meio da transação');
+          return await f(await cliente());
+        } catch (e) {
+          if (!caiu(e)) throw e;
+          largar();
+          if (dentro || vez || /timeout/i.test(e.message)) throw indisponivel(e);
+        }
+      }
+    }
+    const res = r => { r = Array.isArray(r) ? r.at(-1) : r; return { rows: r.rows || [], n: r.rowCount || 0, bin: (r.fields || []).filter(f => f.dataTypeID === 17).map(f => f.name) }; };
+    cliente().catch(() => {}); // abre já a ligação, enquanto a thread principal carrega o resto da aplicação
+    return {
+      query: (t, p) => pedir(cl => cl.query(t, p.map(v => (v instanceof Uint8Array ? Buffer.from(v) : v)))).then(res),
+      exec: (t, i = -1) => pedir(cl => cl.query(t)).then(r => res(Array.isArray(r) ? r.at(i) : r)),
+      close: async () => { const v = c; c = null; await v?.end(); },
+    };
+  }
+  // TEST_DATABASE_URL (só nos testes): cada pasta de dados tem a sua base de dados no servidor, criada à primeira abertura;
+  // quem as apaga no fim é scripts/testar.js. TEST_DATABASE_LOCALE escolhe a collation (por omissão, a do servidor).
+  async function baseDeTeste(pg, url) {
+    const nome = 't_' + require('node:crypto').createHash('sha1').update(dir).digest('hex').slice(0, 20);
+    const adm = new pg.Client({ connectionString: url });
+    await adm.connect();
+    const loc = process.env.TEST_DATABASE_LOCALE;
+    try { await adm.query(`CREATE DATABASE ${nome} TEMPLATE template0 ENCODING 'UTF8'` + (loc ? ` LOCALE '${loc}'` : '')); }
+    catch (e) { if (!['42P04', '23505'].includes(e.code)) throw e; /* já existe (outro processo sobre a mesma pasta) */ }
+    finally { await adm.end(); }
+    const u = new URL(url); u.pathname = '/' + nome;
+    return u.href;
+  }
+
+  // ----- PGlite: Postgres embutido, grava em <dir>/pg -----
+  async function ligarPglite() {
     trancar();
     const { PGlite } = await import('@electric-sql/pglite');
     const db = new PGlite(path.join(dir, 'pg'), { parsers: OIDS });
     await db.waitReady;
-    const res = r => ({ rows: r.rows, n: r.affectedRows || 0 });
-    return { query: (t, p) => db.query(t, p).then(res), exec: t => db.exec(t).then(r => res(r.at(-1) || { rows: [] })), close: async () => { await db.close(); fs.rmSync(TRANCA, { force: true }); } };
+    const res = r => ({ rows: r.rows, n: r.affectedRows || 0, bin: (r.fields || []).filter(f => f.dataTypeID === 17).map(f => f.name) });
+    return { query: (t, p) => db.query(t, p).then(res), exec: (t, i = -1) => db.exec(t).then(r => res(r.at(i) || { rows: [] })), close: async () => { await db.close(); fs.rmSync(TRANCA, { force: true }); } };
   }
 
   // O PGlite não impede dois processos de abrirem a mesma pasta (e estragavam-na: cada um com o seu estado). A tranca é um ficheiro com o pid
@@ -82,22 +164,22 @@ if (isMainThread) {
     fs.writeFileSync(TRANCA, JSON.stringify(eu));
   }
 
-  let ligacao;
+  let ligacao = URL_PG ? ligar() : null; // o Postgres real liga-se já; o embutido só quando é preciso (a tranca dá erro a quem pede)
+  ligacao?.catch(() => {});
   port.on('message', async m => {
     let r;
     try {
       const db = await (ligacao ||= ligar());
       if (m.fechar) { await db.close(); r = { rows: [], n: 0 }; }
+      else if (!m.sp) r = await (m.multi ? db.exec(m.sql) : db.query(m.sql, m.params));
       else {
-        const correr = () => (m.multi ? db.exec(m.sql) : db.query(m.sql, m.params));
-        if (!m.sp) r = await correr();
-        else {
-          await db.exec('SAVEPOINT instr');
-          try { r = await correr(); await db.exec('RELEASE instr'); }
-          catch (e) { await db.exec('ROLLBACK TO instr; RELEASE instr'); throw e; }
-        }
+        // Dentro de uma transação cada instrução vai num SAVEPOINT (um erro desfaz só essa instrução, como no SQLite), e vai numa só ida
+        // ao servidor: com os parâmetros escritos como literais, "SAVEPOINT; instrução; RELEASE" é um único pedido. Só um erro custa outra ida.
+        try { r = await db.exec(`SAVEPOINT instr; ${m.multi ? m.sql : comLiterais(m.sql, m.params)}
+; RELEASE instr`, -2); }
+        catch (e) { if (e.code !== 'INDISPONIVEL') await db.exec('ROLLBACK TO instr; RELEASE instr'); throw e; }
       }
-    } catch (e) { r = { erro: e.message || String(e), code: e.code, detail: e.detail, constraint: e.constraint }; }
+    } catch (e) { r = { erro: e.message || String(e), code: e.code, detail: e.detail, constraint: e.constraint, status: e.status }; }
     port.postMessage(r);
     Atomics.store(flag, 0, 1);
     Atomics.notify(flag, 0);

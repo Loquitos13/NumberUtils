@@ -1233,8 +1233,8 @@ async function api(req, res, url) {
         const s = (q.get('q') || '').trim();
         const where = []; const params = [];
         if (s) {
-          const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o ILIKE a percorrer a tabela durante segundos
-          where.push('(p.nome ILIKE ? OR p.nif ILIKE ? OR p.telemovel ILIKE ? OR p.telefone ILIKE ? OR p.email ILIKE ? OR CAST(p.numero AS TEXT) = ?)');
+          const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o LIKE a percorrer a tabela durante segundos
+          where.push('(minusc(p.nome) LIKE minusc(?) OR p.nif LIKE ? OR p.telemovel LIKE ? OR p.telefone LIKE ? OR minusc(p.email) LIKE minusc(?) OR CAST(p.numero AS TEXT) = ?)');
           params.push(like, like, like, like, like, s);
         }
         if (q.get('ativos') !== '0') where.push('p.ativo=1');

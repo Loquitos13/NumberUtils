@@ -80,7 +80,8 @@ test('triggersFiscais repete-se sem erro; db.exec aceita várias instruções', 
   assert.equal(D.get("SELECT COUNT(*) c FROM gabinetes WHERE nome IN ('f','g')").c, 2);
 });
 
-test('a mesma pasta de dados não se abre em dois processos ao mesmo tempo (o segundo recebe um erro claro)', () => {
+// (só com o Postgres embutido: um servidor a sério aceita várias ligações)
+test('a mesma pasta de dados não se abre em dois processos ao mesmo tempo (o segundo recebe um erro claro)', { skip: !!process.env.TEST_DATABASE_URL }, () => {
   assert.throws(() => execFileSync(process.execPath, ['-e', "require('./db')"], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: dir }, stdio: 'pipe', timeout: 60000 }),
     e => /já está aberta por outro processo/.test(String(e.stderr)));
   assert.equal(D.get('SELECT 1 a').a, 1);

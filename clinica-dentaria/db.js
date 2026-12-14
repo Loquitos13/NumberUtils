@@ -7,10 +7,14 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
-fs.mkdirSync(DATA_DIR, { recursive: true });
+// com DATABASE_URL (Postgres real: Vercel + Neon) não se toca no disco: tudo vive na base de dados
+const remoto = !!process.env.DATABASE_URL;
 const DB_FILE = path.join(DATA_DIR, 'pg'); // pasta do Postgres embutido
-// a pasta de dados (base de dados e chave fiscal) só para o dono; em Windows as permissões são as da pasta
-try { fs.chmodSync(DATA_DIR, 0o700); } catch { /* Windows */ }
+if (!remoto) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  // a pasta de dados (base de dados e chave fiscal) só para o dono; em Windows as permissões são as da pasta
+  try { fs.chmodSync(DATA_DIR, 0o700); } catch { /* Windows */ }
+}
 const P = require('./db-worker').abrir(DATA_DIR);
 
 // Do SQL que o código escreve para o que o Postgres quer:
@@ -49,10 +53,11 @@ function pg(sql) {
   eq("SELECT a FROM logs WHERE x=? AND y='?' ORDER BY a, b DESC, f(c, d) LIMIT ?", "SELECT a FROM logs WHERE x=$1 AND y='?' ORDER BY a NULLS FIRST, b DESC NULLS LAST, f(c, d) NULLS FIRST LIMIT $2");
   eq('SELECT (SELECT x FROM users ORDER BY y DESC), z FROM logs l ORDER BY l.id DESC, id, n', 'SELECT (SELECT x FROM users ORDER BY y DESC NULLS LAST), z FROM logs l ORDER BY l.id DESC, id, n NULLS FIRST');
 }
-// parâmetros como no node:sqlite: só texto, números e null (um NaN grava-se como NULL); o resto é erro de quem chama, igual em qualquer backend
+// parâmetros como no node:sqlite: só texto, números, null e Buffer (bytea); um NaN grava-se como NULL. O resto (undefined, boolean, Date,
+// arrays, objetos) é erro de quem chama, igual em qualquer backend: cada driver convertia-os à sua maneira
 function prm(p) {
   return p.map(v => {
-    if (v === null || typeof v === 'string') return v;
+    if (v === null || typeof v === 'string' || v instanceof Uint8Array) return v;
     if (typeof v === 'number') return Number.isNaN(v) ? null : v;
     throw new TypeError(`Valor de tipo ${typeof v} não pode ser parâmetro de SQL`);
   });
@@ -87,11 +92,12 @@ function tx(fn) {
     try { const r = fn(); P.tx--; ctl('RELEASE ' + sp); return r; }
     catch (e) { P.tx--; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
   }
+  P.perdida = false;
   ctl('BEGIN; SELECT pg_advisory_xact_lock(363)');
   P.tx = 1;
   let r;
-  try { r = fn(); P.tx = 0; ctl('COMMIT'); }
-  catch (e) { P.tx = 0; aposCommit.length = 0; try { ctl('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } throw e; }
+  try { r = fn(); ctl('COMMIT'); P.tx = 0; } // com a ligação perdida a meio, o COMMIT recusa-se (não há nada gravado)
+  catch (e) { aposCommit.length = 0; try { if (!P.perdida) ctl('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } P.tx = 0; throw e; }
   for (const f of aposCommit.splice(0)) f();
   return r;
 }
@@ -702,7 +708,10 @@ function repor() {
 // ---------- esquema, migrações e dados iniciais ----------
 // Só correm quando o esquema gravado não é o deste código (base nova, versão anterior): um arranque normal não paga dezenas de CREATE/ALTER.
 // A versão é o resumo do próprio código do esquema: mudar uma tabela, uma migração ou um trigger muda-a sem ninguém ter de se lembrar.
-const VERSAO = crypto.createHash('sha1').update([SCHEMA, SCHEMA2, INDICES, ...MIGRACOES, triggersFiscais, seed].join('\n')).digest('hex').slice(0, 12);
+// O texto ordena-se e compara-se byte a byte (COLLATE "C") em todas as colunas, seja qual for a collation com que a base de dados foi criada
+// (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
+const DDL = () => [SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
+const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc'].join('\n')).digest('hex').slice(0, 12);
 const versaoBD = (() => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } })(); // sem tabela config: base vazia
 if (versaoBD !== VERSAO) {
   const existe = (t, c) => !!get("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?", t, c);
@@ -710,7 +719,10 @@ if (versaoBD !== VERSAO) {
   const anamneseNova = !existe('anamnese_perguntas', 'id');
   // documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
   const fiscalNovo = !existe('documentos', 'legado');
-  db.exec([SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n'));
+  db.exec(DDL());
+  // minusc(): minúsculas com acentos (Á → á) seja qual for a base — as colunas são "C", onde lower() só conhece ASCII
+  const cc = get(`SELECT CASE WHEN to_regcollation('pg_c_utf8') IS NOT NULL THEN 'pg_c_utf8' WHEN to_regcollation('"und-x-icu"') IS NOT NULL THEN 'und-x-icu' ELSE 'default' END c`).c;
+  db.exec(`CREATE OR REPLACE FUNCTION minusc(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $f$ SELECT lower(t COLLATE "${cc}") $f$`);
   if (!get('SELECT 1 FROM users') && fs.existsSync(F_REPOR)) repor();
   if (fiscalNovo) db.exec('UPDATE documentos SET legado=1');
   if (anamneseNova && !get('SELECT 1 FROM anamnese_perguntas')) {
