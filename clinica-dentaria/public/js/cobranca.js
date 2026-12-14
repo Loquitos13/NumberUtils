@@ -3,8 +3,11 @@
    Usada dezenas de vezes por dia: abrir → meio de pagamento → Enter. Sem animações próprias. */
 
 const COB_ESTADOS = { por_cobrar: ['Por cobrar', 'danger'], parcial: ['Em dívida', 'warn'], cobrada: ['Cobrada', 'ok'], oferta: ['Oferta', ''], sem_cobranca: ['Sem cobrança', ''] };
+// os meios com botão próprio na janela (escolha do ecrã); os restantes da lista única ficam em "+ outro"
 const COB_ATALHOS = ['Numerário', 'Multibanco', 'MB WAY', 'Transferência'];
-const COB_OUTROS = ['Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
+const cobMeios = () => { const m = meiosPagamento(), a = COB_ATALHOS.filter(n => m.includes(n)); return [a, m.filter(n => !a.includes(n))]; };
+// valor do botão "Cobrar": o que o paciente vai pagar depois de abatido o adiantamento, quando o servidor o manda (a_pagar); senão, o valor dos atos
+const cobValor = c => c.a_pagar ?? c.valor;
 const COB_MOTIVOS = [['promocao', 'Promoção'], ['cortesia', 'Cortesia'], ['garantia', 'Garantia'], ['outro', 'Outro']];
 
 // estado da cobrança de uma marcação (vem do servidor em m.cobranca): chip, texto e ação "Cobrar"
@@ -19,7 +22,7 @@ function cobravel(m) {
 // nas listas (Início, agenda) só as consultas por cobrar têm o botão: com o valor, é a ação principal da linha
 function cobrancaAcao(m) {
   if (m.nao_atribuido || m.cobranca?.estado !== 'por_cobrar') return '';
-  return `<button class="sm primary" data-cobrar="${m.id}">Cobrar${m.cobranca.valor ? ' ' + eur(m.cobranca.valor) : ''}</button> `;
+  return `<button class="sm primary" data-cobrar="${m.id}">Cobrar${cobValor(m.cobranca) ? ' ' + eur(cobValor(m.cobranca)) : ''}</button> `;
 }
 // qualquer [data-cobrar] da página abre a janela (listas do Início, agenda, pendentes)
 document.addEventListener('click', e => {
@@ -89,8 +92,8 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
     </div>
     <div id="cb-pagar" style="margin-top:10px;border-top:1px solid var(--rule-2);padding-top:10px">
       <div class="row" role="group" aria-label="Meio de pagamento"><span class="muted small">Pagamento</span>
-        ${COB_ATALHOS.map(n => `<button type="button" data-meio="${n}">${n}</button>`).join('')}
-        <select id="cb-outro-meio" aria-label="Outro meio de pagamento" style="width:auto"><option value="">+ outro</option>${optsArr(COB_OUTROS, '')}</select></div>
+        ${cobMeios()[0].map(n => `<button type="button" data-meio="${esc(n)}">${esc(n)}</button>`).join('')}
+        <select id="cb-outro-meio" aria-label="Outro meio de pagamento" style="width:auto"><option value="">+ outro</option>${optsArr(cobMeios()[1], '')}</select></div>
       <div id="cb-pags" style="margin-top:6px"></div>
       <div class="row between" style="margin-top:4px"><div class="field-erro limpo" id="cb-pag-erro" role="alert" style="white-space:normal"></div><div id="cb-saldo" role="status" aria-live="polite" class="num"></div></div>
     </div></form>`;
@@ -213,7 +216,7 @@ function receberAdiantamento({ paciente, onDone = refreshCurrent } = {}) {
   modal({ title: 'Receber adiantamento', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
       <div class="s4">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
       ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0.01" ${paciente ? 'autofocus' : ''}`), 's2')}
-      ${fld('Meio de pagamento', sel('metodo', optsArr([...COB_ATALHOS, ...COB_OUTROS])), 's2')}
+      ${fld('Meio de pagamento', sel('metodo', optsArr(cobMeios().flat())), 's2')}
       ${fld('Tratamento previsto', sel('servico_id', opts(L().servicos, null, { empty: '— (ato de saúde isento de IVA)', only: x => x.ativo })), 's4')}
       <div class="s4 small muted">Sai uma fatura-recibo de adiantamento; a cobrança seguinte abate-a automaticamente.</div></form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: async c => {

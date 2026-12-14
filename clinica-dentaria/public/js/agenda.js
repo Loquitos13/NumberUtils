@@ -441,7 +441,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (!await confirmDlg('Eliminar definitivamente esta marcação? (Para manter histórico, altere o estado para Desmarcada.)', 'Eliminar', true)) return false;
     await DEL('marcacoes/' + m.id); toast('Marcação eliminada'); refreshCurrent();
   } });
-  if (m && cobravel(m)) buttons.push({ label: m.cobranca.valor ? `Cobrar ${eur(m.cobranca.valor)}` : 'Cobrar', onClick: () => { cobrarConsulta(m.id); } });
+  if (m && cobravel(m)) buttons.push({ label: cobValor(m.cobranca) ? `Cobrar ${eur(cobValor(m.cobranca))}` : 'Cobrar', onClick: () => { cobrarConsulta(m.id); } });
   if (m) buttons.push({ label: 'Abrir consulta', onClick: () => go('#/consulta/' + m.id) });
   if (m) buttons.push({ label: 'Avisar paciente', onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
   if (m) buttons.push({ label: 'Remarcar', onClick: () => { // escolher a nova hora diretamente na grelha (teclado/tablet)

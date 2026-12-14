@@ -49,6 +49,7 @@ const T = {
     estado_motivo: 'Motivo da anulação (Reason).',
     impressoes: 'Número de vezes que foi impresso: 0 → sai "Original"; depois "2.ª via". Só pode aumentar.',
     formacao: '1 = emitido em modo de formação: série própria, fora dos saldos, das estatísticas e do SAF-T.',
+    emitente: 'Dados do emitente à data da emissão, em JSON: `clinica_nome`, `clinica_nif`, `clinica_morada`, `clinica_cp`, `clinica_telefone`, `clinica_email`, `clinica_ers`, `clinica_capital`, `clinica_crc` e `medico_nome`. A 2.ª via imprime-se a partir daqui; vazio nos documentos anteriores a esta coluna e nos legados, que usam os dados atuais.',
   }],
   documento_linhas: ['Linhas dos documentos. Não se inserem, alteram nem apagam depois de o documento estar emitido (triggers `fiscal_lin_ins`, `fiscal_lin_upd`, `fiscal_lin_del`).', {
     id: 'Chave interna.',
@@ -72,6 +73,7 @@ const T = {
     oferta_motivo: 'Motivo da oferta quando a linha sai com desconto de 100 %: promoção, cortesia, garantia ou outro.',
     ref_documento: 'NC e ND: número do documento de origem (References/Reference).',
     ref_motivo: 'NC: motivo (devolução, desconto posterior, rescisão ou outro) (References/Reason).',
+    regiao: 'Espaço fiscal do IVA da linha à data da emissão (TaxCountryRegion): PT, PT-AC ou PT-MA. Vazio nas linhas antigas, em que o SAF-T usa `ivas.regiao`.',
   }],
   pagamentos: ['Recebimentos: um registo por meio de pagamento de cada fatura-recibo, fatura simplificada ou recibo. Um recibo anulado deixa os seus pagamentos com estado `anulado`.', {
     id: 'Chave interna.',
@@ -193,7 +195,7 @@ const T = {
     detalhe: 'Pormenor, por exemplo o número do documento.',
     data: 'Data e hora (hora local do servidor).',
   }],
-  config: ['Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emitente), `fiscal_cert_numero`, `fiscal_ambiente`, `fiscal_chave_versao`, `fiscal_produtor_nif`, `fiscal_produtor_nome`, `fiscal_mbway`, `fiscal_fs_limite`, `oferta_modo`, `oferta_isencao`, `fiscal_reposicoes` (contador de reposições de cópias), `fiscal_bloqueio`, `fiscal_integridade` (resultado da última verificação) e `fiscal_integridade_aceites`.', {
+  config: ['Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emitente), `fiscal_cert_numero`, `fiscal_ambiente`, `fiscal_chave_versao`, `fiscal_produtor_nif`, `fiscal_produtor_nome`, `fiscal_mbway`, `fiscal_fs_limite`, `oferta_modo`, `oferta_isencao`, `fiscal_reposicoes` (contador de reposições de cópias), `fiscal_bloqueio`, `fiscal_integridade` (resultado da última verificação), `fiscal_integridade_aceites` e `cobranca_desde` (data em que a cobrança por consulta começou: os atos anteriores não contam como por cobrar).', {
     chave: 'Nome da definição.',
     valor: 'Valor, em texto.',
   }],

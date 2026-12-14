@@ -2,7 +2,7 @@
 
 Para o técnico da AT ou o auditor. Descreve como o programa numera, assina, guarda e protege os documentos. A ligação de cada requisito legal ao código e aos testes está em [requisitos.md](requisitos.md); a estrutura da base de dados em [dicionario-dados.md](dicionario-dados.md).
 
-Os módulos de impressão (`impressao.js`), SAF-T (`saft.js`) e cobrança (`cobranca.js`) foram desenvolvidos em paralelo com este documento. O que aqui se diz sobre eles vem da especificação (`docs/spec-faturacao-certificada.md`) e tem de ser revisto depois da integração.
+Os outros módulos da faturação são a impressão (`impressao.js`: o HTML de cada documento, feito no servidor a partir do que ficou gravado), o SAF-T (`saft.js`) e a cobrança da consulta e os adiantamentos (`cobranca.js`). Os testes de cada um estão em `test/impressao.test.js`, `test/saft.test.js` e `test/cobranca.test.js`, e [requisitos.md](requisitos.md) cita-os pelo nome.
 
 ## 1. Arquitetura
 
@@ -197,12 +197,12 @@ No arranque (`detetarReposicao`), se alguma série da base de dados tiver um `ul
 2. regista o evento `reposição detetada`, com as séries e os números em causa;
 3. fecha as séries ativas afetadas e cria séries novas do mesmo tipo com identificador `<anterior>.R1`, `.R2`…, sem código de validação. Em produção, estas séries só emitem depois de comunicadas à AT.
 
-Limites: a deteção depende de o `estado.json` não ser substituído pelo da cópia. Se a pasta `fiscal/` for reposta por inteiro (por exemplo, num computador novo), a reposição não é detetada. O programa não regista de novo os documentos perdidos (séries de recuperação: fora de âmbito).
+A cópia de segurança não leva o `estado.json` (secção 9), para que repor a pasta `fiscal/` da cópia não o substitua: o ficheiro que está no disco continua a ser o mais recente e a reposição é detetada. Limite: num computador novo, ou se a pasta `fiscal/` for apagada, não há `estado.json` com que comparar e a reposição não é detetada. O programa não regista de novo os documentos perdidos (séries de recuperação: fora de âmbito).
 
 ## 8. Controlo de acessos
 
 - **Utilizadores.** Cada pessoa tem a sua conta (`users`). Perfis: `admin`, `rececao`, `assistente`, `medico`. O médico só vê os pacientes que lhe estão atribuídos. Um utilizador desativa-se, não se apaga, e o `id` (SourceID nos documentos) não é reutilizado. O último administrador ativo não pode ser despromovido nem desativado.
-- **Funções fiscais.** Todos os endpoints `/api/fiscal/*` (configuração, séries, chave pública, produção, verificação, eventos, modo de formação), o registo de atividade e a cópia de segurança exigem o perfil `admin`. Emitir e anular documentos está aberto a qualquer utilizador autenticado (o médico só nos pacientes que lhe estão atribuídos); quem emitiu e quem anulou ficam gravados no documento (`user_id`, `estado_por`).
+- **Funções fiscais.** Todos os endpoints `/api/fiscal/*` (configuração, séries, chave pública, produção, verificação, eventos, modo de formação), o registo de atividade e a cópia de segurança exigem o perfil `admin`. Emitir documentos está aberto a qualquer utilizador autenticado (o médico só nos pacientes que lhe estão atribuídos). Anular documentos e emitir notas de crédito ou de débito é só para a receção e o administrador: ao médico o servidor responde 403. Quem emitiu e quem anulou ficam gravados no documento (`user_id`, `estado_por`).
 - **Palavras-passe.** Guardadas como derivação scrypt com sal aleatório; ninguém as consegue ler, incluindo o administrador. Mínimo de 8 caracteres. No primeiro arranque o `admin` recebe uma palavra-passe aleatória. Um utilizador novo, ou a quem o administrador repôs a palavra-passe, tem de escolher outra antes de fazer qualquer outra coisa (`trocar_pw`).
 - **Sessões.** Token aleatório em cookie `HttpOnly`, `SameSite=Strict`; expira no servidor ao fim de 12 horas. Mudar ou repor a palavra-passe e desativar o utilizador terminam as sessões dele. Pedidos que alteram dados só são aceites em JSON e com `Origin` igual ao anfitrião (proteção CSRF).
 - **Bloqueios de login.** 5 falhas no mesmo posto (IP) bloqueiam esse posto 10 minutos; 10 falhas na mesma conta a partir do mesmo posto bloqueiam essa conta nesse posto 15 minutos; a partir de 3 falhas numa conta, de qualquer posto, cada tentativa espera progressivamente (até 5 s). A resposta e o tempo de resposta são iguais para utilizador inexistente, palavra-passe errada e utilizador inativo.
@@ -213,7 +213,7 @@ Testes: `test/login.test.js`, `test/financeiro.test.js`, `test/fiscal.test.js` (
 
 ## 9. Cópias de segurança
 
-O administrador descarrega um ZIP (`GET /api/backup`) com uma cópia coerente da base de dados (`VACUUM INTO`), a pasta `anexos/` e a pasta `fiscal/` (chave privada e `estado.json`). Cada cópia fica no registo de atividade.
+O administrador descarrega um ZIP (`GET /api/backup`) com uma cópia coerente da base de dados (`VACUUM INTO`), a pasta `anexos/` e a chave privada da pasta `fiscal/`. O `estado.json` fica de fora (secção 7). Cada cópia fica no registo de atividade. Como leva a chave de assinatura em claro, o ecrã da cópia avisa que o ficheiro tem de ser guardado em local seguro.
 
 A cópia é feita a pedido: o programa não a agenda nem avisa quando está em atraso. A periodicidade (diária) e a guarda em local distinto por 10 anos são procedimentos da clínica, descritos em [guia.md](guia.md).
 

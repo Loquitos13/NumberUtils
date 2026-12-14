@@ -46,8 +46,35 @@ async function api(method, url, body) {
 }
 const GET = u => api('GET', u), POST = (u, b) => api('POST', u, b || {}), PUT = (u, b) => api('PUT', u, b || {}), DEL = u => api('DELETE', u);
 
-async function refreshLookups() { App.L = await GET('lookups'); return App.L; }
+async function refreshLookups() { App.L = await GET('lookups'); App.L._t = Date.now(); faixaFiscal(); return App.L; }
 const L = () => App.L;
+// listas únicas (L20): vêm do servidor nos lookups; as daqui só servem a um servidor que ainda não as mande
+const meiosPagamento = () => L()?.meios_pagamento?.map(m => m.nome || m) || ['Numerário', 'Multibanco', 'MB WAY', 'Transferência', 'Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
+function motivosNC() {
+  const m = L()?.motivos_nc || [['devolucao', 'Devolução'], ['desconto', 'Desconto posterior'], ['rescisao', 'Rescisão do contrato'], ['outro', 'Outro motivo']];
+  return (Array.isArray(m) ? m : Object.entries(m)).map(x => Array.isArray(x) ? x : [x.chave, x.rotulo]);
+}
+
+// ---------- faixa global: estado da faturação (uma só linha; a mais grave ganha) ----------
+// preparação e bloqueio vêm na configuração dos lookups (todos os perfis); a formação é da sessão (me)
+function faixaFiscal() {
+  const el = $('#faixa'), c = L()?.config || {}, u = App.user;
+  if (!el || !u) return;
+  const admin = u.perfil === 'admin', cfg = '<a href="#/config/fiscal">Configuração › Faturação certificada</a>';
+  const [cls, txt, acao] = c.fiscal_bloqueio === '1' ? ['danger', 'Emissão bloqueada: verificação de integridade falhou' + (admin ? '' : '. Avise o administrador.'), admin ? cfg : '']
+    : u.formacao ? ['danger', 'Modo de formação ligado — os documentos são de treino', '<button type="button" class="sm" id="faixa-desligar">Desligar</button>']
+    : c.fiscal_ambiente === 'preparacao' ? ['', 'Faturação em preparação — os documentos não têm validade fiscal', admin ? cfg : ''] : [];
+  el.hidden = !txt; el.className = cls || '';
+  // só mexe no texto quando muda: uma região role="status" volta a ser lida a cada alteração
+  if ($('#faixa-txt').textContent !== (txt || '')) $('#faixa-txt').textContent = txt || '';
+  $('#faixa-acao').innerHTML = acao || '';
+  const b = $('#faixa-desligar');
+  if (b) b.onclick = async () => {
+    await act(() => POST('fiscal/formacao', { ativo: false }), 'Modo de formação desligado');
+    u.formacao = 0; const cb = $('#fc-formacao'); if (cb) cb.checked = false;
+    faixaFiscal();
+  };
+}
 const ativos = list => (list || []).filter(x => x.ativo);
 
 // ---------- toasts ----------
@@ -416,6 +443,8 @@ async function render() {
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
   App.current = name; App.dirty = false; lastHash = location.hash;
+  // outro posto pode ter mudado o estado da faturação (produção, bloqueio): renova os lookups de 5 em 5 minutos, sem esperar por eles
+  if (App.L && Date.now() - App.L._t > 3e5) { App.L._t = Date.now(); refreshLookups().catch(() => {}); }
   view.setAttribute('aria-busy', 'true');
   const t = setTimeout(() => bar && bar.classList.add('on'), 300);
   try { await r(view, params.map(decodeURIComponent)); }

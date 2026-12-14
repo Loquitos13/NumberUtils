@@ -1,8 +1,8 @@
 'use strict';
 /* Faturação certificada (Configuração) e SAF-T (Faturação): só administradores */
 const FC_TIPOS = [['FT', 'Fatura'], ['FR', 'Fatura-recibo'], ['FS', 'Fatura simplificada'], ['NC', 'Nota de crédito'], ['ND', 'Nota de débito'], ['RG', 'Recibo'], ['OR', 'Orçamento'], ['PF', 'Pró-forma']];
-// meio de pagamento → código SAF-T (igual a MECANISMOS em fiscal.js do servidor; só o do MB WAY se configura)
-const FC_MEIOS = [['Numerário', 'NU'], ['Multibanco', 'CD'], ['Cartão de crédito', 'CC'], ['Transferência', 'TB'], ['Cheque', 'CH'], ['Referência MB', 'MB'], ['Cheque-dentista', 'OU'], ['Outro', 'OU']];
+// código SAF-T de cada meio de pagamento, só para mostrar (a lista dos meios é meiosPagamento(); o do MB WAY configura-se)
+const FC_COD = { 'Numerário': 'NU', 'Multibanco': 'CD', 'Cartão de crédito': 'CC', 'Transferência': 'TB', 'Cheque': 'CH', 'Referência MB': 'MB' };
 const FC_MBWAY = [['OU', 'OU — Outros meios'], ['MB', 'MB — Referência Multibanco'], ['TB', 'TB — Transferência bancária'], ['CD', 'CD — Cartão de débito']];
 
 // prazo de envio do SAF-T de um mês: dia 5 do mês seguinte. dias < 0 = já passou
@@ -57,7 +57,7 @@ async function fiscalSection(body) {
         ${fld('Ofertas', sel('oferta_modo', optsArr([['registo', 'Só ficam registadas'], ['fatura', 'Saem sempre na fatura']], cfg.oferta_modo)) + '<div class="muted small">Quando a consulta é toda oferecida: sem fatura, ou fatura com 100 % de desconto.</div>', 's2')}
         ${fld('Código de isenção das ofertas', sel('oferta_isencao', optsArr(['M99', 'M07'], cfg.oferta_isencao)) + '<div class="muted small">Confirme com o seu contabilista.</div>')}
         ${fld('MB WAY: código no SAF-T', sel('fiscal_mbway', optsArr(FC_MBWAY.some(o => o[0] === cfg.fiscal_mbway) ? FC_MBWAY : [...FC_MBWAY, cfg.fiscal_mbway], cfg.fiscal_mbway)), 's2')}
-        <div class="s2 muted small fc-meios">Os outros meios de pagamento têm código fixo: ${FC_MEIOS.map(([n, c]) => `${esc(n)} <b>${c}</b>`).join(' · ')}</div>
+        <div class="s2 muted small fc-meios">Os outros meios de pagamento têm código fixo: ${meiosPagamento().filter(n => n !== 'MB WAY').map(n => `${esc(n)} <b>${FC_COD[n] || 'OU'}</b>`).join(' · ')}</div>
       </div>
     </section>
     <section aria-labelledby="fc-h-form"><h2 class="h-card" id="fc-h-form">Modo de formação</h2>
@@ -71,6 +71,8 @@ async function fiscalSection(body) {
   const ONDE = [[/certificado/i, '#fc-cert'], [/produtor/i, '#fc-pnif'], [/cl[ií]nica/i, '#/config/clinica'], [/s[ée]ries/i, '#fc-novaserie']];
   const topo = async () => {
     est = await GET('fiscal/estado');
+    // a faixa do topo acompanha o que este ecrã acabou de mudar (produção, bloqueio)
+    Object.assign(L().config, { fiscal_ambiente: est.ambiente, fiscal_bloqueio: est.bloqueada ? '1' : '0' }); faixaFiscal();
     const i = est.integridade || {}, probs = i.problemas || [];
     const falta = est.checklist.filter(x => !x.ok).length;
     $('#fc-topo').innerHTML = `<section aria-labelledby="fc-h-estado"><h2 class="h-card" id="fc-h-estado">Estado</h2>
@@ -140,10 +142,11 @@ async function fiscalSection(body) {
       ${emProd() && sem.length ? `<p class="${semObrig ? 'danger' : 'muted'}" style="margin:6px 0 0">Sem série de produção, não se ${semObrig ? 'pode' : 'podem'} emitir: ${esc(sem.map(t => t[1]).join(', '))}.</p>` : ''}
       ${linhas.length ? '' : '<p class="muted" style="margin:0">Em preparação as séries criam-se sozinhas ao emitir. Para entrar em produção, crie aqui as séries de produção e cole o código de cada uma.</p>'}
       ${fechadas.length ? `<details class="legenda" style="margin-top:8px"><summary>Séries fechadas (${fechadas.length})</summary><div class="tbl-wrap">${table(fechadas, colsSerie, { caption: 'Séries fechadas' })}</div></details>` : ''}
-      <div class="fc-ajuda"><b>Como obter o código.</b> No Portal das Finanças, em <b>Comunicação de Séries Documentais</b>, registe cada série e cole aqui o código que a AT devolve. Tipo de série: Normal. Meio de processamento: programa informático de faturação${est.cert_numero ? `, certificado n.º ${esc(est.cert_numero)}` : ''}.
+      <div class="fc-ajuda"><b>Como obter o código.</b> No Portal das Finanças, em <b>Comunicação de Séries Documentais</b>, registe cada série e cole aqui o código que a AT devolve. Tipo de série: Normal (Formação, nas séries de formação). Meio de processamento: programa informático de faturação${est.cert_numero ? `, certificado n.º ${esc(est.cert_numero)}` : ''}.
         ${pedir.length ? `Valores a introduzir lá:${table(pedir, [
           { h: 'Série', f: s => `<code class="copia">${esc(s.identificador)}</code>` },
           { h: 'Tipo de documento', f: s => `<code class="copia">${esc(s.tipo_doc)}</code>` },
+          { h: 'Tipo de série', f: s => s.tipo_serie === 'F' ? 'Formação' : 'Normal' },
           { h: 'Início da numeração', f: s => `<code class="copia">${esc(s.num_inicial || 1)}</code>` },
           { h: 'Data prevista de início', f: s => `<code class="copia">${esc(s.data_prevista || String(s.criado_em).slice(0, 10))}</code>` }], { caption: 'Séries por comunicar à AT' })}` : ''}</div>`;
     const sec = $('#fc-series');
@@ -159,8 +162,11 @@ async function fiscalSection(body) {
       buttons: [{ label: 'Cancelar' }, { label: 'Fechar série', cls: 'danger', onClick: async c => { await PUT('fiscal/series/' + $('#fc-qual', c.body).value, { estado: 'F' }); toast('Série fechada'); await tudo(); } }] });
     $('#fc-novaserie').onclick = () => {
       const tem = t => ativas.some(s => s.tipo_doc === t && s.ambiente === 'producao' && s.tipo_serie !== 'F');
+      const ano = new Date().getFullYear();
       modal({ title: 'Nova série de produção', size: 'sm', body: `<form onsubmit="return false">
-        ${fld('Identificador *', inp('identificador', new Date().getFullYear(), 'required maxlength="35"') + '<div class="muted small">Normalmente o ano. Não pode repetir um identificador já usado.</div>')}
+        ${emProd() ? `<label class="check"><input type="checkbox" name="formacao" id="fc-serie-f" aria-describedby="fc-serie-f-nota"> Série de formação</label>
+          <p class="muted small" id="fc-serie-f-nota" style="margin:0 0 8px">Para os documentos de treino do modo de formação. Comunica-se à AT como série de formação e também precisa de código.</p>` : ''}
+        ${fld('Identificador *', inp('identificador', ano, 'required maxlength="35"') + '<div class="muted small">Normalmente o ano. Não pode repetir um identificador já usado.</div>')}
         <fieldset class="fc-tipos"><legend class="f">Tipos de documento</legend>${FC_TIPOS.map(([t, n]) => `<label class="check"><input type="checkbox" name="${t}" ${!tem(t) && !['ND', 'PF'].includes(t) ? 'checked' : ''}> ${n}</label>`).join('')}</fieldset>
         ${fld('Data prevista de início', inp('data_prevista', isoDate(), 'type="date"'))}</form>`,
       buttons: [{ label: 'Cancelar' }, { label: 'Criar', cls: 'primary', onClick: async c => {
@@ -168,10 +174,12 @@ async function fiscalSection(body) {
         if (!String(f.identificador).trim()) throw new Error('Preencha: Identificador');
         if (!tipos.length) throw new Error('Escolha pelo menos um tipo de documento');
         const feitas = [];
-        try { for (const t of tipos) { await POST('fiscal/series', { tipo_doc: t, identificador: String(f.identificador).trim(), ambiente: 'producao', data_prevista: f.data_prevista || null }); feitas.push(t); } }
+        try { for (const t of tipos) { await POST('fiscal/series', { tipo_doc: t, identificador: String(f.identificador).trim(), ambiente: 'producao', tipo_serie: f.formacao ? 'F' : 'N', data_prevista: f.data_prevista || null }); feitas.push(t); } }
         catch (e) { if (feitas.length) { await tudo(); e.message = `Criadas: ${feitas.join(', ')}. ${e.message}`; } throw e; }
         toast(`${feitas.length} série${feitas.length === 1 ? '' : 's'} criada${feitas.length === 1 ? '' : 's'}: falta colar o código de cada uma`); await tudo();
-      } }] });
+      } }],
+      // série de formação: propõe um identificador próprio (F + ano), porque o do ano já é o das séries normais
+      onOpen: c => { const cb = $('#fc-serie-f', c.body), id = $('[name=identificador]', c.body); if (cb) cb.onchange = () => { if ([String(ano), 'F' + ano].includes(id.value.trim())) id.value = (cb.checked ? 'F' : '') + ano; }; } });
     };
   };
 
@@ -189,7 +197,7 @@ async function fiscalSection(body) {
   };
   $('#fc-formacao').onchange = async e => {
     const ativo = e.target.checked;
-    try { await act(() => POST('fiscal/formacao', { ativo }), ativo ? 'Modo de formação ligado' : 'Modo de formação desligado'); App.user.formacao = ativo ? 1 : 0; }
+    try { await act(() => POST('fiscal/formacao', { ativo }), ativo ? 'Modo de formação ligado' : 'Modo de formação desligado'); App.user.formacao = ativo ? 1 : 0; faixaFiscal(); }
     catch { e.target.checked = !ativo; }
   };
   await tudo();
@@ -215,7 +223,7 @@ if (typeof route === 'function') route('saft', async view => {
     <div class="card"><h2 class="h-card">Exportações feitas</h2><div id="sf-hist"></div></div>`;
   const per = () => `ano=${$('#sf-ano').value}&mes=${$('#sf-mes').value}`;
   const nota = (html, cls = 'muted') => { $('#sf-res').innerHTML = `<p class="${cls}" id="sf-nota" style="margin:0">${html}</p>`; };
-  const falha = (oque, e) => nota(`<b>Não foi possível ${oque}.</b> ${esc(e.status === 404 ? 'A exportação SAF-T ainda não está disponível nesta instalação.' : e.message)}`, 'alert danger');
+  const falha = (oque, e) => nota(`<b>Não foi possível ${oque}.</b> ${esc(e.message || 'Tente outra vez dentro de momentos.')}`, 'alert danger');
   const prazo = () => {
     const p = saftPrazo(Number($('#sf-ano').value), Number($('#sf-mes').value)), ate = `Enviar à AT até dia ${p.dia} de ${MESES[p.mes - 1]}${p.ano !== h.getFullYear() ? ' de ' + p.ano : ''}`;
     $('#sf-prazo').innerHTML = !p.fechado ? `<span class="muted">${ate}. Este mês ainda não acabou: exporte depois do último dia.</span>`
