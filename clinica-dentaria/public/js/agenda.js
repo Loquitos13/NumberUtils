@@ -220,10 +220,10 @@ async function drawAgenda() {
       const inact = ['INATIVAS', 'FALTAS'].includes(e.estado_categoria);
       const sub = AG.mode === 'gabinetes' ? e.medico_nome : (e.servico_nome || '');
       const estreito = nL >= 3; // faixa estreita: o nome vai primeiro, a hora passa para a 2.ª linha
-      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
+      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
         style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
-        title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${e.notas ? '\n' + e.notas : ''}`)}">
-        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${esc(e.estado_nome)}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}</div></div>`;
+        title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
+        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${esc(e.estado_nome)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}</div></div>`;
     }
     for (const { b, s0, e0 } of blks) {
       h += `<div class="blk" data-bl="${b.id}" style="top:${(s0 - t0) * pxMin}px;height:${(e0 - s0) * pxMin}px" title="${esc(b.tipo_nome + (b.motivo ? ': ' + b.motivo : ''))}"><span>${esc(b.tipo_nome)}${b.motivo ? ' — ' + esc(b.motivo) : ''}</span></div>`;
@@ -384,13 +384,13 @@ async function gravarComConflito(save, vaga, antesVaga) {
   }
 }
 
-const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>`;
+const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>${cobrancaChip(m)}`;
 function estadoRapido(m, { consulta = true } = {}) {
   const pres = L().estados.find(e => e.nome === 'Presente'), falt = L().estados.find(e => e.categoria === 'FALTAS');
   // Presente/Faltou só enquanto a marcação está por acontecer (não depois de presente, em consulta, concluída, faltou ou desmarcada)
   if (m.nao_atribuido) return '';
-  const porVir = m.estado_categoria === 'OUTRAS' && m.estado_id !== pres?.id && m.estado_nome !== 'Em consulta';
-  return `<span class="nowrap">${consulta ? `<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a> ` : ''}${porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : ''}
+  const porVir = m.estado_categoria === 'OUTRAS' && m.estado_id !== pres?.id && m.estado_nome !== 'Em consulta' && m.cobranca?.estado !== 'por_cobrar';
+  return `<span class="nowrap">${consulta ? `${cobrancaAcao(m)}<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a> ` : ''}${porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : ''}
     ${porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : ''}</span>`;
 }
 function bindEstadoRapido(root, after = drawAgenda) {
@@ -421,6 +421,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
   const rapido = m ? estadoRapido(m, { consulta: false }) : '';
   const body = `<form class="form-grid" onsubmit="return false">
     ${rapido.includes('data-est') ? `<div class="s4 row" id="mk-rapido" style="margin-bottom:4px"><span class="muted small">Chegada:</span> ${rapido}</div>` : ''}
+    ${m && cobrancaChip(m) ? `<div class="s4" style="margin-bottom:4px"><span class="muted small">Cobrança:</span>${cobrancaChip(m)}</div>` : ''}
     ${m ? `<div class="s4">${pacField('paciente_id', m.paciente_id, m.paciente_nome, 'Paciente', true)}</div>` : `<div class="s3">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     <div class="field"><label class="f">&nbsp;</label><button type="button" id="mk-newpac" style="width:100%">Novo paciente</button></div>`}
     <div class="s4" id="mk-alert" hidden></div>
@@ -440,6 +441,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (!await confirmDlg('Eliminar definitivamente esta marcação? (Para manter histórico, altere o estado para Desmarcada.)', 'Eliminar', true)) return false;
     await DEL('marcacoes/' + m.id); toast('Marcação eliminada'); refreshCurrent();
   } });
+  if (m && cobravel(m)) buttons.push({ label: m.cobranca.valor ? `Cobrar ${eur(m.cobranca.valor)}` : 'Cobrar', onClick: () => { cobrarConsulta(m.id); } });
   if (m) buttons.push({ label: 'Abrir consulta', onClick: () => go('#/consulta/' + m.id) });
   if (m) buttons.push({ label: 'Avisar paciente', onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
   if (m) buttons.push({ label: 'Remarcar', onClick: () => { // escolher a nova hora diretamente na grelha (teclado/tablet)

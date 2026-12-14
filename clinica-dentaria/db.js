@@ -178,6 +178,9 @@ CREATE TABLE IF NOT EXISTS series_fiscais (
   criado_em TEXT DEFAULT (datetime('now','localtime')), criado_por INTEGER, UNIQUE(tipo_doc, identificador));
 CREATE TABLE IF NOT EXISTS fiscal_eventos (
   id INTEGER PRIMARY KEY, quando TEXT DEFAULT (datetime('now','localtime')), user_id INTEGER, tipo TEXT NOT NULL, detalhe TEXT);
+-- cobrança: quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato (documento_id NULL: o adiantamento cobriu o ato inteiro)
+CREATE TABLE IF NOT EXISTS adiantamento_abates (
+  id INTEGER PRIMARY KEY, adiantamento_id INTEGER NOT NULL, documento_id INTEGER, tratamento_id INTEGER NOT NULL, valor REAL NOT NULL);
 `);
 // documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
 const colunasDoc = () => db.prepare('PRAGMA table_info(documentos)').all().map(c => c.name);
@@ -225,6 +228,9 @@ const MIGRACOES = [
   ...["mecanismo TEXT"].map(c => 'ALTER TABLE pagamentos ADD COLUMN ' + c),
   ...["oferta_motivo TEXT", "oferta_por INTEGER", "oferta_em TEXT"].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
   ...["documento_id INTEGER"].map(c => 'ALTER TABLE orcamentos ADD COLUMN ' + c),
+  // cobrança da consulta: motivo de "sem cobrança" e quando o médico fechou a parte clínica com a cobrança por fazer
+  'ALTER TABLE marcacoes ADD COLUMN sem_cobranca TEXT',
+  'ALTER TABLE marcacoes ADD COLUMN fecho_clinico TEXT',
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],

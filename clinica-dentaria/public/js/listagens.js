@@ -19,6 +19,8 @@ const LISTAGENS = [
     ['comissoes', 'Comissões', { tipo: 'comissoes', f: ['medico'] }],
     ['producao', 'Produção', { tipo: 'producao', f: ['medico'] }],
     ['pendentes', 'Pendentes (dívidas)', { tipo: 'pendentes', semDatas: true }],
+    ['por-cobrar', 'Atos feitos por cobrar', { tipo: 'por-cobrar', semDatas: true }],
+    ['ofertas', 'Ofertas (por motivo)', { tipo: 'ofertas', f: ['medico'] }],
   ]],
   ['Orçamentos', [
     ['orc-aberto', 'Pendentes', { tipo: 'orcamentos', estado: 'aberto', f: ['medico'] }],

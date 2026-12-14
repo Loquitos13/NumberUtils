@@ -81,6 +81,8 @@ before(async () => {
   await ok('POST', 'sms/preparar', { modelo_id: MODELO, paciente_ids: [P2] });
   await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MB, data: HOJE, linhas: [{ descricao: 'Implante', preco: 900, iva_id: ISE }] });
   await ok('POST', 't/tratamentos', { paciente_id: P2, medico_id: MB, descricao: 'Exodontia', estado: 'realizado', data: HOJE, preco: 50 });
+  // uma oferta de P2 (relatório de ofertas)
+  D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco, oferta_motivo, oferta_em) VALUES (?,?,'Destartarização','realizado',?,30,'cortesia',?)", P2, MB, HOJE, HOJE + ' 10:00');
   for (const k of ['condicao', 'nota', 'anexo']) await novo[k](P2);
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -109,6 +111,10 @@ const ROTAS = [
   p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
   p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
   p => ['PUT', `anamnese/${p}`, { alergias: 'nenhuma' }],
+  // cobrança da consulta
+  async p => ['GET', `consultas/${await novo.marcacao(p)}/cobranca`],
+  async p => ['POST', `consultas/${await novo.marcacao(p)}/cobrar`, { sem_cobranca: 'controlo' }],
+  p => ['POST', `pacientes/${p}/adiantamento`, { valor: 10, pagamentos: [{ mecanismo: 'NU', valor: 10 }] }],
   async p => ['GET', `perio/${await novo.perio(p)}`],
   async p => ['PUT', `perio/${await novo.perio(p)}`, { notas: 'x' }],
   p => ['POST', 'notas', { paciente_id: p, texto: 'nota do médico' }],
@@ -193,8 +199,8 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
 const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
-  'orcamentos', 'documentos', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard',
-  ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
+  'orcamentos', 'documentos', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
+  ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
   const falhas = [];
   for (const u of LISTAS) {

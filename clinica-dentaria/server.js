@@ -16,6 +16,7 @@ const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
+const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -101,7 +102,7 @@ function exigirPaciente(u, pid) {
     throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
 }
 // rota/:id → tabela de onde se tira o paciente
-const DONO = { marcacoes: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const DONO = { marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
 const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
 // o único leitor de listas de ids do corpo: quem verifica e quem usa leem o mesmo (um texto "12" não passa a ser os ids 1 e 2)
 const lista = v => Array.isArray(v) ? v : [];
@@ -301,9 +302,10 @@ const AGENDA_SQL = `SELECT m.*, p.nome paciente_nome, p.telemovel paciente_telem
 
 // agenda do médico: as marcações dos pacientes que não lhe estão atribuídos aparecem (escalonamento), mas sem notas nem telemóvel
 function agendaPara(user, rows) {
+  COBRANCA.estados(rows); // estado da cobrança de cada marcação: por cobrar / cobrada / oferta
   if (!restrito(user)) return rows;
   const meus = new Set(all('SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?', user.medico_id ?? -1).map(r => r.paciente_id));
-  for (const r of rows) if (!meus.has(r.paciente_id)) Object.assign(r, { nao_atribuido: 1, notas: null, paciente_telemovel: null });
+  for (const r of rows) if (!meus.has(r.paciente_id)) Object.assign(r, { nao_atribuido: 1, notas: null, paciente_telemovel: null, cobranca: null });
   return rows;
 }
 
@@ -338,6 +340,7 @@ function guardarMarcacao(id, body, user) {
   // só numa marcação nova ou quando muda o paciente/médico: editar notas ou hora não desfaz uma atribuição retirada
   if (!id || ['paciente_id', 'medico_id'].some(k => String(m[k]) !== String(atual[k])))
     medicoNoPaciente(m.paciente_id, m.medico_id, m.servico_id ? get('SELECT nome FROM servicos WHERE id=?', m.servico_id)?.nome : null, user, 'marcar');
+  if (id && o.estado_id && o.estado_id !== atual.estado_id) COBRANCA.aoMudarEstado(atual, o.estado_id); // não passa a Concluída por cobrar
   if (id && o.inicio && o.inicio !== atual.inicio) o.remarcacoes = (atual.remarcacoes || 0) + 1;
   o.alterado_por = user.id; o.alterado_em = agora();
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
@@ -762,6 +765,7 @@ function listagem(tipo, q, user) {
   const agCols = [{ k: 'inicio', h: 'Data/hora', t: DT }, { k: 'paciente_nome', h: 'Paciente' }, { k: 'telemovel', h: 'Telemóvel' },
     { k: 'medico_nome', h: 'Médico' }, { k: 'servico_nome', h: 'Serviço' }, { k: 'gabinete_nome', h: 'Gabinete' }, { k: 'estado_nome', h: 'Estado' }];
   switch (tipo) {
+    case 'ofertas': case 'por-cobrar': return COBRANCA.listagem(tipo, q, user); // relatório mensal de ofertas; atos feitos sem fatura
     case 'agenda': {
       ateUmAno();
       const por = f('por') || 'medico';
@@ -1115,6 +1119,7 @@ async function api(req, res, url) {
         if (m === 'PUT') return ANAMNESE.guardar(id, body, user);
       }
       if (id && r2_ === 'contacorrente') return contaCorrente(id);
+      if (id && r2_ === 'adiantamento' && m === 'POST') return COBRANCA.adiantamento(id, body, user);
       break;
     }
     case 'anamnese': {
@@ -1156,7 +1161,7 @@ async function api(req, res, url) {
       return agendaPara(user, all(`${AGENDA_SQL} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params));
     }
     case 'marcacoes': {
-      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return r; }
+      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
       if (m === 'POST') return guardarMarcacao(null, body, user);
       if (m === 'PUT' && id) return guardarMarcacao(id, body, user);
       if (m === 'DELETE' && id) { run('DELETE FROM marcacoes WHERE id=?', id); D.log(user.id, 'eliminar marcação', `id=${id}`); return { ok: true }; }
@@ -1206,6 +1211,7 @@ async function api(req, res, url) {
         WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
     }
     case 'listagens': return listagem(r1, q, user);
+    case 'consultas': case 'cobranca': return COBRANCA.api(m, parts, body, user);
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
     case 'orcamentos': {

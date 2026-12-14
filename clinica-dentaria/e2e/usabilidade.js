@@ -59,13 +59,14 @@ async function main() {
       .observe(document, { childList: true, subtree: true });
   });
   const page = await ctx.newPage();
-  const erros = []; let rotaAtual = 'login', logado = false, aceita400 = false;
+  const erros = []; let rotaAtual = 'login', logado = false, aceita400 = false, aceita409 = false;
   page.on('pageerror', e => erros.push(`${rotaAtual}: pageerror ${e.message}`));
   page.on('console', m => {
     if (m.type() !== 'error') return;
     const url = m.location()?.url || '';
     if (!logado && /\/api\/me/.test(url) && /401/.test(m.text())) return; // 401 esperado antes do login
     if (aceita400 && /status of 400/.test(m.text())) return; // 400 provocado de propósito
+    if (aceita409 && /status of 409/.test(m.text())) return; // 409 esperado: concluir uma consulta por cobrar
     erros.push(`${rotaAtual}: ${m.text()}`);
   });
 
@@ -322,6 +323,93 @@ async function main() {
         vistos.push(modo); await page.keyboard.press('Escape');
       }
       await fecharModais(); return `${vistos.join(' e ')} com ${m.paciente_nome}`;
+    });
+
+    // ---------- consulta → cobrar (spec §7–8) ----------
+    // uma consulta de hoje ainda sem atos, com n atos feitos agora; a impressão fica contada em window.__prints
+    const consultaComAtos = (n = 1) => page.evaluate(async n => {
+      window.__prints = 0; window.print = () => { window.__prints++; };
+      const m = (await GET('dashboard')).hoje.find(x => x.estado_categoria === 'OUTRAS' && x.cobranca?.estado === 'sem_atos');
+      if (!m) return null;
+      for (const s of L().servicos.filter(s => s.ativo && s.preco > 0 && !s.iva).slice(0, n)) await POST('t/tratamentos', { paciente_id: m.paciente_id, medico_id: m.medico_id, servico_id: s.id, descricao: s.nome,
+        preco: s.preco, iva: s.iva, iva_id: s.iva_id, estado: 'realizado', data: isoDate(), marcacao_id: m.id });
+      return m;
+    }, n);
+    const cobranca = mid => page.evaluate(mid => GET(`consultas/${mid}/cobranca`), mid);
+    const tituloModal = () => page.locator(`${modalTopo} header h2`).innerText();
+    await check('Eficiência: cobrar consulta paga em numerário ≤ 3 ações depois de abrir', async () => {
+      await fecharModais(); const m = await consultaComAtos(2); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/consulta/' + m.id);
+      assert.match(await page.locator('#cs-fat').innerText(), /^Cobrar \d+,\d\d\s€$/, 'botão principal com o valor');
+      await page.click('#cs-fat'); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.equal((await ativo()).txt, 'Numerário', 'foco inicial no 1.º meio de pagamento');
+      let n = 0;
+      await page.click(`${modalTopo} [data-meio="Numerário"]`); n++;
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).innerText(), 'Emitir e imprimir');
+      await page.keyboard.press('Enter'); n++;
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      const c = await cobranca(m.id);
+      assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos.length, 1); assert.equal(c.documentos[0].tipo, 'FR');
+      assert.equal(await page.evaluate(() => window.__prints), 1, 'imprimiu 1 vez sem pedir');
+      await page.keyboard.press('Enter'); await idle(); // Feito
+      assert.equal(await page.locator('.modal-bg').count(), 0, 'Enter em "Feito" fecha');
+      assert.equal(await page.locator('.badge.est').innerText(), 'Concluída'); assert.equal(await page.locator('#cs-fat').count(), 0);
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      assert.ok(n <= 3, `${n} ações`); return `${n} ações (Numerário, Enter) → ${c.documentos[0].numero}, consulta Concluída`;
+    });
+    await check('Teclado: cobrar a partir do Início só com Enter (troco calculado)', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/inicio');
+      const linha = page.locator('#view tr', { hasText: m.paciente_nome }).first();
+      assert.match(await linha.innerText(), /Por cobrar/, 'estado visível na lista de hoje');
+      assert.match(await page.locator('#in-cobrar').innerText(), new RegExp(m.paciente_nome), 'cartão "Por cobrar"');
+      await linha.locator('[data-cobrar]').focus(); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} #cb`);
+      await page.keyboard.press('Enter'); // Numerário: fica o valor em falta, selecionado
+      const total = Number(await page.evaluate(() => document.activeElement.value));
+      await page.keyboard.type(String(total + 20));
+      assert.match(await page.locator(`${modalTopo} #cb-saldo`).innerText(), /Troco\s+20,00\s€/);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      const d = await page.evaluate(async mid => GET('documentos/' + (await GET(`consultas/${mid}/cobranca`)).documentos[0].id), m.id);
+      assert.deepEqual(d.pagamentos.map(x => [x.mecanismo, x.valor]), [['NU', total]], 'o troco não entra no documento');
+      await page.keyboard.press('Enter'); await idle();
+      assert.match(await page.locator('#view tr', { hasText: m.paciente_nome }).first().innerText(), /Cobrada/);
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `Enter, Enter, valor, Enter, Enter → ${d.numero}`;
+    });
+    await check('Cobrar: oferta "Outro" sem nota → erro junto ao campo; campos com nome; regista sem documento', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/agenda'); await page.evaluate(mid => cobrarConsulta(mid), m.id); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + m.paciente_nome));
+      await page.locator(`${modalTopo} [data-of]`).first().check();
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).innerText(), 'Registar oferta');
+      assert.ok(await page.locator(`${modalTopo} #cb-pagar`).isHidden(), 'sem nada a pagar não se pedem pagamentos');
+      await page.selectOption(`${modalTopo} [data-mot]`, 'outro');
+      const semNome = await page.evaluate(s => [...document.querySelectorAll(s + ' input, ' + s + ' select, ' + s + ' button')].filter(e => e.getClientRects().length &&
+        !(e.getAttribute('aria-label') || e.labels?.length || e.textContent.trim() || e.title)).map(e => e.outerHTML.slice(0, 60)), modalTopo);
+      assert.deepEqual(semNome, [], 'campos sem nome acessível');
+      await page.keyboard.press('Enter');
+      const er = await page.evaluate(() => { const a = document.activeElement; return { inv: a.getAttribute('aria-invalid'), msg: document.getElementById(a.getAttribute('aria-describedby'))?.textContent, txt: 'txt' in a.dataset }; });
+      assert.deepEqual(er, { inv: 'true', msg: 'Escreva o motivo da oferta', txt: true });
+      await page.keyboard.type('paciente antigo'); await page.keyboard.press('Enter');
+      await esperaToast(/Oferta registada/); await idle();
+      const c = await cobranca(m.id);
+      assert.equal(c.estado, 'oferta'); assert.equal(c.documentos.length, 0);
+      await nav('#/listagens/ofertas'); await page.click('#ls-go'); await idle();
+      assert.match(await page.locator('#ls-res').innerText(), new RegExp(m.paciente_nome));
+      return '"Escreva o motivo da oferta" no campo; oferta no relatório';
+    });
+    await check('Consulta: "Concluída" por cobrar → diz o que falta e fica em Início › Por cobrar', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/consulta/' + m.id); await toasts();
+      aceita409 = true; await page.locator('.steps button', { hasText: 'Concluída' }).click();
+      const t = await esperaToast(/Falta cobrar \d+,\d\d\s€/); await idle(); aceita409 = false;
+      assert.notEqual(await page.locator('.badge.est').innerText(), 'Concluída');
+      await nav('#/agenda');
+      assert.match(await page.locator(`.ev[data-id="${m.id}"]`).innerText(), /por cobrar/, 'estado na marcação da agenda');
+      await nav('#/inicio');
+      assert.match(await page.locator('#in-cobrar').innerText(), new RegExp(m.paciente_nome));
+      return `"${t.t.slice(0, 60)}…"`;
     });
 
     await check('Agenda: Esc durante o arrasto (foco fora da grelha) cancela', async () => {
