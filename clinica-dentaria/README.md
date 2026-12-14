@@ -31,7 +31,7 @@ Permissões: receção e assistentes veem todos os pacientes e toda a ficha clí
 A base de dados nova começa **vazia** (só com a tabela de tratamentos/preços, estados, feriados, IVA e modelos de mensagem). Para experimentar com dados fictícios, arranque com `DEMO=1 node server.js` numa pasta de dados separada (`DATA_DIR=...`).
 
 ### Testes
-`npm test` corre os testes automáticos da faturação, recibos, saldos e permissões (numa base de dados temporária).
+`npm test` corre os testes automáticos da faturação (assinatura, séries, ATCUD, QR, imutabilidade), recibos, saldos e permissões (numa base de dados temporária).
 `npm run e2e` corre os testes de usabilidade no browser (precisa do Playwright instalado à parte); `npm run stress` corre o teste de carga e ataques contra um servidor temporário e termina com OK ou com a lista do que falhou.
 
 ## Módulos
@@ -46,7 +46,7 @@ A base de dados nova começa **vazia** (só com a tabela de tratamentos/preços,
 | **Anamnese** (na ficha) | Perguntas definidas pelo administrador (*Configuração → Anamnese*): sim/não, texto ou escolha; as marcadas como alerta aparecem destacadas na ficha |
 | **Periodontograma** (na ficha) | Exames periodontais com 6 locais por dente (profundidade de sondagem, recessão, hemorragia, placa, mobilidade, furca, dente ausente); índices calculados (% placa, % hemorragia, profundidade média, locais ≥ 4 mm) |
 | **Anexos** (na ficha) | RX, fotografias, consentimentos e relatórios do paciente (categoria, dente, descrição), guardados em `data/anexos/` |
-| **Faturação** | Documentos do SAF-T aplicáveis à clínica: **Fatura-Recibo (FR)**, **Fatura (FT)**, **Fatura Simplificada (FS**, até 100 € em serviços — art. 40.º CIVA), **Nota de Débito (ND)** e **Nota de Crédito (NC)** sempre com referência ao documento de origem, **Recibo (RC)** que liquida uma ou várias faturas, **Fatura Pró-forma (PF)** convertível em fatura-recibo; numeração por série/ano; motivo de isenção de IVA; conta corrente e extrato; saldos; fecho de caixa; anulação com motivo. Na lista de tratamentos do paciente cada linha tem a cor do seu estado — **necessário, orçamentado, feito por faturar, faturado por pagar, pago** — e os documentos emitem-se diretamente a partir da seleção |
+| **Faturação** | Documentos do SAF-T aplicáveis à clínica: **Fatura-Recibo (FR)**, **Fatura (FT)**, **Fatura Simplificada (FS**, até 100 € em serviços — art. 40.º CIVA), **Nota de Débito (ND)** e **Nota de Crédito (NC)** sempre com referência ao documento de origem, **Recibo (RG)** que liquida uma ou várias faturas, **Fatura Pró-forma (PF)** convertível em fatura-recibo; documentos assinados e encadeados, com ATCUD e código QR, imutáveis depois de emitidos (ver *Faturação certificada*); numeração por série; motivo de isenção de IVA; conta corrente e extrato; saldos; fecho de caixa; anulação com motivo. Na lista de tratamentos do paciente cada linha tem a cor do seu estado — **necessário, orçamentado, feito por faturar, faturado por pagar, pago** — e os documentos emitem-se diretamente a partir da seleção |
 | **Orçamentos** (em Faturação) | Criação a partir do plano de tratamento, impressão com espaço para assinatura, aceitar (gera/associa o plano), recusar, validade |
 | **Próteses** | Trabalhos de laboratório com fases (pedido → enviado → prova → recebido → entregue), atrasos, guia para o laboratório |
 | **Stocks** | Produtos, armazéns, entradas/saídas/ajustes/transferências, lotes e validades, alertas de stock mínimo/ideal e validade, quantidade a encomendar |
@@ -74,12 +74,25 @@ Passo a passo com o [mkcert](https://github.com/FiloSottile/mkcert) (cria uma "a
 
 ## Notas importantes
 
-- **Faturação certificada:** em Portugal, as faturas com validade fiscal têm de ser emitidas por software certificado pela AT (com assinatura/hash, QR code, ATCUD e exportação SAF-T). Esta aplicação **não é certificada**: os documentos levam essa indicação no rodapé. Use-a para gestão interna e controlo de conta corrente, e emita as faturas oficiais no seu programa certificado (ou integre um serviço de faturação certificado).
-- **SAF-T (PT) e comunicação de documentos à AT:** só são válidos quando produzidos por software certificado (os documentos têm de ter assinatura digital/hash, ATCUD e séries comunicadas). Por isso esta aplicação **não gera SAF-T nem comunica faturas à AT** — fazê-lo a partir de um programa não certificado seria ilegal e induziria em erro. Se pretender, a aplicação pode ser integrada com um serviço de faturação certificado (via API), que trata da emissão legal, SAF-T e comunicação.
+- **Faturação:** ver a secção *Faturação certificada* abaixo. Enquanto a AT não atribuir o número de certificado, os documentos emitidos pela aplicação **não têm validade fiscal** e as faturas oficiais continuam a ser emitidas num programa certificado. A aplicação não comunica com a AT por webservice: as séries registam-se à mão no Portal das Finanças e as faturas comunicam-se pelo ficheiro SAF-T mensal.
 - **SMS:** as mensagens são preparadas e registadas no histórico; sem um fornecedor de SMS configurado, podem ser copiadas ou abertas no telemóvel (link `sms:`). A integração com um gateway (ex.: o seu fornecedor atual) pode ser adicionada em `server.js` → `prepararSms`.
-- **Cópias de segurança:** em *Configuração → Cópia de segurança* descarrega um `.zip` com a base de dados (`clinica.db`) e os anexos (`anexos/`: RX, fotos, documentos). Faça-o diariamente e guarde fora do computador. Para restaurar: extraia o `.zip` (no Windows, botão direito → *Extrair tudo*), pare o servidor, substitua `data/clinica.db` e a pasta `data/anexos` pelos do `.zip` e volte a iniciar. Limite: o `.zip` não pode passar de 4 GB (nem 65535 ficheiros); acima disso, copie a pasta `data/` inteira com o servidor parado.
+- **Cópias de segurança:** em *Configuração → Cópia de segurança* descarrega um `.zip` com a base de dados (`clinica.db`), os anexos (`anexos/`: RX, fotos, documentos) e a pasta `fiscal/` (chave de assinatura das faturas e estado das séries). Faça-o diariamente e guarde fora do computador; as cópias guardam-se 10 anos. Para restaurar: extraia o `.zip` (no Windows, botão direito → *Extrair tudo*), pare o servidor, substitua `data/clinica.db` e a pasta `data/anexos` pelos do `.zip` e volte a iniciar. Da pasta `fiscal/` reponha só `chave-privada.pem`, e só se faltar: repor uma cópia antiga tem consequências na faturação (ver `docs/certificacao/guia.md`, ponto 10). Limite: o `.zip` não pode passar de 4 GB (nem 65535 ficheiros); acima disso, copie a pasta `data/` inteira com o servidor parado.
 - **Rede e segurança:** o servidor aceita ligações da rede local (porta 3000). Não o exponha diretamente à Internet; para acesso remoto use uma VPN. Se a rede for partilhada com o Wi-Fi de convidados, ative o HTTPS (ver acima). Os dados de saúde são dados sensíveis (RGPD): mantenha o computador servidor protegido por palavra-passe e com o disco cifrado (BitLocker).
 - **Migração de dados:** para importar pacientes de outro sistema, exporte-os para CSV (separador `;` ou `,`, 1.ª linha com os cabeçalhos) e use *Configuração → Importar pacientes*: associe cada coluna a um campo da ficha, faça uma simulação para ver os erros por linha e depois importe. Linhas de pacientes que já existem (mesmo n.º de processo ou NIF) são ignoradas.
+
+## Faturação certificada
+
+**Estado: pronta a certificar, ainda não certificada.** A aplicação implementa os requisitos técnicos da certificação de programas de faturação pela AT (assinatura RSA encadeada por série, ATCUD, código QR, documentos imutáveis, exportação SAF-T (PT) 1.04_01, verificação de integridade; o que está parcial ou fora de âmbito consta da matriz de requisitos), mas **só passa a ser um programa certificado quando a AT lhe atribuir um número de certificado**. Até lá trabalha em modo de **preparação**: tudo funciona para se poder testar e mostrar à AT, e todos os documentos saem com a menção "Documento sem validade fiscal — programa em processo de certificação pela AT". Não os entregue a pacientes como faturas.
+
+Depois de atribuído o número, o administrador regista as séries no Portal das Finanças, cola os códigos de validação e carrega em "Entrar em produção" (*Configuração › Faturação certificada*). Não há caminho de volta.
+
+Documentação (`docs/certificacao/`):
+
+- [Guia passo a passo](docs/certificacao/guia.md), para o dono ou administrador da clínica: testar, pedir a certificação, entrar em produção, rotina mensal do SAF-T, cópias de segurança, o que fazer se a emissão bloquear, perguntas para o contabilista.
+- [Matriz de requisitos](docs/certificacao/requisitos.md): requisito legal → onde está implementado → teste automático → estado, com o que é parcial e o que ficou fora de âmbito (webservices da AT, IVA de caixa, recuperação de documentos, rotação de chave, assinatura qualificada de PDF).
+- [Descrição técnica](docs/certificacao/descricao-tecnica.md): assinatura, cadeia, ATCUD e QR, integridade, cópias, acessos, chave privada.
+- [Dicionário de dados](docs/certificacao/dicionario-dados.md), gerado do esquema por `node scripts/dicionario-dados.js` (um teste falha se ficar desatualizado).
+- [Especificação](docs/spec-faturacao-certificada.md) e pesquisa legal em `docs/fiscal/`.
 
 ## Estrutura
 
@@ -87,6 +100,8 @@ Passo a passo com o [mkcert](https://github.com/FiloSottile/mkcert) (cria uma "a
 clinica-dentaria/
 ├── server.js        API HTTP + regras de negócio (agenda, faturação, stocks, estatísticas…)
 ├── db.js            Esquema da base de dados, dados iniciais e utilitários
+├── fiscal.js        Núcleo fiscal: séries, assinatura, ATCUD, texto do QR, anulação, integridade
+├── qr.js            Gerador de códigos QR (SVG)
 ├── comunicacao.js   Envio de e-mail (SMTP) e SMS
 ├── anamnese.js      Perguntas e respostas da anamnese configurável
 ├── perio.js         Periodontograma (exames e índices)
@@ -94,7 +109,9 @@ clinica-dentaria/
 ├── importar.js      Importação de pacientes a partir de CSV
 ├── zip.js           Escritor ZIP mínimo (cópia de segurança)
 ├── iniciar.bat      Arranque no Windows
-├── data/            Base de dados e anexos (criada automaticamente, fora do git)
+├── docs/            Especificações e documentação da certificação (docs/certificacao/)
+├── scripts/         dicionario-dados.js (gera o dicionário de dados)
+├── data/            Base de dados, anexos e pasta fiscal/ (criada automaticamente, fora do git)
 └── public/          Interface (HTML/CSS/JS sem frameworks)
     ├── index.html
     ├── app.css
