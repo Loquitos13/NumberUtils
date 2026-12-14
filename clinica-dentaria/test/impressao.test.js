@@ -176,7 +176,7 @@ test('fatura mista de 30 linhas: 2 páginas, ATCUD e cabeçalho da tabela em amb
   assert.ok(h.includes('10 %') && h.includes('Total c/ IVA'));
 });
 
-test('e-mail: leva o HTML do servidor (o mesmo da impressão) e conta como via entregue', async () => {
+test('e-mail: leva em anexo o HTML do servidor (o mesmo da impressão) e conta como via entregue', async () => {
   const d = await doc('FR', semNif, [L(30)]);
   const enviados = []; const orig = COM.enviarEmail; COM.enviarEmail = async (cfg, m) => { enviados.push(m); };
   try {
@@ -186,9 +186,11 @@ test('e-mail: leva o HTML do servidor (o mesmo da impressão) e conta como via e
   assert.equal(m.para, 'rui@exemplo.pt');
   assert.ok(!m.html.includes('phish') && !m.html.includes('<script>'), 'HTML do cliente ignorado, mensagem escapada');
   assert.ok(m.html.includes('Olá &lt;script&gt;<br>segue o documento'));
-  assert.match(m.html, ATCUD_QR);
-  assert.ok(m.html.includes(d.numero) && m.html.includes('30,00') && m.html.includes(PREP) && m.html.includes('<div class="via">Original</div>'));
-  assert.equal(m.html.replace(/<body>[^]*?<section/, '<body>\n<section'), await html(d.id, '?via=1'), 'igual à impressão, com a mensagem antes');
+  const anexo = String(m.anexos[0].conteudo); // o documento vai em anexo .html; o corpo leva só a mensagem
+  assert.match(m.anexos[0].nome, /\.html$/);
+  assert.match(anexo, ATCUD_QR);
+  assert.ok(anexo.includes(d.numero) && anexo.includes('30,00') && anexo.includes(PREP) && anexo.includes('<div class="via">Original</div>'));
+  assert.equal(anexo, await html(d.id, '?via=1'), 'igual à impressão');
   assert.ok((await html(d.id)).includes('2.ª via'), 'depois do envio, a impressão já é 2.ª via');
 });
 

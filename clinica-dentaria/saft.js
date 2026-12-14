@@ -8,13 +8,11 @@ const path = require('node:path');
 const D = require('./db');
 const F = require('./fiscal');
 const { all, get, run } = D;
-const { r2 } = F;
+const { r2, hoje, MOTIVOS_NC, COD_SAFT } = F;
 
 const NS = 'urn:OECD:StandardAuditFile-Tax:PT_1.04_01';
 const RE_NUMERO = /^[^ ]+ [^/^ ]+\/[0-9]+$/, RE_DATAHORA = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/, RE_DATA = /^\d{4}-\d\d-\d\d$/;
 const TAXAS = { ISE: 'Isento', RED: 'Taxa reduzida', INT: 'Taxa intermédia', NOR: 'Taxa normal' };
-const MOTIVOS_NC = { devolucao: 'Devolução', desconto: 'Desconto posterior', rescisao: 'Rescisão', outro: 'Outro motivo' };
-const MECANISMOS = ['CC', 'CD', 'CH', 'CI', 'CO', 'CS', 'DE', 'LC', 'MB', 'NU', 'OU', 'PR', 'TB', 'TR'];
 const VERSAO = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
 
@@ -62,7 +60,7 @@ function ler(p) {
   const nif = String(c.clinica_nif || '').replace(/\s/g, ''), cp = String(c.clinica_cp || '').trim();
   const cidade = limpo(c.clinica_localidade || cp.replace(/^\d{4}-\d{3}\s*/, ''), 50);
   const nifOk = v => { try { D.validarNif(v); return /^\d{9}$/.test(v); } catch { return false; } };
-  const onde = 'Configuração › Dados da clínica', ondeF = 'Configuração › Faturação certificada';
+  const onde = 'Configuração › Empresa / clínica', ondeF = 'Configuração › Faturação certificada';
   if (!nifOk(nif)) prob('erro', `NIF da clínica em falta ou inválido (${onde})`);
   if (!limpo(c.clinica_nome)) prob('erro', `Nome da clínica em falta (${onde})`);
   if (!limpo(c.clinica_morada)) prob('erro', `Morada da clínica em falta (${onde})`);
@@ -80,6 +78,7 @@ function ler(p) {
   const dataDe = {}; // data de um documento pelo número (faturas liquidadas, orçamentos faturados)
   const dataDoc = numero => numero && (dataDe[numero] ??= get('SELECT data FROM documentos WHERE numero=? AND legado IS NOT 1', numero)?.data || null);
 
+  const nomesNif = new Map(); // NIF → nomes diferentes com que aparece nos documentos
   const clientes = new Map(), produtos = new Map(), taxas = new Map(), semMorada = new Set(), seqs = new Map();
   const sec = { SI: [], WD: [], PY: [] }, tot = { SI: [0, 0], WD: [0, 0], PY: [0, 0] }; // [débito, crédito]
   for (const d of docs) {
@@ -87,6 +86,7 @@ function ler(p) {
     if (!classe) { prob('erro', `${d.numero}: tipo de documento desconhecido (${d.tipo})`); continue; }
     const anulado = d.estado === 'anulado', debito = d.tipo === 'NC';
     const p = t => prob('erro', `${d.numero}: ${t}`);
+    const pc = t => { if (!anulado) p(t); }; // conteúdo: um documento anulado vai como está (já não se corrige) e não impede a exportação
     if (!RE_NUMERO.test(d.numero || '')) p('número fora do formato "TIPO SÉRIE/N"');
     if (!RE_DATAHORA.test(d.system_entry_date || '')) p('data e hora de gravação inválidas');
     if (anulado && !RE_DATAHORA.test(d.estado_em || '')) p('data e hora da anulação inválidas');
@@ -103,19 +103,22 @@ function ler(p) {
     const pais = /^[A-Z]{2}$/.test(d.cliente_pais || '') ? d.cliente_pais : null;
     clientes.set(cid, generico ? { id: cid, nif: '999999990', nome: 'Consumidor final' }
       : { id: cid, nif: cnif || '999999990', nome: cnome, morada: d.cliente_morada, cidade: d.cliente_localidade, cp: d.cliente_cp, pais });
+    if (comNif) (nomesNif.get(cnif) || nomesNif.set(cnif, new Set()).get(cnif)).add(cnome);
     if (!generico && comNif && !(limpo(d.cliente_morada) && limpo(d.cliente_localidade) && limpo(d.cliente_cp) && pais)) semMorada.add(cnome);
 
-    const ls = all(`SELECT l.*, v.regiao, s.nome servico_nome FROM documento_linhas l LEFT JOIN ivas v ON v.id=l.iva_id LEFT JOIN servicos s ON s.id=l.servico_id
+    const ls = all(`SELECT l.*, COALESCE(NULLIF(l.regiao,''), v.regiao) regiao, s.nome servico_nome FROM documento_linhas l LEFT JOIN ivas v ON v.id=l.iva_id LEFT JOIN servicos s ON s.id=l.servico_id
       WHERE l.documento_id=? ORDER BY l.id`, d.id);
     if (!ls.length) p('sem linhas');
     let somaLinhas = 0;
     const linhas = ls.map((l, i) => {
       if (classe === 'PY') { // recibo: cada linha liquida uma fatura
         const origem = l.ref_documento || (d.ref_documento_id && get('SELECT numero FROM documentos WHERE id=?', d.ref_documento_id)?.numero) || null;
-        if (!origem || !dataDoc(origem)) p('recibo sem fatura de origem ("por conta"): não pode ir no SAF-T. Anule-o e emita uma fatura-recibo de adiantamento.');
+        const temOrigem = origem && dataDoc(origem);
+        if (!temOrigem) pc('recibo sem fatura de origem ("por conta"): não pode ir no SAF-T. Anule-o e emita uma fatura-recibo de adiantamento.');
         if (!(l.total >= 0)) p('valores negativos');
         somaLinhas += l.total;
-        return { n: i + 1, origem, origemData: dataDoc(origem), valor: l.total };
+        // anulado sem origem (recibos "por conta" antigos): o XSD exige o elemento, vai "Desconhecido" com a data do recibo
+        return { n: i + 1, origem: temOrigem ? origem : 'Desconhecido', origemData: temOrigem ? dataDoc(origem) : d.data, valor: l.total };
       }
       const base = r2(l.qtd * l.preco * (1 - (l.desconto_pct || 0) / 100)), taxa = Number(l.iva) || 0;
       if (!(l.qtd > 0) || !(l.preco >= 0) || !(base >= 0) || taxa < 0) p(`linha ${i + 1} com quantidade ou valores inválidos`);
@@ -129,16 +132,15 @@ function ler(p) {
       const desc = limpo(l.descricao, 200), pdesc = limpo(l.servico_nome || l.descricao, 200);
       const pcod = limpo(l.produto_codigo, 60) || 'L' + crypto.createHash('sha1').update(pdesc).digest('hex').slice(0, 12).toUpperCase();
       const ja = produtos.get(pcod);
-      if (!ja) produtos.set(pcod, { cod: pcod, desc: pdesc, tipo: /^adiantamento/i.test(pdesc) ? 'O' : 'S' }); // "O": adiantamentos (R2)
+      if (!ja) produtos.set(pcod, { cod: pcod, desc: pdesc, tipo: l.produto_codigo === F.ADIANT ? 'O' : 'S' }); // "O": adiantamentos (R2)
       else if (ja.desc !== pdesc && !ja.avisado) { ja.avisado = true; prob('aviso', `O código de artigo "${pcod}" aparece com designações diferentes ("${ja.desc}" e "${pdesc}"): no ficheiro sai a primeira`); }
-      if (pdesc.length < 2) p(`linha ${i + 1} com descrição demasiado curta`);
+      if (pdesc.length < 2) pc(`linha ${i + 1} com descrição demasiado curta`);
       if ((d.tipo === 'NC' || d.tipo === 'ND') && !l.ref_documento) p(`linha ${i + 1} sem o documento de origem`);
       somaLinhas += base;
       return { n: i + 1, pcod, pdesc: (ja || produtos.get(pcod)).desc, desc, qtd: l.qtd, unidade: l.unidade || 'UN', unit: base / l.qtd, base, taxa, cod, regiao,
         isCod: isento ? l.isencao_cod : null, isMot: isento ? mot : null, desconto: r2(l.desconto_valor), ref: l.ref_documento, refMotivo: MOTIVOS_NC[l.ref_motivo] };
     });
     if (Math.abs(r2(somaLinhas) - (classe === 'PY' ? d.total : d.total_base)) > 0.005) p('as linhas não somam o total do documento');
-    if (!anulado) tot[classe][debito ? 0 : 1] += somaLinhas;
 
     let estado = anulado ? 'A' : 'N', estadoEm = anulado ? d.estado_em : d.system_entry_date;
     if (classe === 'WD' && !anulado) { // orçamento faturado (ainda que em parte): há fatura que o refere, ou tratamentos dele já faturados
@@ -146,8 +148,9 @@ function ler(p) {
         AND (f.origem=? OR f.id IN (SELECT t.documento_id FROM tratamentos t JOIN orcamentos o ON o.id=t.orcamento_id WHERE o.documento_id=?))`, d.numero, d.id);
       if (f.em) { estado = 'F'; estadoEm = f.em; }
     }
+    if (estado === 'N') tot[classe][debito ? 0 : 1] += somaLinhas; // totais: só documentos normais (nem anulados, nem orçamentos já faturados)
     const pags = classe === 'WD' ? [] : all('SELECT mecanismo, valor, data FROM pagamentos WHERE recibo_id=? ORDER BY id', d.id)
-      .map(g => ({ mec: MECANISMOS.includes(g.mecanismo) ? g.mecanismo : 'OU', valor: g.valor, data: RE_DATA.test(g.data || '') ? g.data : d.data }));
+      .map(g => ({ mec: COD_SAFT.includes(g.mecanismo) ? g.mecanismo : 'OU', valor: g.valor, data: RE_DATA.test(g.data || '') ? g.data : d.data }));
     const origemON = RE_NUMERO.test(d.origem || '') ? d.origem : null;
     sec[classe].push({ d, cid, linhas, estado, estadoEm, motivo: anulado ? d.estado_motivo : null, fonte: d.login || 'Desconhecido',
       fonteEstado: (anulado ? d.login_estado : null) || d.login || 'Desconhecido', pags, origemON, origemData: dataDoc(origemON) });
@@ -156,13 +159,14 @@ function ler(p) {
   for (const ds of seqs.values()) for (let i = 1; i < ds.length; i++) {
     if (ds[i].seq !== ds[i - 1].seq + 1) prob('erro', `Falha na numeração entre ${ds[i - 1].numero} e ${ds[i].numero}: corra a verificação de integridade (${ondeF})`);
   }
+  for (const [n_, nomes] of nomesNif) if (nomes.size > 1) prob('aviso', `O NIF ${n_} aparece com nomes diferentes (${[...nomes].slice(0, 3).map(x => `"${x}"`).join(', ')}): no ficheiro sai o do último documento`);
   if (semMorada.size) prob('aviso', `${semMorada.size} cliente(s) com NIF sem morada, localidade ou código postal (sai "Desconhecido"): ${[...semMorada].slice(0, 5).join(', ')}${semMorada.size > 5 ? '…' : ''}`);
   if (!docs.length) { prob('aviso', `Período sem documentos (${per.nome}): o ficheiro sai só com o cabeçalho e os totais a zero`); clientes.set('CF', { id: 'CF', nif: '999999990', nome: 'Consumidor final' }); }
   for (const k of Object.keys(tot)) tot[k] = tot[k].map(r2);
   const conta = f => sec.SI.filter(f).length;
   const resumo = { faturas: conta(x => x.d.tipo !== 'NC'), notas_credito: conta(x => x.d.tipo === 'NC'), recibos: sec.PY.length, orcamentos: sec.WD.length,
     total_credito: tot.SI[1], total_debito: tot.SI[0] };
-  return { per, c, nif, cp, cidade, prodNif, prodNome, cert, clientes: [...clientes.values()], produtos: [...produtos.values()], taxas: [...taxas.values()], sec, tot, problemas, resumo };
+  return { per, c, nif, cp, cidade, prodNif, prodNome, cert, producao, clientes: [...clientes.values()], produtos: [...produtos.values()], taxas: [...taxas.values()], sec, tot, problemas, resumo };
 }
 
 // ---------- XML (a ordem dos elementos é a do XSD) ----------
@@ -183,13 +187,13 @@ const xmlTotais = (d, ...mais) => grupo('DocumentTotals', el('TaxPayable', m2(d.
 const cabecalho = (nome, lista, t, filhos) => grupo(nome, el('NumberOfEntries', lista.length), el('TotalDebit', m2(t[0])), el('TotalCredit', m2(t[1])), filhos);
 
 function xml(x) {
-  const { per, c, sec, tot } = x, agora = new Date(), p2 = n => String(n).padStart(2, '0');
+  const { per, c, sec, tot } = x;
   const D_ = 'Desconhecido', ou = (v, max) => limpo(v, max) || D_;
   const header = grupo('Header', el('AuditFileVersion', '1.04_01'), el('CompanyID', x.nif || D_), el('TaxRegistrationNumber', x.nif), el('TaxAccountingBasis', 'F'),
     el('CompanyName', ou(c.clinica_nome, 100), 100),
     grupo('CompanyAddress', el('AddressDetail', ou(c.clinica_morada, 210), 210), el('City', x.cidade || D_, 50), el('PostalCode', (x.cp.match(/^\d{4}-\d{3}/) || [])[0]), el('Country', 'PT')),
     el('FiscalYear', per.ano), el('StartDate', per.de), el('EndDate', per.ate), el('CurrencyCode', 'EUR'),
-    el('DateCreated', `${agora.getFullYear()}-${p2(agora.getMonth() + 1)}-${p2(agora.getDate())}`), el('TaxEntity', 'Global'),
+    el('DateCreated', hoje()), el('TaxEntity', 'Global'),
     el('ProductCompanyTaxID', x.prodNif), el('SoftwareCertificateNumber', x.cert), el('ProductID', `Clínica Dentária/${x.prodNome}`, 255),
     el('ProductVersion', VERSAO, 30));
   const master = grupo('MasterFiles',
@@ -220,7 +224,7 @@ function xml(x) {
 function construir(p) {
   const x = ler(p), { buf, perdidos } = win1252(xml(x));
   if (perdidos.length) x.problemas.push({ nivel: 'aviso', texto: `Caracteres que não existem em Windows-1252 saem como "?": ${perdidos.slice(0, 20).join(' ')}` });
-  return { buf, per: x.per, nif: x.nif, ok: !x.problemas.some(q => q.nivel === 'erro'), problemas: x.problemas, resumo: x.resumo };
+  return { buf, per: x.per, nif: x.nif, producao: x.producao, ok: !x.problemas.some(q => q.nivel === 'erro'), problemas: x.problemas, resumo: x.resumo };
 }
 // → { ok, problemas: [{ nivel: 'erro' | 'aviso', texto }], resumo }; ok = sem erros (os avisos não impedem a exportação)
 function verificarSaft(p) { const { ok, problemas, resumo } = construir(p); return { ok, problemas, resumo }; }
@@ -243,7 +247,7 @@ function api(m, recurso, q, user, res) {
     `${r.per.nome} · ${r.resumo.faturas + r.resumo.notas_credito} faturas e notas de crédito, ${r.resumo.recibos} recibos, ${r.resumo.orcamentos} orçamentos · SHA-256 ${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}`);
   D.log(user?.id, 'exportar SAF-T', r.per.nome);
   res.writeHead(200, { 'Content-Type': 'application/xml; charset=windows-1252', 'Content-Length': buf.length, 'Cache-Control': 'no-store',
-    'Content-Disposition': `attachment; filename="SAFT-PT_${r.nif.replace(/\D/g, '')}_${r.per.nome}.xml"` });
+    'Content-Disposition': `attachment; filename="${r.producao ? '' : 'PREPARACAO_'}SAFT-PT_${r.nif.replace(/\D/g, '')}_${r.per.nome}.xml"` });
   res.end(buf);
   return undefined;
 }

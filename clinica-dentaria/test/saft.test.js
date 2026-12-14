@@ -88,7 +88,7 @@ before(async () => {
 
   const d = await api('GET', `saft?${PERIODO}`);
   assert.equal(d.status, 200, d.body.toString().slice(0, 500));
-  assert.match(d.headers.get('content-disposition'), /attachment; filename="SAFT-PT_500000000_\d{4}-\d{2}\.xml"/);
+  assert.match(d.headers.get('content-disposition'), /attachment; filename="PREPARACAO_SAFT-PT_500000000_\d{4}-\d{2}\.xml"/);
   buf = d.body; xml = buf.toString('latin1');
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -201,7 +201,8 @@ test('Payments: recibos como RG, sem Hash, ligados à fatura; o anulado fica de 
 
 test('WorkingDocuments: OR e PF assinados; orçamento faturado fica com estado F', () => {
   const wd = seccao(xml, 'WorkingDocuments'), ds = blocos(wd, 'WorkDocument');
-  assert.equal(val(wd, 'NumberOfEntries'), '2'); assert.equal(val(wd, 'TotalCredit'), '380.00'); assert.equal(val(wd, 'TotalDebit'), '0.00');
+  assert.equal(val(wd, 'NumberOfEntries'), '2'); assert.equal(val(wd, 'TotalCredit'), '80.00'); // só a PF: o orçamento faturado (F) não conta nos totais
+  assert.equal(val(wd, 'TotalDebit'), '0.00');
   assert.deepEqual(ds.map(d => [val(d, 'DocumentNumber'), val(d, 'WorkType'), val(d, 'WorkStatus'), val(d, 'Hash').length]), [[n.or, 'OR', 'F', 172], [n.pf, 'PF', 'N', 172]]);
 });
 
@@ -249,11 +250,11 @@ test('verificar: resumo do período e avisos antes de exportar; a exportação f
   const ev = (await ok('GET', 'fiscal/eventos')).filter(e => e.tipo === 'exportação SAF-T');
   assert.equal(ev.length, 1); assert.ok(ev[0].detalhe.startsWith(`${ANO}-${MES}`), ev[0].detalhe);
   // dados da empresa em falta → erro, e a exportação é recusada com a indicação do que falta
-  await ok('PUT', 'config', { clinica_nif: '' });
+  await ok('PUT', 'config', { clinica_morada: '' });
   const f = await ok('GET', `saft/verificar?${PERIODO}`);
-  assert.equal(f.ok, false); assert.ok(f.problemas.some(p => p.nivel === 'erro' && /NIF da clínica/.test(p.texto)));
+  assert.equal(f.ok, false); assert.ok(f.problemas.some(p => p.nivel === 'erro' && /Morada da clínica em falta \(Configuração › Empresa \/ clínica\)/.test(p.texto)), JSON.stringify(f.problemas));
   const r = await api('GET', `saft?${PERIODO}`); assert.equal(r.status, 409, JSON.stringify(r.body));
-  await ok('PUT', 'config', { clinica_nif: '500000000' });
+  await ok('PUT', 'config', { clinica_morada: 'Rua Exemplo, 100' });
 });
 
 // Decisão (R2: SalesInvoices é a tabela de base; "sem elementos vazios"): um período sem documentos dá um ficheiro válido
@@ -288,12 +289,40 @@ test('rotas: só administradores, só GET, parâmetros validados (nada chega ao 
   assert.throws(() => S.gerarSaft({ ano: '2026', mes: '1; DROP' }), { status: 400 });
 });
 
-test('recibo sem fatura ("por conta") não é exportável: verificar diz o que fazer', async () => {
-  const p = await paciente('Paciente Por Conta');
-  const rg = await ok('POST', 'recibos', { paciente_id: p, valor: 5 });
+// Regressão (auditoria A1): a emissão e a exportação têm as mesmas regras — nada do que FISCAL.emitir aceita pode travar o SAF-T.
+test('tudo o que a emissão aceita passa em verificarSaft: adiantamento (ProductType "O"), abate, oferta, textos no limite e anulados', async t => {
+  const p = await paciente('Paciente Regressão', { nif: '123456789' }); // o mesmo NIF do José, com outro nome
+  const ad = await ok('POST', `pacientes/${p}/adiantamento`, { valor: 80 });
+  await doc('FT', p, [L(12.345, { descricao: 'Ab', qtd: 3, desconto_pct: 33.3 }), L(0.01, { descricao: 'ç'.repeat(200) })], { notas: 'n'.repeat(1000) });
+  const fs1 = await doc('FS', p, [L(100)], { pago_ato: false });
+  await recibo(p, fs1.id, 100, 'MB WAY');
+  const an = await doc('FR', p, [L(7)]); await ok('POST', `documentos/${an.id}/anular`, { motivo: 'm' });
+  assert.equal((await api('POST', 'recibos', { paciente_id: p, valor: 5 })).status, 400); // o "por conta" já não se emite
   const v = await ok('GET', `saft/verificar?${PERIODO}`);
-  assert.equal(v.ok, false); assert.ok(v.problemas.some(x => x.nivel === 'erro' && x.texto.includes(rg.numero)), JSON.stringify(v.problemas));
-  assert.equal((await api('GET', `saft?${PERIODO}`)).status, 409);
-  await ok('POST', `documentos/${rg.id}/anular`, { motivo: 'teste' }); // anulado continua a não ter documento de origem
-  assert.equal((await ok('GET', `saft/verificar?${PERIODO}`)).ok, false);
+  assert.deepEqual(v.problemas.filter(x => x.nivel === 'erro'), []);
+  assert.ok(v.problemas.some(x => x.nivel === 'aviso' && x.texto.includes('123456789') && /nomes diferentes/.test(x.texto)), JSON.stringify(v.problemas));
+  const novo = (await api('GET', `saft?${PERIODO}`)).body;
+  const x = novo.toString('latin1'), prod = blocos(x, 'Product');
+  assert.deepEqual(prod.filter(b => val(b, 'ProductType') === 'O').map(b => val(b, 'ProductCode')), ['ADIANT']);
+  assert.ok(x.includes(ad.numero));
+  const f = path.join(dir, 'regressao.xml'); fs.writeFileSync(f, novo); xmllint(t, f);
+});
+
+// Recibos "por conta" de versões anteriores só podem existir anulados (a verificação mandava anulá-los): já não travam a exportação.
+test('um recibo "por conta" antigo, já anulado, não impede a exportação e o ficheiro continua válido no XSD', async t => {
+  const D = require('../db');
+  const s = D.get("SELECT * FROM series_fiscais WHERE tipo_doc='RG' AND estado='A' AND tipo_serie='N'"), seq = s.ultimo + 1, numero = `RG ${s.identificador}/${seq}`;
+  const agora = `${hoje()}T23:59:59`;
+  const id = Number(D.run(`INSERT INTO documentos (tipo, numero, paciente_id, data, total_base, total, estado, serie_id, seq, system_entry_date, atcud, ambiente, legado, cliente_nome, cliente_nif, cliente_pais, estado_em, estado_por, estado_motivo)
+    VALUES ('RG', ?, 1, ?, 5, 5, 'emissao', ?, ?, ?, '0', 'preparacao', 0, 'Consumidor final', '999999990', 'PT', ?, 1, 'Recibo por conta: substituído por adiantamento')`, numero, hoje(), s.id, seq, agora, agora).lastInsertRowid);
+  D.run("INSERT INTO documento_linhas (documento_id, descricao, qtd, preco, total) VALUES (?, 'Pagamento por conta', 1, 5, 5)", id);
+  D.run("UPDATE documentos SET estado='anulado' WHERE id=?", id);
+  D.run('UPDATE series_fiscais SET ultimo=? WHERE id=?', seq, s.id);
+  const v = await ok('GET', `saft/verificar?${PERIODO}`);
+  assert.deepEqual(v.problemas.filter(x => x.nivel === 'erro'), []);
+  const r = await api('GET', `saft?${PERIODO}`);
+  assert.equal(r.status, 200);
+  const py = blocos(seccao(r.body.toString('latin1'), 'Payments'), 'Payment').find(b => val(b, 'PaymentRefNo') === numero);
+  assert.deepEqual([val(py, 'PaymentStatus'), val(py, 'OriginatingON')], ['A', 'Desconhecido']);
+  const f = path.join(dir, 'anulado.xml'); fs.writeFileSync(f, r.body); xmllint(t, f);
 });

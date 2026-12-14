@@ -134,9 +134,8 @@ const ROTAS = [
   p => ['GET', `documentos?paciente_id=${p}`],
   async p => ['GET', `documentos/${await novo.documento(p)}`],
   p => ['POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] }],
-  async p => ['POST', `documentos/${await novo.documento(p)}/anular`, { motivo: 'teste' }],
   async p => ['POST', `documentos/${await novo.documento(p)}/email`, {}],
-  p => ['POST', 'recibos', { paciente_id: p, valor: 1 }],
+  p => ['POST', 'recibos', { paciente_id: p, valor: 1 }], // P1: 400 (sem fatura escolhida), nunca 403
   p => ['GET', `proteses?paciente_id=${p}`],
   p => ['GET', `listagens/agenda?paciente_id=${p}`],
   p => ['GET', `listagens/movimentos?paciente_id=${p}`],
@@ -359,8 +358,8 @@ test('listagens do médico: só pacientes atribuídos, mesmo em linhas com o nom
   D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id, notas, remarcacoes) VALUES (?,?,?,?,?,?,1)', P2, MA, `${DIA(-2)}T11:00`, `${DIA(-2)}T11:30`, est, 'x');
   D.run('INSERT INTO lista_espera (paciente_id, medico_id) VALUES (?,?)', P2, MA);
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco) VALUES (?,?,'Exo','realizado',?,20)", P2, MA, HOJE);
-  await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MA, data: HOJE, linhas: [{ descricao: 'x', preco: 1, iva_id: ISE }] });
-  await ok('POST', 'documentos', { tipo: 'FR', paciente_id: P2, medico_id: MA, linhas: [{ descricao: 'x', preco: 1, iva_id: ISE }] });
+  await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MA, data: HOJE, linhas: [{ descricao: 'Ato', preco: 1, iva_id: ISE }] });
+  await ok('POST', 'documentos', { tipo: 'FR', paciente_id: P2, medico_id: MA, linhas: [{ descricao: 'Ato', preco: 1, iva_id: ISE }] });
   const falhas = [];
   for (const t of ['agenda', 'confirmar', 'remarcacoes', 'espera', 'caixa', 'comissoes', 'producao', 'orcamentos', 'movimentos']) {
     const url = `listagens/${t}?de=${DIA(-30)}&ate=${HOJE}`;

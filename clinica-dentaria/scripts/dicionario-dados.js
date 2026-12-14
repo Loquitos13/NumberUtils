@@ -49,6 +49,7 @@ const T = {
     estado_motivo: 'Motivo da anulação (Reason).',
     impressoes: 'Número de vezes que foi impresso: 0 → sai "Original"; depois "2.ª via". Só pode aumentar.',
     formacao: '1 = emitido em modo de formação: série própria, fora dos saldos, das estatísticas e do SAF-T.',
+    emitente: 'Snapshot do emitente à data da emissão, em JSON: `clinica_nome`, `clinica_nif`, `clinica_morada`, `clinica_cp`, `clinica_telefone`, `clinica_email`, `clinica_ers`, `clinica_capital`, `clinica_crc` e `medico_nome`. A 2.ª via usa-o; vazio nos documentos anteriores a esta coluna e nos legados.',
   }],
   documento_linhas: ['Linhas dos documentos. Não se inserem, alteram nem apagam depois de o documento estar emitido (triggers `fiscal_lin_ins`, `fiscal_lin_upd`, `fiscal_lin_del`).', {
     id: 'Chave interna.',
@@ -72,6 +73,7 @@ const T = {
     oferta_motivo: 'Motivo da oferta quando a linha sai com desconto de 100 %: promoção, cortesia, garantia ou outro.',
     ref_documento: 'NC e ND: número do documento de origem (References/Reference).',
     ref_motivo: 'NC: motivo (devolução, desconto posterior, rescisão ou outro) (References/Reason).',
+    regiao: 'Espaço fiscal da taxa à data da emissão (TaxCountryRegion): PT, PT-AC ou PT-MA. Vazio nos recibos e nas linhas anteriores a esta coluna (o SAF-T usa então a da tabela `ivas`).',
   }],
   pagamentos: ['Recebimentos: um registo por meio de pagamento de cada fatura-recibo, fatura simplificada ou recibo. Um recibo anulado deixa os seus pagamentos com estado `anulado`.', {
     id: 'Chave interna.',
@@ -301,7 +303,11 @@ function gerar() {
   o.push('## Triggers (imutabilidade dos documentos emitidos)', '', '| Trigger | Tabela | Quando dispara |', '|---|---|---|');
   const QUANDO = { fiscal_doc_upd: 'UPDATE de um documento emitido que altere qualquer coluna além de `estado` (só emitido → anulado, com `estado_em`, `estado_por`, `estado_motivo`) e `impressoes` (só para aumentar).',
     fiscal_doc_del: 'DELETE de um documento que não seja legado.', fiscal_lin_ins: 'INSERT de uma linha num documento já emitido.',
-    fiscal_lin_upd: 'UPDATE de uma linha de um documento já emitido (ou que a mude para um).', fiscal_lin_del: 'DELETE de uma linha de um documento que não seja legado.' };
+    fiscal_lin_upd: 'UPDATE de uma linha de um documento já emitido (ou que a mude para um).', fiscal_lin_del: 'DELETE de uma linha de um documento que não seja legado.',
+    fiscal_pag_upd: 'UPDATE de um pagamento de um documento não legado que não seja a passagem de `estado` de ativo a anulado.', fiscal_pag_del: 'DELETE de um pagamento de um documento não legado.',
+    fiscal_serie_upd: 'UPDATE de uma série que faça recuar `ultimo`, ou que mude `codigo_validacao` depois do primeiro documento da série.',
+    fiscal_ev_upd: 'Qualquer UPDATE no registo de eventos fiscais.', fiscal_ev_del: 'Qualquer DELETE no registo de eventos fiscais.',
+    fiscal_abate_upd: 'Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico).', fiscal_abate_del: 'Qualquer DELETE num abate de adiantamento.' };
   for (const g of D.all("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' ORDER BY name")) {
     if (!QUANDO[g.name]) porDescrever.push(`trigger ${g.name}`);
     o.push(`| \`${g.name}\` | ${g.tbl_name} | ${QUANDO[g.name] || `**${POR_DESCREVER}**`} |`);

@@ -31,6 +31,14 @@ test('TRUST_PROXY=1: 5 falhas de um posto bloqueiam esse posto e não os outros 
   assert.equal(await entrar('admin', 'segredo-de-teste', '10.0.0.2'), 200);
 });
 
+test('TRUST_PROXY=1: a origem do pedido compara-se com o X-Forwarded-Host (o Host original)', async () => {
+  const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.8.8.8' }, body: JSON.stringify({ login: 'admin', password: 'segredo-de-teste' }) });
+  const Cookie = r.headers.get('set-cookie').split(';')[0];
+  const nota = Origin => fetch(base + '/api/notas', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie, Origin, 'X-Forwarded-Host': 'clinica.exemplo' }, body: '{"texto":"a"}' }).then(x => x.status);
+  assert.notEqual(await nota('https://clinica.exemplo'), 403);
+  assert.equal(await nota('https://mau.exemplo'), 403);
+});
+
 test('TRUST_PROXY=1 com X-Forwarded-Proto: https → cookie com Secure; sem o cabeçalho, sem Secure', async () => {
   const ck = async proto => (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.9.9.' + (proto ? 1 : 2), ...(proto ? { 'X-Forwarded-Proto': proto } : {}) },
     body: JSON.stringify({ login: 'admin', password: 'segredo-de-teste' }) })).headers.get('set-cookie');

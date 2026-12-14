@@ -19,7 +19,10 @@ const DEBITO = ['FT', 'FS', 'FR', 'ND'];
 // meio de pagamento → PaymentMechanism do SAF-T (o do MB WAY vem da configuração fiscal_mbway)
 const MECANISMOS = { 'Numerário': 'NU', 'Multibanco': 'CD', 'Cartão de crédito': 'CC', 'Transferência': 'TB', 'Cheque': 'CH', 'Referência MB': 'MB', 'MB WAY': 'OU', 'Cheque-dentista': 'OU', 'Outro': 'OU' };
 const COD_SAFT = ['CC', 'CD', 'CH', 'CI', 'CO', 'CS', 'DE', 'LC', 'MB', 'NU', 'OU', 'PR', 'TB', 'TR'];
-const MOTIVOS_NC = ['devolucao', 'desconto', 'rescisao', 'outro'];
+const MOTIVOS_NC = { devolucao: 'Devolução', desconto: 'Desconto posterior', rescisao: 'Rescisão', outro: 'Outro motivo' }; // chave → Reason do SAF-T
+const ADIANT = 'ADIANT'; // código de produto da linha de adiantamento (cobranca.js)
+// tetos de um documento (auditoria de segurança A2/M1): acima disto é engano ou ataque, nunca uma consulta
+const MAX_PRECO = 1e6, MAX_TOTAL = 1e7, MAX_LINHAS = 200, MAX_DESCRICAO = 200, MAX_NOTAS = 1000, DIAS_RETRO = 7;
 const CFG = { fiscal_cert_numero: '0', fiscal_ambiente: 'preparacao', fiscal_produtor_nif: '', fiscal_produtor_nome: '', fiscal_mbway: 'OU', fiscal_fs_limite: '100', oferta_modo: 'registo', oferta_isencao: 'M99' };
 
 const erro = (status, msg, codigo) => Object.assign(new Error(msg), { status, codigo });
@@ -30,6 +33,24 @@ const p2 = n => String(n).padStart(2, '0');
 const hoje = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 const agoraLocal = (d = new Date()) => `${hoje(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; // SystemEntryDate: hora local, sem zona
 const dataPt = iso => iso.split('-').reverse().join('/');
+// data real no formato AAAA-MM-DD (2026-02-30 não passa)
+const dataValida = v => { const dt = new Date(String(v) + 'T12:00:00Z'); return /^\d{4}-\d\d-\d\d$/.test(String(v)) && !isNaN(dt) && dt.toISOString().slice(0, 10) === v; };
+// texto como vai para o SAF-T: sem caracteres de controlo e aparado
+const limpo = v => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+// tetos partilhados com os rascunhos de orçamento do server.js; devolve o texto do problema (ou null)
+function foraDosLimites({ linhas, notas, origem }) {
+  if (origem != null && String(origem).length > 60) return 'Documento de origem inválido';
+  if (Array.isArray(linhas) && linhas.length > MAX_LINHAS) return `Um documento leva no máximo ${MAX_LINHAS} linhas: divida-o em dois`;
+  if (notas != null && String(notas).length > MAX_NOTAS) return `As notas têm no máximo ${MAX_NOTAS} caracteres`;
+  for (const l of Array.isArray(linhas) ? linhas : []) {
+    if (!l) continue;
+    if (String(l.descricao ?? '').length > MAX_DESCRICAO) return `Descrição demasiado longa em "${String(l.descricao).slice(0, 40)}…": no máximo ${MAX_DESCRICAO} caracteres`;
+    if (String(l.dente ?? '').length > 20) return `Dente inválido em "${String(l.descricao ?? '').slice(0, 60)}"`;
+    const preco = l.preco == null || l.preco === '' ? 0 : Number(l.preco);
+    if (!(Number.isFinite(preco) && preco >= 0 && preco <= MAX_PRECO)) return `Preço inválido em "${String(l.descricao ?? '').slice(0, 60)}": entre 0 e 1 000 000 €`;
+  }
+  return null;
+}
 const cfg = () => D.getConfig();
 const setCfg = (k, v) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, String(v));
 const ambiente = () => cfg().fiscal_ambiente === 'producao' ? 'producao' : 'preparacao';
@@ -123,7 +144,7 @@ function criarSerie(b, user) {
   if (!['N', 'F'].includes(ts)) throw erro(400, 'Tipo de série inválido (N normal, F formação)');
   const aviso = cod ? validarCodigoDe(cod, amb) : null;
   const ini = b.num_inicial == null || b.num_inicial === '' ? 1 : Number(b.num_inicial);
-  if (!Number.isInteger(ini) || ini < 1) throw erro(400, 'Número inicial inválido');
+  if (!Number.isSafeInteger(ini) || ini < 1 || ini > 1e9) throw erro(400, 'Número inicial inválido: um número inteiro entre 1 e 1 000 000 000');
   if (b.data_prevista && !/^\d{4}-\d{2}-\d{2}$/.test(b.data_prevista)) throw erro(400, 'Data prevista inválida');
   let id;
   try {
@@ -211,6 +232,19 @@ function adquirente(e) {
   return { cliente_nome: p.nome, cliente_nif: nif || '999999990', cliente_morada: p.morada, cliente_cp: p.cod_postal, cliente_localidade: p.localidade, cliente_pais: 'PT' };
 }
 
+const EMITENTE = ['clinica_nome', 'clinica_nif', 'clinica_morada', 'clinica_cp', 'clinica_telefone', 'clinica_email', 'clinica_ers', 'clinica_capital', 'clinica_crc'];
+// Abates de uma fatura-recibo de adiantamento, por fatura que a abateu: [{ valor, numero }] (numero vazio: ato coberto por inteiro).
+// A tabela é de cobranca.js e só leva inserções (desfazer um abate = linha simétrica, negativa): soma-se `valor`. A condição é a de
+// saldosAdiantamento: o abate conta enquanto o ato estiver ligado à fatura (não anulada) que o abateu; coberto por inteiro
+// (documento_id NULL), enquanto o ato estiver ligado a um dos adiantamentos que o cobriram.
+function abatesDe(adiantamentoId) {
+  return all(`SELECT SUM(a.valor) valor, (SELECT numero FROM documentos WHERE id=a.documento_id) numero FROM adiantamento_abates a JOIN tratamentos t ON t.id=a.tratamento_id
+    WHERE a.adiantamento_id=? AND CASE WHEN a.documento_id IS NULL
+      THEN EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)
+      ELSE t.documento_id=a.documento_id AND EXISTS (SELECT 1 FROM documentos f WHERE f.id=a.documento_id AND f.estado='emitido') END
+    GROUP BY a.documento_id HAVING SUM(a.valor) > 0.004`, adiantamentoId);
+}
+
 // Emite um documento numa só transação e devolve o id. e: { tipo, paciente_id, linhas: [{ descricao, qtd?, preco, desconto_pct?, iva (taxa),
 //   iva_id?, iva_codigo?, regiao?, isencao_cod?, isencao_motivo?, servico_id?, tratamento_id?, dente?, produto_codigo?, unidade?, oferta_motivo?, ref_documento? }],
 //   data?, data_prestacao?, nif?, entidade_id?, faturar_entidade?, medico_id?, notas?, origem?, ref_documento_id?, ref_motivo?,
@@ -233,21 +267,36 @@ function emitir(e, user) {
   // motivo da NC (R4, Ofício-Circulado 25120/2026): altera valor ou imposto; erros formais corrigem-se anulando
   const refMotivo = tipo === 'NC' ? e.ref_motivo || 'outro' : null;
   if (refMotivo === 'erro') throw erro(400, 'Uma nota de crédito não serve para corrigir erros nos dados (NIF, nome, descrição): anule o documento e emita um novo com os dados certos.');
-  if (refMotivo && !MOTIVOS_NC.includes(refMotivo)) throw erro(400, 'Motivo da nota de crédito inválido (devolução, desconto posterior, rescisão ou outro)');
+  if (refMotivo && !Object.hasOwn(MOTIVOS_NC, refMotivo)) throw erro(400, 'Motivo da nota de crédito inválido (devolução, desconto posterior, rescisão ou outro)');
 
   const data = e.data || hoje();
-  const dt = new Date(String(data) + 'T12:00:00Z');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data)) || isNaN(dt) || dt.toISOString().slice(0, 10) !== data) throw erro(400, 'Data inválida');
+  if (!dataValida(data)) throw erro(400, 'Data inválida');
   if (data > hoje()) throw erro(400, 'A data do documento não pode ser futura');
+  // data retroativa: quem não é administrador só recua DIAS_RETRO dias (chamadas internas sem utilizador não têm limite)
+  if (user && user.perfil !== 'admin' && data < hoje(new Date(Date.now() - DIAS_RETRO * 864e5))) {
+    throw erro(400, `A data do documento só pode recuar ${DIAS_RETRO} dias. Para uma data mais antiga, peça a um administrador.`);
+  }
+  if (e.data_prestacao != null && e.data_prestacao !== '' && !dataValida(e.data_prestacao)) throw erro(400, 'Data da prestação inválida (AAAA-MM-DD)');
+  const fora = foraDosLimites(e);
+  if (fora) throw erro(400, fora);
+  // recibo: cada linha liquida uma fatura certificada (o "por conta" recebe-se como fatura-recibo de adiantamento)
+  const faturaDe = numero => numero && get(`SELECT numero FROM documentos WHERE numero=? AND legado IS NOT 1 AND tipo IN ('FT','FS','FR','ND')`, numero)?.numero;
+  const refRecibo = tipo === 'RG' && e.ref_documento_id ? get('SELECT numero FROM documentos WHERE id=?', e.ref_documento_id)?.numero : null;
 
   let tb = 0, ti = 0;
   const linhas = (Array.isArray(e.linhas) ? e.linhas : []).filter(l => l && l.descricao).map(l => {
     const nome = String(l.descricao).slice(0, 60);
-    const qtd = l.qtd == null || l.qtd === '' ? 1 : Number(l.qtd), preco = Number(l.preco) || 0, desc = Number(l.desconto_pct) || 0, taxa = fiscal ? Number(l.iva) || 0 : 0;
+    const num = v => v == null || v === '' ? 0 : Number(v);
+    const qtd = l.qtd == null || l.qtd === '' ? 1 : Number(l.qtd), preco = num(l.preco), desc = num(l.desconto_pct), taxa = fiscal ? num(l.iva) : 0;
     if (!(qtd > 0 && Number.isFinite(qtd))) throw erro(400, `Quantidade inválida em "${nome}"`);
     if (!(preco >= 0 && Number.isFinite(preco))) throw erro(400, `Preço inválido em "${nome}": não há valores negativos`);
     if (!(desc >= 0 && desc <= 100)) throw erro(400, `Desconto inválido em "${nome}" (0 a 100 %)`);
     if (!(taxa >= 0 && taxa < 100)) throw erro(400, `Taxa de IVA inválida em "${nome}"`);
+    // o SAF-T recusa designações com menos de 2 caracteres (a do serviço é a que vai como produto)
+    const sv = l.servico_id ? get('SELECT codigo, nome FROM servicos WHERE id=?', l.servico_id) : null;
+    if (limpo(l.descricao).length < 2 || (sv && limpo(sv.nome).length < 2)) throw erro(400, `Descrição demasiado curta em "${nome}": escreva pelo menos 2 caracteres`);
+    const ref = tipo === 'RG' ? faturaDe(l.ref_documento || refRecibo) : l.ref_documento || origem?.numero || null;
+    if (tipo === 'RG' && !ref) throw erro(400, 'O recibo tem de liquidar uma fatura emitida. Dinheiro recebido sem fatura regista-se em "Receber adiantamento" (fatura-recibo de adiantamento).');
     const cod = fiscal && l.isencao_cod || null, mot = fiscal && l.isencao_motivo || null;
     if (fiscal && taxa === 0 && !(/^M\d\d$/.test(cod || '') && mot && mot.length >= 6 && mot.length <= 60)) {
       throw erro(400, `Linha com IVA a 0% sem motivo de isenção válido em "${nome}" (código e texto de 6 a 60 caracteres). Configure-o na tabela de IVA.`);
@@ -257,13 +306,15 @@ function emitir(e, user) {
     tb += base; ti += imposto;
     return { servico_id: l.servico_id || null, tratamento_id: l.tratamento_id || null, descricao: l.descricao, dente: l.dente || null, qtd, preco, desconto_pct: desc, iva: taxa,
       total: r2(base + imposto), iva_id: l.iva_id || null, isencao_cod: cod, isencao_motivo: mot, unidade: l.unidade || 'UN',
-      produto_codigo: l.produto_codigo || (l.servico_id && (get('SELECT codigo FROM servicos WHERE id=?', l.servico_id)?.codigo || 'S' + l.servico_id)) || null,
+      produto_codigo: l.produto_codigo || (l.servico_id && (sv?.codigo || 'S' + l.servico_id)) || null,
       iva_codigo: fiscal ? l.iva_codigo || (taxa === 0 ? 'ISE' : 'NOR') : null, desconto_valor: r2(qtd * preco - base), oferta_motivo: l.oferta_motivo || null,
-      ref_documento: l.ref_documento || origem?.numero || null, ref_motivo: refMotivo, base, imposto, regiao: l.regiao };
+      ref_documento: ref, ref_motivo: refMotivo, base, imposto,
+      regiao: fiscal ? l.regiao || (l.iva_id && get('SELECT regiao FROM ivas WHERE id=?', l.iva_id)?.regiao) || 'PT' : null };
   });
   if (!linhas.length) throw erro(400, 'O documento não tem linhas');
   tb = r2(tb); ti = r2(ti);
   const total = r2(tb + ti);
+  if (!(total <= MAX_TOTAL)) throw erro(400, 'O total do documento não pode passar de 10 000 000 €: confirme as quantidades e os preços');
   const limFS = Math.min(Number(c.fiscal_fs_limite) || 100, 100);
   if (tipo === 'FS' && total > limFS) throw erro(400, `A fatura simplificada só pode ser usada até ${limFS} € em prestações de serviços (art. 40.º do CIVA). Use fatura-recibo.`);
   // total zero só numa fatura em que tudo é oferta (desconto de 100 % com motivo)
@@ -271,7 +322,7 @@ function emitir(e, user) {
 
   const pags = (Array.isArray(e.pagamentos) ? e.pagamentos : []).map(p => {
     const valor = r2(p.valor);
-    if (!(valor > 0)) throw erro(400, 'Valor de pagamento inválido');
+    if (!(valor > 0 && Number.isFinite(valor))) throw erro(400, 'Valor de pagamento inválido');
     return { ...meio(p, c), valor, documento_id: p.documento_id || null, notas: p.notas || null };
   });
   const recebido = r2(pags.reduce((a, p) => a + p.valor, 0));
@@ -282,17 +333,24 @@ function emitir(e, user) {
   if (recebido > total + 0.004) throw erro(400, 'Os pagamentos excedem o total do documento');
 
   if (tipo === 'NC') {
-    const creditado = tid => get(`SELECT COALESCE(SUM(l.total),0) v FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id
-      WHERE d.ref_documento_id=? AND d.tipo='NC' AND d.estado='emitido' AND (? IS NULL OR l.tratamento_id=?)`, origem.id, tid, tid).v;
-    const resta = r2(origem.total - creditado(null));
-    if (total > resta + 0.004) throw erro(400, `A nota de crédito não pode exceder o valor por creditar do documento de origem (${dec2(resta)} €)`);
-    // por linha: o que se credita num tratamento não passa do que a linha dele vale na origem (menos o já creditado)
-    const porTrat = new Map();
-    for (const l of linhas) if (Number.isInteger(Number(l.tratamento_id)) && l.tratamento_id) porTrat.set(Number(l.tratamento_id), r2((porTrat.get(Number(l.tratamento_id)) || 0) + l.total));
-    for (const [tid, v] of porTrat) {
-      const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id=?', origem.id, tid);
-      const restaLinha = r2(lo.v - creditado(tid));
-      if (lo.n && v > restaLinha + 0.004) throw erro(400, `A nota de crédito excede o valor por creditar da linha "${lo.descricao}" (${dec2(restaLinha)} €)`);
+    const SQL_NC = `FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id WHERE d.ref_documento_id=? AND d.tipo='NC' AND d.estado='emitido'`;
+    // adiantamento: o que já foi abatido em faturas não se devolve (credita-se a fatura que o abateu)
+    const abatido = r2(abatesDe(origem.id).reduce((a, x) => a + x.valor, 0));
+    const resta = r2(origem.total - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC}`, origem.id).v - abatido);
+    if (total > resta + 0.004) {
+      throw erro(400, `A nota de crédito não pode exceder o valor por creditar do documento de origem (${dec2(resta)} €)${abatido ? `: ${dec2(abatido)} € deste adiantamento já foram abatidos em faturas` : ''}`);
+    }
+    // por linha: o que se credita num ato não passa do que a linha dele vale na origem (menos o já creditado).
+    // Se a origem tem atos, a linha sem ato só credita as linhas sem ato da origem (senão fugia a este limite).
+    if (get('SELECT 1 FROM documento_linhas WHERE documento_id=? AND tratamento_id IS NOT NULL LIMIT 1', origem.id)) {
+      const porTrat = new Map();
+      for (const l of linhas) { const tid = Number(l.tratamento_id) || null; porTrat.set(tid, r2((porTrat.get(tid) || 0) + l.total)); }
+      for (const [tid, v] of porTrat) {
+        const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id IS ?', origem.id, tid);
+        const restaLinha = r2(lo.v - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC} AND l.tratamento_id IS ?`, origem.id, tid).v);
+        if (!lo.n) throw erro(400, tid ? 'A nota de crédito refere um ato que não está no documento de origem' : 'Indique em cada linha da nota de crédito o ato do documento de origem que está a creditar (escolha as linhas a partir da fatura)');
+        if (v > restaLinha + 0.004) throw erro(400, `A nota de crédito excede o valor por creditar da linha "${lo.descricao}" (${dec2(restaLinha)} €)`);
+      }
     }
   }
 
@@ -320,10 +378,12 @@ function emitir(e, user) {
     if (serie.ambiente === 'producao' && at === '0') throw erro(409, 'Série sem código de validação da AT: não se pode emitir'); // nunca ATCUD:0 em produção
     const cab = { tipo, numero, data, total_iva: ti, total, hash, atcud: at, ...cli };
     const qr = stringQR({ ...cab, linhas, emitente_nif: String(c.clinica_nif || '').replace(/\D/g, ''), cert: serie.ambiente === 'producao' ? Number(c.fiscal_cert_numero) || 0 : 0 });
-    const docId = ins('documentos', { ...cab, paciente_id: e.paciente_id, entidade_id: e.entidade_id, medico_id: e.medico_id, total_base: tb, estado: 'emissao',
-      ref_documento_id: origem?.id || e.ref_documento_id, notas: e.notas, user_id: user?.id, serie_id: serie.id, seq, hash_control, system_entry_date: sed, qr,
+    // snapshot do emitente: a 2.ª via sai com os dados da clínica e do médico à data da emissão
+    const emitente = JSON.stringify({ ...Object.fromEntries(EMITENTE.map(k => [k, c[k] || ''])), medico_nome: e.medico_id ? get('SELECT nome FROM medicos WHERE id=?', e.medico_id)?.nome || '' : '' });
+    const docId = ins('documentos', { ...cab, emitente, paciente_id: e.paciente_id, entidade_id: e.entidade_id, medico_id: e.medico_id, total_base: tb, estado: 'emissao',
+      ref_documento_id: origem?.id || e.ref_documento_id, notas: e.notas || null, user_id: user?.id, serie_id: serie.id, seq, hash_control, system_entry_date: sed, qr,
       ambiente: serie.ambiente, legado: 0, data_prestacao: e.data_prestacao || data, origem: e.origem, impressoes: 0, formacao });
-    for (const { base, imposto, regiao, ...l } of linhas) ins('documento_linhas', { documento_id: docId, ...l });
+    for (const { base, imposto, ...l } of linhas) ins('documento_linhas', { documento_id: docId, ...l });
     run("UPDATE documentos SET estado='emitido' WHERE id=?", docId); // daqui em diante os triggers não deixam mexer
     run('UPDATE series_fiscais SET ultimo=?, ultimo_hash=?, ultimo_system_entry=? WHERE id=?', seq, hash, sed, serie.id);
     // formação: não mexe na caixa nem nos saldos
@@ -339,16 +399,20 @@ function emitir(e, user) {
 function anular(id, motivo, user) {
   const d = get('SELECT * FROM documentos WHERE id=?', id);
   if (!d) throw erro(404, 'Documento não encontrado');
-  if (d.legado === 1) throw erro(409, 'Documento anterior à faturação certificada: fica como está, só para consulta');
+  // legado: só se anula o recibo interno registado já nesta versão (pagamento de um documento antigo), nunca os documentos antigos
+  if (d.legado === 1 && !(d.tipo === 'RC' && d.system_entry_date)) throw erro(409, 'Documento anterior à faturação certificada: fica como está, só para consulta');
   if (d.estado !== 'emitido') throw erro(400, 'Documento já anulado');
   motivo = String(motivo || '').trim().slice(0, 200);
   if (!motivo) throw erro(400, 'Indique o motivo da anulação');
   const dep = get("SELECT numero FROM documentos WHERE ref_documento_id=? AND estado='emitido' AND tipo NOT IN ('RC','RG')", id)
     || get("SELECT d.numero FROM pagamentos pg JOIN documentos d ON d.id=pg.recibo_id WHERE pg.documento_id=? AND pg.recibo_id<>? AND pg.estado='ativo'", id, id);
   if (dep) throw erro(409, `Anule primeiro o documento ${dep.numero}, que depende deste`);
+  const abate = abatesDe(id).find(a => a.numero);
+  if (abate) throw erro(409, `Anule primeiro a fatura ${abate.numero}, que abateu este adiantamento`);
   emTx(() => {
     run("UPDATE documentos SET estado='anulado', estado_em=?, estado_por=?, estado_motivo=? WHERE id=?", agoraLocal(), user?.id ?? null, motivo, id);
-    run("UPDATE pagamentos SET estado='anulado' WHERE recibo_id=?", id);
+    run("UPDATE pagamentos SET estado='anulado' WHERE recibo_id=? AND estado='ativo'", id);
+    if (d.legado !== 1) evento(user?.id, 'documento anulado', `${d.numero}: ${motivo}`);
   });
   D.log(user?.id, 'anular documento', d.numero);
 }
@@ -533,5 +597,5 @@ function arranque() {
   return verificar({ completo: false });
 }
 
-module.exports = { emitir, anular, verificar, stringQR, chavePublicaPem, seriesAtivas, MECANISMOS, TIPOS, CLASSES,
-  mensagemAssinar, atcud, validarIdentificador, validarCodigo, dadosMestres, api, arranque, r2 };
+module.exports = { emitir, anular, verificar, stringQR, chavePublicaPem, seriesAtivas, MECANISMOS, COD_SAFT, MOTIVOS_NC, ADIANT, TIPOS, CLASSES,
+  mensagemAssinar, atcud, validarIdentificador, validarCodigo, dadosMestres, foraDosLimites, dataValida, api, arranque, r2, hoje };
