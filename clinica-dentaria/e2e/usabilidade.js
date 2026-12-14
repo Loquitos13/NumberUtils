@@ -426,6 +426,64 @@ async function main() {
       return `"${t.t.slice(0, 60)}…"`;
     });
 
+    await check('Início › Por cobrar: ato feito fora de uma marcação tem "Cobrar" e cobra-se na mesma janela', async () => {
+      await fecharModais();
+      const p = await page.evaluate(async () => {
+        const p = (await GET('pacientes?limit=1&ativos=1'))[0], s = L().servicos.find(s => s.ativo && s.preco > 0 && !s.iva);
+        await POST('t/tratamentos', { paciente_id: p.id, medico_id: L().medicos.find(m => m.ativo).id, servico_id: s.id, descricao: s.nome, preco: s.preco, iva: 0, estado: 'realizado', data: isoDate() });
+        return { id: p.id, nome: p.nome, preco: s.preco };
+      });
+      await nav('#/agenda'); await nav('#/inicio'); // o teste anterior acabou no Início: sem mudar de rota o cartão não se redesenha
+      const semBotao = await page.locator('#in-cobrar li').evaluateAll(ls => ls.filter(l => !l.querySelector('[data-cobrar]')).length);
+      assert.equal(semBotao, 0, 'todas as linhas do cartão têm "Cobrar"');
+      const linha = page.locator('#in-cobrar li', { hasText: p.nome }).first();
+      const bt = linha.locator(`[data-cobrar="p${p.id}:${await page.evaluate(() => isoDate())}"]`);
+      assert.equal(await bt.count(), 1, 'botão do ato sem marcação');
+      assert.match(await bt.getAttribute('aria-label'), new RegExp('^Cobrar ' + p.nome));
+      await bt.focus(); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + p.nome));
+      assert.match(await page.locator(`${modalTopo} #cb p`).first().innerText(), /atos registados na ficha/);
+      assert.equal(await page.locator(`${modalTopo} footer button`, { hasText: 'Sem cobrança' }).count(), 0, 'sem marcação não há "Sem cobrança…"');
+      await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); // Numerário pelo total; emitir
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      const c = await page.evaluate(pid => GET(`pacientes/${pid}/cobranca?data=${isoDate()}`), p.id);
+      assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos[0].tipo, 'FR'); assert.equal(c.documentos[0].total, p.preco);
+      assert.equal(await page.locator(`#in-cobrar [data-cobrar^="p${p.id}:"]`).count(), 0, 'saiu do cartão');
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `Enter, Enter, Enter → ${c.documentos[0].numero}`;
+    });
+    await check('Terceiro pagador: "Cobrar" mostra as duas partes numa linha; "A faturar a entidades" emite uma fatura à entidade', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      const ent = await page.evaluate(async pid => {
+        const e = await POST('t/entidades', { nome: 'Seguradora e2e', nif: '500000000', morada: 'Av. da Liberdade, 1', cod_postal: '1250-001', localidade: 'Lisboa', comparticipacao_pct: 70, ativo: 1 });
+        await PUT('t/pacientes/' + pid, { entidade_id: e.id }); await refreshLookups();
+        return e;
+      }, m.paciente_id);
+      const c = await cobranca(m.id);
+      assert.ok(c.comparticipacao > 0 && Math.abs(c.total + c.comparticipacao - c.linhas[0].preco) < 0.005, 'paciente + entidade = preço');
+      const eur = v => v.toFixed(2).replace('.', ',');
+      await nav('#/inicio'); await page.evaluate(mid => cobrarConsulta(mid), m.id); await page.waitForSelector(`${modalTopo} #cb`);
+      const linhasAntes = await page.locator(`${modalTopo} #cb-totais > div`).count();
+      assert.equal((await page.locator(`${modalTopo} #cb-partes`).innerText()).replace(/\s+/g, ' '), `Paciente ${eur(c.total)} € · Seguradora e2e ${eur(c.comparticipacao)} €`);
+      assert.equal(linhasAntes, 2, 'a janela ganha uma só linha (as partes) além de "A pagar"');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal');
+      await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      await nav('#/listagens/faturar-entidade');
+      await page.selectOption('#ls-f [name=entidade_id]', String(ent.id)); await page.click('#ls-go'); await idle();
+      const txt = await page.locator('#ls-res').innerText();
+      assert.match(txt, new RegExp(eur(c.comparticipacao))); assert.ok(!txt.includes(m.paciente_nome), 'paciente só pelo n.º de processo');
+      await page.locator('#ls-faturar').focus(); await page.keyboard.press('Enter');
+      await page.waitForSelector(`${modalTopo} footer button.primary`); await page.click(`${modalTopo} footer button.primary`);
+      const t = await esperaToast(/Emitida a FT /); await idle();
+      assert.match(await page.locator('#ls-res').innerText(), /Sem resultados/, 'os atos ficam faturados');
+      const d = await page.evaluate(async n => (await GET('documentos')).find(x => x.numero === n), t.t.replace('Emitida a ', '').trim());
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `"Paciente ${eur(c.total)} € · Seguradora e2e ${eur(c.comparticipacao)} €" → ${d ? d.numero : t.t}`;
+    });
+
     await check('Agenda: Esc durante o arrasto (foco fora da grelha) cancela', async () => {
       await nav('#/inicio'); await page.evaluate(() => { AG.mode = 'dia'; AG.date = isoDate(); }); await nav('#/agenda');
       const ev = page.locator('#ag-body .ev').first(); await ev.scrollIntoViewIfNeeded();

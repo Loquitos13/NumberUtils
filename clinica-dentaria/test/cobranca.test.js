@@ -25,7 +25,9 @@ const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 2
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const HOJE = iso(new Date());
 
-let MED, MED2, SV, SV23, CONCL, EMCONS, hora = 0;
+let MED, MED2, MEDC, SV, SV23, CONCL, EMCONS, hora = 0;
+// linhas da listagem de comissões de um paciente: [descrição, valor do ato, comissão]
+const comissoes = async pid => { const nome = (await ok('GET', `t/pacientes/${pid}`)).nome; return (await ok('GET', `listagens/comissoes?de=${HOJE}&ate=${HOJE}`)).rows.filter(x => x.paciente_nome === nome).map(x => [x.descricao, x.valor, x.comissao]); };
 // consulta de hoje para um paciente novo, com os atos feitos indicados (preços)
 async function consulta({ precos = [], entidade_id, nif, servico_id = null, nome = 'Paciente', medico_id = MED } = {}) {
   const pid = (await ok('POST', 't/pacientes', { nome: `${nome} ${hora}`, entidade_id, nif })).id;
@@ -45,6 +47,7 @@ before(async () => {
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
   MED = (await ok('POST', 't/medicos', { nome: 'Dra. Alfa', ativo: 1 })).id;
   MED2 = (await ok('POST', 't/medicos', { nome: 'Dr. Beta', ativo: 1 })).id;
+  MEDC = (await ok('POST', 't/medicos', { nome: 'Dra. Comissão', comissao_pct: 50, ativo: 1 })).id;
   SV = (await ok('POST', 't/servicos', { codigo: 'CONS', nome: 'Consulta de avaliação', preco: 40, iva: 0, ativo: 1 })).id;
   SV23 = (await ok('POST', 't/servicos', { codigo: 'BRANQ', nome: 'Branqueamento', preco: 100, iva: 23, ativo: 1 })).id;
   const est = (await ok('GET', 'lookups')).estados;
@@ -249,7 +252,7 @@ test('L1: dois adiantamentos a cobrir um ato — o saldo de cada um fica certo (
   const adA = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 30, pagamentos: [{ mecanismo: 'NU', valor: 30 }] });
   const adB = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 30, pagamentos: [{ mecanismo: 'NU', valor: 30 }], confirmar: true });
   const r = await ok('POST', `consultas/${mid}/cobrar`, {});
-  assert.deepEqual(r.documentos, []); assert.equal(r.estado, 'cobrada');
+  assert.deepEqual(r.documentos.map(d => [d.tipo, d.total, d.origem]), [['FT', 0, `${adA.numero}; ${adB.numero}`]]); assert.equal(r.estado, 'cobrada');
   const mid2 = (await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: MED, inicio: `${HOJE}T23:30`, fim: `${HOJE}T23:35`, forcar: true })).id;
   await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Seguinte', preco: 40, iva: 0, estado: 'realizado', data: HOJE, marcacao_id: mid2 });
   const c = await ok('GET', `consultas/${mid2}/cobranca`);
@@ -298,9 +301,8 @@ test('L11: o adiantamento leva médico — o do pedido; senão o da consulta pre
   const amanha = iso(new Date(Date.now() + 864e5));
   await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: MED2, servico_id: SV23, inicio: `${amanha}T09:00`, fim: `${amanha}T09:30`, forcar: true });
   assert.equal((await ad({ servico_id: SV23 }, 123)).body.medico_id, MED2, 'o da consulta marcada para o tratamento previsto');
-  // nas comissões o adiantamento conta para esse médico, na data do recebimento
-  const com = (await ok('GET', `listagens/comissoes?de=${HOJE}&ate=${HOJE}`)).rows.filter(x => x.paciente_nome.startsWith('Paciente') && x.descricao.startsWith('Adiantamento') && x.valor === 12);
-  assert.deepEqual(com.map(x => x.medico_nome), ['Dr. Beta']);
+  // a fatura-recibo de adiantamento não dá comissão por si: a comissão é do ato, quando for feito e faturado
+  assert.deepEqual((await ok('GET', `listagens/comissoes?de=${HOJE}&ate=${HOJE}`)).rows.filter(x => x.descricao.startsWith('Adiantamento')), []);
 });
 
 test('L19: adiantamento repetido (mesmo paciente e valor em menos de 30 s) → 409, salvo confirmar', async () => {
@@ -318,13 +320,13 @@ test('L19: adiantamento repetido (mesmo paciente e valor em menos de 30 s) → 4
   try { assert.equal((await api('POST', `pacientes/${pid}/adiantamento`, { ...corpo, confirmar_relogio: true })).status, 200); } finally { Date.now = real; }
 });
 
-test('S4: dois adiantamentos abatidos numa fatura — origem com o 1.º e todos nas notas; desconto gravado com 2 casas quando chega', async () => {
+test('S4: dois adiantamentos abatidos numa fatura — origem com os dois ("; ") e os valores nas notas; desconto gravado com 2 casas quando chega', async () => {
   const { mid, pid } = await consulta({ precos: [100] });
   const a = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 20, pagamentos: [{ mecanismo: 'NU', valor: 20 }] });
   const b = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 13.33, pagamentos: [{ mecanismo: 'NU', valor: 13.33 }] });
   const r = await ok('POST', `consultas/${mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 66.67 }] });
   const d = r.documentos[0];
-  assert.equal(d.origem, a.numero);
+  assert.equal(d.origem, `${a.numero}; ${b.numero}`);
   assert.equal(d.notas, `Adiantamentos abatidos: ${a.numero} (20,00 €); ${b.numero} (13,33 €)`);
   assert.equal(d.linhas[0].desconto_pct, 33.33); assert.equal(d.linhas[0].desconto_valor, 33.33); assert.equal(d.total, 66.67);
   // 85 € com 50 € abatidos: nenhuma percentagem de 2 casas dá 35,00 € → fica a exata, com o valor do desconto gravado ao cêntimo
@@ -367,17 +369,164 @@ test('adiantamento: FR de adiantamento; a cobrança seguinte abate-o sem linhas 
   assert.equal((await ok('GET', `consultas/${mid2}/cobranca`)).abate, 0);
 });
 
-test('adiantamento que cobre tudo: não há novo documento e a consulta fica cobrada', async () => {
+test('adiantamento que cobre tudo: fatura final de total 0 (preço normal, abate como desconto, referência ao adiantamento), sem pagamentos', async () => {
   const { mid, pid } = await consulta({ precos: [30] });
   const ad = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 100, pagamentos: [{ mecanismo: 'NU', valor: 100 }] });
+  assert.equal((await api('POST', `consultas/${mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 5 }] })).status, 400, 'nada a pagar: pagamentos recusados');
   const r = await ok('POST', `consultas/${mid}/cobrar`, {});
-  assert.deepEqual(r.documentos, []); assert.equal(r.estado, 'cobrada');
-  assert.equal((await ok('GET', `pacientes/${pid}/tratamentos`))[0].documento_id, ad.id);
+  assert.equal(r.estado, 'cobrada'); assert.equal(r.documentos.length, 1);
+  const ft = r.documentos[0];
+  assert.deepEqual([ft.tipo, ft.total, ft.origem, ft.notas], ['FT', 0, ad.numero, `Abatido o adiantamento: ${ad.numero} (30,00 €)`]);
+  assert.deepEqual(ft.linhas.map(l => [l.descricao, l.preco, l.desconto_pct, l.desconto_valor, l.total, l.isencao_cod]), [['Ato 30', 30, 100, 30, 0, 'M07']]);
+  assert.deepEqual(ft.pagamentos || [], []);
+  assert.equal((await ok('GET', `pacientes/${pid}/tratamentos`))[0].documento_id, ft.id, 'o ato fica ligado à fatura final, não ao adiantamento');
+  assert.equal(await saldo(pid), 0);
   // restam 70 € para a próxima
   const mid2 = (await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: MED, inicio: `${HOJE}T23:40`, fim: `${HOJE}T23:45`, forcar: true })).id;
   await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Outro', preco: 90, iva: 0, estado: 'realizado', data: HOJE, marcacao_id: mid2 });
   const c = await ok('GET', `consultas/${mid2}/cobranca`);
   assert.equal(c.abate, 70); assert.equal(c.a_pagar, 20);
+  // anulada a fatura final, o ato volta a estar por cobrar e o adiantamento recupera os 30 €
+  await ok('POST', `documentos/${ft.id}/anular`, { motivo: 'engano' });
+  assert.equal(await estado(mid), 'por_cobrar');
+  assert.equal((await ok('GET', `consultas/${mid}/cobranca`)).adiantamentos[0].saldo, 100);
+});
+
+test('núcleo: total 0 só em ofertas ou quando a fatura abate um adiantamento do mesmo paciente', async () => {
+  const a = await consulta({}), b = await consulta({});
+  const ad = await ok('POST', `pacientes/${a.pid}/adiantamento`, { valor: 20, pagamentos: [{ mecanismo: 'NU', valor: 20 }] });
+  const zero = (pid, origem) => api('POST', 'documentos', { tipo: 'FT', paciente_id: pid, origem, linhas: [{ descricao: 'Ato a zero', servico_id: SV, qtd: 1, preco: 40, desconto_pct: 100, iva: 0 }] });
+  const sem = await zero(a.pid, null);
+  assert.equal(sem.status, 400); assert.match(sem.body.erro, /superior a zero/);
+  assert.equal((await zero(b.pid, ad.numero)).status, 400, 'adiantamento de outro paciente não serve');
+  assert.equal((await zero(a.pid, 'FR INVENTADA/1')).status, 400);
+  assert.equal((await zero(a.pid, ad.numero)).status, 200);
+});
+
+test('caso antigo: ato coberto por inteiro sem fatura final (ligado ao adiantamento) continua cobrado, gasta o saldo e dá comissão', async () => {
+  const { mid, pid, ts } = await consulta({ precos: [30], medico_id: MEDC });
+  const ad = await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 100, pagamentos: [{ mecanismo: 'NU', valor: 100 }] });
+  // como as versões anteriores gravavam: abate sem documento e o ato ligado à fatura-recibo de adiantamento
+  D.run('INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) VALUES (?,NULL,?,30)', ad.id, ts[0]);
+  D.run('UPDATE tratamentos SET documento_id=? WHERE id=?', ad.id, ts[0]);
+  const c = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.equal(c.estado, 'cobrada'); assert.deepEqual(c.linhas, []);
+  assert.deepEqual(c.adiantamentos.map(x => x.saldo), [70]);
+  assert.deepEqual(await comissoes(pid), [['Ato 30', 30, 15]]);
+});
+
+test('comissões com adiantamentos: do médico que fez o ato, sobre o valor do ato — adiantamento total, parcial e sem adiantamento', async () => {
+  // adiantamento recebido em nome do Dr. Beta; os atos são da Dra. Comissão (50 %)
+  const total = await consulta({ precos: [80], medico_id: MEDC });
+  await ok('POST', `pacientes/${total.pid}/adiantamento`, { valor: 80, medico_id: MED2, pagamentos: [{ mecanismo: 'NU', valor: 80 }] });
+  await ok('POST', `consultas/${total.mid}/cobrar`, {});
+  assert.deepEqual(await comissoes(total.pid), [['Ato 80', 80, 40]], 'ato pago por inteiro pelo adiantamento: comissão sobre os 80 €, uma só vez');
+  const parcial = await consulta({ precos: [80], medico_id: MEDC });
+  await ok('POST', `pacientes/${parcial.pid}/adiantamento`, { valor: 50, medico_id: MED2, pagamentos: [{ mecanismo: 'NU', valor: 50 }] });
+  await ok('POST', `consultas/${parcial.mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 30 }] });
+  assert.deepEqual(await comissoes(parcial.pid), [['Ato 80', 80, 40]], 'pago em parte pelo adiantamento: sobre os 80 €, não sobre os 30 € pagos agora');
+  const sem = await consulta({ precos: [80], medico_id: MEDC });
+  await ok('POST', `consultas/${sem.mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 80 }] });
+  assert.deepEqual(await comissoes(sem.pid), [['Ato 80', 80, 40]]);
+  // só adiantamento, ato ainda por fazer: nada para ninguém
+  const so = await consulta({ medico_id: MEDC });
+  await ok('POST', `pacientes/${so.pid}/adiantamento`, { valor: 60, medico_id: MEDC, pagamentos: [{ mecanismo: 'NU', valor: 60 }] });
+  assert.deepEqual(await comissoes(so.pid), []);
+  // as estatísticas usam a mesma base
+  const e = (await ok('GET', `estatisticas?de=${HOJE}&ate=${HOJE}`)).fatMedico.find(f => f.nome === 'Dra. Comissão');
+  const lst = (await ok('GET', `listagens/comissoes?de=${HOJE}&ate=${HOJE}&medico_id=${MEDC}`)).rows;
+  assert.equal(e.total, lst.reduce((a, x) => a + x.valor, 0)); assert.equal(e.comissao, e.total / 2);
+});
+
+test('agenda: o valor do botão "Cobrar" já vem depois do abate (a_pagar), sem mexer no valor dos atos', async () => {
+  const { mid, pid } = await consulta({ precos: [85] });
+  await ok('POST', `pacientes/${pid}/adiantamento`, { valor: 50, pagamentos: [{ mecanismo: 'NU', valor: 50 }] });
+  const outra = await consulta({ precos: [20] });
+  const ag = await ok('GET', `agenda?de=${HOJE}&ate=${HOJE}`);
+  assert.deepEqual(ag.find(m => m.id === mid).cobranca, { estado: 'por_cobrar', valor: 85, a_pagar: 35 });
+  assert.deepEqual(ag.find(m => m.id === outra.mid).cobranca, { estado: 'por_cobrar', valor: 20, a_pagar: 20 });
+  assert.deepEqual((await ok('GET', `marcacoes/${mid}`)).cobranca, { estado: 'por_cobrar', valor: 85, a_pagar: 35 });
+});
+
+test('atos feitos fora de uma marcação: cobram-se por paciente e dia, com as mesmas regras', async () => {
+  const { pid } = await consulta({});
+  const ontem = iso(new Date(Date.now() - 864e5));
+  const ato = (preco, data) => ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED2, servico_id: SV, descricao: 'Na ficha ' + preco, preco, iva: 0, estado: 'realizado', data });
+  const t1 = (await ato(25, HOJE)).id, t2 = (await ato(15, HOJE)).id; await ato(10, ontem);
+  const pend = (await ok('GET', 'cobranca/pendentes')).filter(x => x.paciente_id === pid);
+  assert.deepEqual(pend.map(x => [x.marcacao_id, x.data, x.valor, x.n_atos]), [[null, ontem, 10, 1], [null, HOJE, 40, 2]]);
+  const c = await ok('GET', `pacientes/${pid}/cobranca?data=${HOJE}`);
+  assert.equal(c.estado, 'por_cobrar'); assert.equal(c.total, 40); assert.equal(c.marcacao.id, null); assert.equal(c.marcacao.medico_nome, 'Dr. Beta');
+  assert.deepEqual(c.linhas.map(l => l.tratamento_id), [t1, t2]); assert.equal(c.outros.length, 1, 'o de ontem pode juntar-se');
+  assert.equal((await api('GET', `pacientes/${pid}/cobranca?data=14-12-2026`)).status, 400);
+  assert.equal((await api('POST', `pacientes/${pid}/cobrar?data=${HOJE}`, { sem_cobranca: 'não' })).status, 400);
+  assert.equal((await api('POST', `pacientes/${pid}/cobrar?data=${HOJE}`, { linhas: [{ servico_id: SV }] })).status, 400, 'sem marcação não há serviço proposto');
+  assert.equal((await api('GET', `pacientes/${pid}/cobranca?data=${HOJE}`, null, 'medA')).status, 200);
+  assert.equal((await api('POST', `pacientes/${pid}/cobrar?data=${HOJE}`, {}, 'medB')).status, 403, 'médico não atribuído');
+  const r = await ok('POST', `pacientes/${pid}/cobrar?data=${HOJE}`, { linhas: [{ tratamento_id: t1 }, { tratamento_id: t2, oferta_motivo: 'cortesia' }], pagamentos: [{ mecanismo: 'NU', valor: 25 }] });
+  assert.deepEqual(r.documentos.map(d => [d.tipo, d.total, d.medico_id]), [['FR', 25, MED2]]); assert.equal(r.estado, 'cobrada');
+  assert.deepEqual((await ok('GET', 'cobranca/pendentes')).filter(x => x.paciente_id === pid).map(x => x.data), [ontem]);
+  assert.equal((await api('POST', `pacientes/${pid}/cobrar?data=${HOJE}`, {})).status, 409, 'repetido: já está cobrado');
+  assert.equal((await api('POST', `pacientes/${pid}/cobrar?data=2020-01-01`, {})).status, 400);
+});
+
+test('resposta da cobrança: a oferta vem decomposta (oferta_chave, oferta_texto), sem o cliente partir o texto', async () => {
+  const { mid, ts } = await consulta({ precos: [20, 30] });
+  await ok('POST', `consultas/${mid}/cobrar`, { linhas: [{ tratamento_id: ts[0], oferta_motivo: 'outro', oferta_texto: 'Sorteio: 1.º prémio' }] });
+  const c = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.deepEqual(c.linhas.map(l => [l.oferta_chave, l.oferta_texto]), [['outro', 'Sorteio: 1.º prémio'], [null, null]]);
+});
+
+test('terceiro pagador: o paciente paga a sua parte, a da entidade fica "a faturar" e sai numa só fatura à entidade', async () => {
+  const ent = (await ok('POST', 't/entidades', { nome: 'Seguradora Teste', comparticipacao_pct: 70, ativo: 1 })).id;
+  assert.equal((await api('POST', 't/entidades', { nome: 'Cem', comparticipacao_pct: 100 })).status, 400);
+  const a = await consulta({ precos: [100], entidade_id: ent, medico_id: MEDC });
+  const c = await ok('GET', `consultas/${a.mid}/cobranca`);
+  assert.deepEqual([c.total, c.comparticipacao, c.a_pagar], [30, 70, 30]);
+  assert.deepEqual(c.linhas.map(l => [l.preco, l.desconto_pct, l.total, l.comparticipacao]), [[100, 70, 30, 70]]);
+  assert.equal((await ok('GET', `marcacoes/${a.mid}`)).cobranca.valor, 30, 'o botão "Cobrar" mostra a parte do paciente');
+  const fr = (await ok('POST', `consultas/${a.mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 30 }] })).documentos[0];
+  assert.deepEqual([fr.tipo, fr.total, fr.linhas[0].preco, fr.linhas[0].desconto_valor], ['FR', 30, 100, 70]);
+  assert.equal(fr.notas, 'Comparticipação Seguradora Teste 70 %: 70,00 €, a faturar à entidade');
+  assert.deepEqual(await comissoes(a.pid), [['Ato 100', 100, 50]], 'a comissão conta sobre o valor do ato, não sobre a parte do paciente');
+  // desconto comercial do ato (10 %) e comparticipação: 100 → ato 90 → paciente 27 + entidade 63; um ato oferecido não se fatura à entidade
+  const b = await consulta({ precos: [100, 40], entidade_id: ent });
+  await ok('PUT', `t/tratamentos/${b.ts[0]}`, { desconto_pct: 10 });
+  const cb = await ok('GET', `consultas/${b.mid}/cobranca`);
+  assert.deepEqual(cb.linhas.map(l => [l.total, l.comparticipacao]), [[27, 63], [12, 28]]);
+  await ok('POST', `consultas/${b.mid}/cobrar`, { linhas: [{ tratamento_id: b.ts[0] }, { tratamento_id: b.ts[1], oferta_motivo: 'cortesia' }], pagamentos: [{ mecanismo: 'NU', valor: 27 }] });
+  // fatura do paciente anulada antes de faturar à entidade: o registo deixa de contar
+  const x = await consulta({ precos: [50], entidade_id: ent });
+  const fx = (await ok('POST', `consultas/${x.mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 15 }] })).documentos[0];
+  await ok('POST', `documentos/${fx.id}/anular`, { motivo: 'engano' });
+  const q = `de=${HOJE}&ate=${HOJE}&entidade_id=${ent}`;
+  const lst = await ok('GET', `listagens/faturar-entidade?${q}`);
+  const numero = async pid => (await ok('GET', `t/pacientes/${pid}`)).numero;
+  assert.deepEqual(lst.rows.map(r => [r.paciente_numero, r.descricao, r.valor]), [[await numero(a.pid), 'Ato 100', 70], [await numero(b.pid), 'Ato 100', 63]]);
+  assert.ok(!JSON.stringify(lst.rows).includes('Paciente'), 'o relatório identifica o paciente só pelo n.º de processo');
+  assert.equal((await api('GET', `listagens/faturar-entidade?${q}`, null, 'medA')).status, 403);
+  assert.equal((await api('POST', `entidades/${ent}/faturar`, { de: HOJE, ate: HOJE }, 'medA')).status, 403);
+  const semNif = await api('POST', `entidades/${ent}/faturar`, { de: HOJE, ate: HOJE });
+  assert.equal(semNif.status, 400); assert.match(semNif.body.erro, /NIF/);
+  await ok('PUT', `t/entidades/${ent}`, { nif: '500000000', morada: 'Av. da Liberdade, 1', cod_postal: '1250-001', localidade: 'Lisboa' });
+  assert.equal((await api('POST', `entidades/${ent}/faturar`, { de: HOJE })).status, 400);
+  const ft = await ok('POST', `entidades/${ent}/faturar`, { de: HOJE, ate: HOJE });
+  assert.deepEqual([ft.tipo, ft.total, ft.cliente_nome, ft.cliente_nif, ft.cliente_morada, ft.cliente_localidade, ft.paciente_id], ['FT', 133, 'Seguradora Teste', '500000000', 'Av. da Liberdade, 1', 'Lisboa', null]);
+  const d = HOJE.split('-').reverse().join('/');
+  assert.deepEqual(ft.linhas.map(l => [l.descricao, l.total]), [[`Ato 100 · processo n.º ${await numero(a.pid)} · ${d}`, 70], [`Ato 100 · processo n.º ${await numero(b.pid)} · ${d}`, 63]]);
+  assert.ok(!JSON.stringify(ft).includes('Paciente '), 'sem o nome dos pacientes');
+  // os registos ficam faturados: não voltam à lista nem a uma 2.ª fatura; e a tabela só leva inserções
+  assert.deepEqual((await ok('GET', `listagens/faturar-entidade?${q}`)).rows, []);
+  assert.equal((await api('POST', `entidades/${ent}/faturar`, { de: HOJE, ate: HOJE })).status, 409);
+  assert.throws(() => D.run('UPDATE entidade_atos SET valor=0'), /não se altera/);
+  assert.throws(() => D.run('DELETE FROM entidade_atos'), /não se apaga/);
+  assert.deepEqual(await comissoes(a.pid), [['Ato 100', 100, 50]], 'a fatura à entidade não dá segunda comissão');
+  // anulada a fatura à entidade, os atos voltam a estar por faturar
+  await ok('POST', `documentos/${ft.id}/anular`, { motivo: 'período errado' });
+  assert.equal((await ok('GET', `listagens/faturar-entidade?${q}`)).rows.length, 2);
+  // o SAF-T aceita estes documentos (total 0 com abate, fatura à entidade)
+  const v = await ok('GET', `saft/verificar?ano=${HOJE.slice(0, 4)}&mes=${HOJE.slice(5, 7)}`);
+  assert.deepEqual(v.problemas.filter(p => p.nivel === 'erro' && /^(FT|FR|RG|NC) /.test(p.texto)), [], JSON.stringify(v.problemas));
 });
 
 test('médico não atribuído ao paciente → 403 em todas as rotas da cobrança', async () => {

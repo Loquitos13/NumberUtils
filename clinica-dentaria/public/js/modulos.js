@@ -28,7 +28,7 @@ route('inicio', async (view) => {
           ${porCobrar.length ? `<b class="num danger">${eur(porCobrar.reduce((s, x) => s + x.valor, 0))}</b>` : ''}</div>
           ${porCobrar.length ? `<ul class="od-hist">${porCobrar.slice(0, 6).map(x => `<li><span class="grow"><a href="#/paciente/${x.paciente_id}/tratamentos">${esc(x.paciente_nome)}</a><br>
             <span class="muted small">${fmtDate(x.data)} · ${esc(x.descricao)}</span>${x.atraso ? `<br><span class="badge danger" title="Passou o prazo legal para emitir a fatura (5.º dia útil)">${x.dias_uteis} dias úteis · fatura em atraso</span>` : ''}</span>
-            <b class="num">${eur(x.valor)}</b>${x.marcacao_id ? ` <button class="sm" data-cobrar="${x.marcacao_id}" aria-label="Cobrar ${esc(x.paciente_nome)}">Cobrar</button>` : ''}</li>`).join('')}</ul>
+            <b class="num">${eur(x.valor)}</b> <button class="sm" data-cobrar="${x.marcacao_id || `p${x.paciente_id}:${x.data}`}" aria-label="Cobrar ${esc(x.paciente_nome)}, ${fmtDate(x.data)}">Cobrar</button></li>`).join('')}</ul>
             ${porCobrar.length > 6 ? `<div style="margin-top:6px"><a href="#/listagens/por-cobrar">Ver todos (${porCobrar.length})</a></div>` : ''}` : '<div class="muted">Nada por cobrar</div>'}</div>
         <div class="card"><h3>Aniversários hoje</h3>${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('') || '<div class="muted">Nenhum</div>'}
           <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>
@@ -210,7 +210,7 @@ route('estatisticas', async (view) => {
         <div class="card"><h2 style="font-size:.92rem">Marcações por estado</h2>${hbars(s.porEstado, { color: r => r.cor })}</div>
         <div class="card"><h2 style="font-size:.92rem">Marcações por médico</h2>${table(s.porMedico, [{ h: 'Médico', f: r => `<span class="dot" style="background:${esc(r.cor)}"></span>${esc(r.nome)}` },
           { h: 'Total', cls: 'right', f: r => r.n }, { h: 'Realizadas', cls: 'right', f: r => r.realizadas }, { h: 'Faltas', cls: 'right', f: r => r.faltas }], { empty: 'Sem dados' })}</div>
-        <div class="card"><h2 style="font-size:.92rem">Faturação por médico e comissões</h2>${table(s.fatMedico, [{ h: 'Médico', f: r => esc(r.nome) }, { h: 'Faturado', cls: 'right', f: r => eur(r.total) },
+        <div class="card"><h2 style="font-size:.92rem" title="Valor dos atos faturados por cada médico (preço menos descontos comerciais), seja quem for que os pague: paciente, adiantamento ou entidade">Atos faturados por médico e comissões</h2>${table(s.fatMedico, [{ h: 'Médico', f: r => esc(r.nome) }, { h: 'Valor dos atos', cls: 'right', f: r => eur(r.total) },
           { h: '%', cls: 'right', f: r => num(r.comissao_pct || 0) + '%' }, { h: 'Comissão', cls: 'right', f: r => eur(r.comissao) }], { empty: 'Sem faturação' })}</div>
         <div class="card"><h2 style="font-size:.92rem">Faturação mensal</h2>${s.fatMes.length ? `<div class="vbars">${s.fatMes.map(m => `<div class="vb" title="${eur(m.total)}"><div class="small">${eur(m.total).replace(/,\d+\s/, ' ')}</div><div class="fill" style="height:${(m.total / Math.max(...s.fatMes.map(x => x.total), 1)) * 140}px"></div><div>${MESES[Number(m.mes.slice(5)) - 1].slice(0, 3)}</div></div>`).join('')}</div>` : '<div class="empty">Sem faturação</div>'}</div>
         <div class="card"><h2 style="font-size:.92rem">Tratamentos mais realizados</h2>${hbars(s.topServicos)}</div>

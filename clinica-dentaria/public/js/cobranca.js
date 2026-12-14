@@ -24,10 +24,14 @@ function cobrancaAcao(m) {
   if (m.nao_atribuido || m.cobranca?.estado !== 'por_cobrar') return '';
   return `<button class="sm primary" data-cobrar="${m.id}">Cobrar${cobValor(m.cobranca) ? ' ' + eur(cobValor(m.cobranca)) : ''}</button> `;
 }
-// qualquer [data-cobrar] da página abre a janela (listas do Início, agenda, pendentes)
+// qualquer [data-cobrar] da página abre a janela (listas do Início, agenda, pendentes): o id da marcação ou,
+// para atos feitos fora de uma marcação, "p<paciente>:<dia>"
 document.addEventListener('click', e => {
   const b = e.target.closest?.('[data-cobrar]');
-  if (b) { e.preventDefault(); cobrarConsulta(Number(b.dataset.cobrar)); }
+  if (!b) return;
+  e.preventDefault();
+  const [, pid, data] = b.dataset.cobrar.match(/^p(\d+):(.+)$/) || [];
+  cobrarConsulta(pid ? { paciente_id: Number(pid), data } : Number(b.dataset.cobrar));
 });
 
 // erro junto ao campo (3.3.1): mensagem por baixo, aria-invalid e foco; limpa ao editar
@@ -44,16 +48,19 @@ function cobErro(campo, msg) {
 // imprime com o layout do servidor (conta como impressão; a seguinte sai "2.ª via")
 const cobImprimir = id => imprimirDoc(`documentos/${id}/html`).catch(e => toast(e.message, true));
 
-async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
+// alvo: o id da marcação, ou { paciente_id, data } para os atos registados na ficha fora de uma marcação (mesma janela, mesmas regras)
+async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
+  const mid = typeof alvo === 'object' ? null : alvo;
+  const url = acao => mid ? `consultas/${mid}/${acao}` : `pacientes/${alvo.paciente_id}/${acao}?data=${encodeURIComponent(alvo.data)}`;
   let c;
-  try { c = await GET(`consultas/${mid}/cobranca`); } catch (e) { return toast(e.message, true); }
-  if (!c.linhas.length && c.n_atos) { // nada por cobrar: mostra o que já existe
-    toast(`Esta consulta já está tratada: ${(COB_ESTADOS[c.estado]?.[0] || c.estado).toLowerCase()}`);
+  try { c = await GET(url('cobranca')); } catch (e) { return toast(e.message, true); }
+  if (!c.linhas.length && (c.n_atos || !mid)) { // nada por cobrar: mostra o que já existe
+    toast(c.n_atos ? `${mid ? 'Esta consulta já está tratada' : 'Estes atos já estão tratados'}: ${(COB_ESTADOS[c.estado]?.[0] || c.estado).toLowerCase()}` : 'Nada por cobrar nesse dia');
     if (c.documentos[0]) verDocumento(c.documentos[0].id);
     return;
   }
   const p = c.paciente;
-  for (const l of [...c.linhas, ...c.outros]) { const [k, ...t] = (l.oferta_motivo || '').split(': '); l._of = !!l.oferta_motivo; l._mot = k || 'cortesia'; l._txt = t.join(': '); }
+  for (const l of [...c.linhas, ...c.outros]) { l._of = !!l.oferta_motivo; l._mot = l.oferta_chave || 'cortesia'; l._txt = l.oferta_texto || ''; }
   const st = { outros: false, pags: [] }; // pags: [{ metodo, valor }]
   const sel = () => [...c.linhas, ...(st.outros ? c.outros : [])];
   // contas iguais às do servidor: total dos atos pagos, adiantamentos abatidos por taxa de IVA, pago, em falta e troco (só o numerário dá troco)
@@ -64,10 +71,11 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
     for (const iva of new Set(c.adiantamentos.map(a => a.iva))) {
       abate += Math.min(c.adiantamentos.filter(a => a.iva === iva).reduce((a, x) => a + x.saldo, 0), pagas.filter(l => l.iva === iva).reduce((a, l) => a + l.total, 0));
     }
+    const comp = r2(pagas.reduce((a, l) => a + (l.comparticipacao || 0), 0)); // parte da entidade (terceiro pagador): não entra no que o paciente paga
     const apagar = r2(total - abate), pago = r2(st.pags.reduce((a, x) => a + (Number(x.valor) || 0), 0));
     const num = r2(st.pags.filter(x => x.metodo === 'Numerário').reduce((a, x) => a + (Number(x.valor) || 0), 0));
     const troco = Math.max(0, r2(pago - apagar));
-    return { total, abate: r2(abate), apagar, pago, falta: Math.max(0, r2(apagar - pago)), troco, excesso: troco > num + 0.004, ofertas: sel().filter(l => l._of).length };
+    return { total, comp, abate: r2(abate), apagar, pago, falta: Math.max(0, r2(apagar - pago)), troco, excesso: troco > num + 0.004, ofertas: sel().filter(l => l._of).length };
   };
   const linhaHtml = (l, i, g) => `<tr><td>${esc(l.descricao)}${l.proposta ? ' <span class="badge">serviço da marcação</span>' : ''}${g === 'o' ? ` <span class="muted small">${fmtDate(l.data)}</span>` : ''}</td>
       <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco)}</td><td class="right num">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
@@ -78,12 +86,12 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
       <span class="field grow" style="margin:0"><input data-txt="${g}${i}" value="${esc(l._txt)}" maxlength="60" placeholder="Nota curta (obrigatória em «Outro»)" aria-label="Nota da oferta: ${esc(l.descricao)}"></span></div></td></tr>`;
   const vOutros = r2(c.outros.reduce((a, l) => a + l.total, 0));
   const body = `<form id="cb" onsubmit="return false" novalidate>
-    <p class="muted small" style="margin:0 0 8px">${fmtDT(c.marcacao.inicio)} · ${esc(c.marcacao.medico_nome || '')}${c.marcacao.servico_nome ? ' · ' + esc(c.marcacao.servico_nome) : ''}${p.entidade_nome ? ` · ${esc(p.entidade_nome)}${p.entidade_desconto ? ` (desconto ${num(p.entidade_desconto)} %)` : ''}` : ''}</p>
+    <p class="muted small" style="margin:0 0 8px">${mid ? fmtDT(c.marcacao.inicio) : `${fmtDate(c.marcacao.inicio)} · atos registados na ficha`}${c.marcacao.medico_nome ? ' · ' + esc(c.marcacao.medico_nome) : ''}${c.marcacao.servico_nome ? ' · ' + esc(c.marcacao.servico_nome) : ''}${p.entidade_nome ? ` · ${esc(p.entidade_nome)}${p.entidade_desconto || p.entidade_comparticipacao ? ` (${[p.entidade_desconto && `desconto ${num(p.entidade_desconto)} %`, p.entidade_comparticipacao && `comparticipação ${num(p.entidade_comparticipacao)} %`].filter(Boolean).join(' · ')})` : ''}` : ''}</p>
     ${c.linhas.length || c.outros.length ? `<div class="tbl-wrap"><table class="t"><caption class="sr-only">Atos a cobrar</caption>
       <thead><tr><th>Ato</th><th>Dente</th><th class="right">Preço de tabela</th><th class="right">Desc.</th><th class="right">Total</th><th>Oferta</th></tr></thead>
       <tbody>${c.linhas.map((l, i) => linhaHtml(l, i, 'n')).join('')}</tbody>
       <tbody id="cb-outros-l" hidden>${c.outros.map((l, i) => linhaHtml(l, i, 'o')).join('')}</tbody></table></div>` : ''}
-    ${c.linhas.length ? '' : `<div class="alert info">Esta consulta não tem atos registados nem serviço na marcação. Registe o ato na consulta${c.outros.length ? ', junte os atos por cobrar de outros dias' : ''} ou conclua-a sem cobrança (com o motivo).</div>`}
+    ${c.linhas.length || !mid ? '' : `<div class="alert info">Esta consulta não tem atos registados nem serviço na marcação. Registe o ato na consulta${c.outros.length ? ', junte os atos por cobrar de outros dias' : ''} ou conclua-a sem cobrança (com o motivo).</div>`}
     ${c.outros.length ? `<label class="check" style="margin:6px 0 0"><input type="checkbox" id="cb-outros"> Juntar ${c.outros.length} ato(s) de outros dias ainda por cobrar · <span class="num">${eur(vOutros)}</span></label>` : ''}
     <div class="row between" style="align-items:flex-start;margin-top:10px;gap:16px">
       <div style="flex:1;max-width:340px">${fld('NIF do paciente', inp('nif', p.nif || '', 'inputmode="numeric" maxlength="9" autocomplete="off" placeholder="Consumidor final" aria-describedby="cb-nif-aviso"'))}
@@ -100,7 +108,7 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
   const semCobranca = async ctx => {
     const motivo = await promptDlg('Concluir sem cobrança', 'Motivo (ex.: controlo incluído no tratamento)');
     if (motivo === null) return false;
-    await POST(`consultas/${mid}/cobrar`, { sem_cobranca: motivo });
+    await POST(url('cobrar'), { sem_cobranca: motivo });
     toast('Consulta concluída sem cobrança'); ctx.close(); onDone && onDone();
     return false;
   };
@@ -109,7 +117,9 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
   const atualiza = () => {
     const t = contas();
     sel().forEach(l => { const k = (c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l)); const td = $(`[data-tot="${k}"]`, el); td.innerHTML = l._of ? `<s class="muted">${eur(l.total)}</s> ${eur(0)}` : eur(l.total); });
-    $('#cb-totais', el).innerHTML = `${t.abate || t.ofertas ? `<div class="muted">Total dos atos <span class="num">${eur(t.total)}</span></div>` : ''}
+    // com terceiro pagador, uma só linha diz quem paga o quê (a parte do paciente é o total dos atos desta fatura)
+    $('#cb-totais', el).innerHTML = `${t.comp ? `<div class="muted" id="cb-partes">Paciente <span class="num">${eur(t.total)}</span> · ${esc(p.entidade_nome)} <span class="num">${eur(t.comp)}</span></div>`
+      : t.abate || t.ofertas ? `<div class="muted">Total dos atos <span class="num">${eur(t.total)}</span></div>` : ''}
       ${t.abate ? `<div class="muted">Adiantamento abatido <span class="num">− ${eur(t.abate)}</span></div>` : ''}
       <div><span class="muted">A pagar</span> <b class="num" style="font-size:1.5rem">${eur(t.apagar)}</b></div>`;
     const nif = form.nif.value.trim();
@@ -120,7 +130,7 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
     er.textContent = t.excesso ? `Os pagamentos passam o total em ${eur(t.troco)}: só o numerário dá troco. Corrija os valores.` : ''; er.classList.toggle('limpo', !t.excesso);
     const b = principal();
     b.textContent = !sel().length ? 'Nada para cobrar' : t.apagar > 0 ? (t.falta > 0.004 ? (t.pago > 0 ? `Emitir fatura e recibo · ${eur(t.falta)} em dívida` : 'Emitir fatura sem pagamento') : 'Emitir e imprimir')
-      : t.total > 0 ? 'Concluir · coberto pelo adiantamento' : c.oferta_modo === 'fatura' ? 'Emitir fatura da oferta' : 'Registar oferta';
+      : t.total > 0 ? 'Emitir fatura · coberta pelo adiantamento' : c.oferta_modo === 'fatura' ? 'Emitir fatura da oferta' : 'Registar oferta';
     b.disabled = !sel().length;
     return t;
   };
@@ -154,7 +164,7 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
     const pagamentos = t.apagar > 0 ? st.pags.map(x => { let v = r2(x.valor); if (x.metodo === 'Numerário' && troco > 0) { const d = Math.min(v, troco); v = r2(v - d); troco = r2(troco - d); } return { metodo: x.metodo, valor: v }; }).filter(x => x.valor > 0) : [];
     let r;
     try {
-      r = await POST(`consultas/${mid}/cobrar`, { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
+      r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
         oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined })), nif: form.nif.value.trim(), pagamentos, parcial: t.pago > 0 && t.falta > 0.004, ...extra });
     } catch (e) {
       if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
@@ -167,7 +177,7 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
     return false;
   };
   ({ el } = modal({ title: `Cobrar — ${p.nome}`, size: 'lg', semCtrlS: true, body,
-    buttons: [...(c.n_atos ? [] : [{ label: 'Sem cobrança…', left: true, onClick: semCobranca }]), { label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: emitir }],
+    buttons: [...(c.n_atos || !mid ? [] : [{ label: 'Sem cobrança…', left: true, onClick: semCobranca }]), { label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: emitir }],
     onOpen: ctx => {
       el = ctx.el; form = $('#cb', el);
       $$('[data-of]', el).forEach(x => x.onchange = () => {
@@ -189,8 +199,8 @@ async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
       desenhaPags();
     } }));
   // foco no sítio certo: o 1.º atalho de pagamento (Enter → Numerário); sem nada a pagar, o botão principal
-  const alvo = contas().apagar > 0 ? $('[data-meio]', el) : principal();
-  alvo.setAttribute('autofocus', ''); alvo.focus();
+  const foco = contas().apagar > 0 ? $('[data-meio]', el) : principal();
+  foco.setAttribute('autofocus', ''); foco.focus();
 }
 
 // depois de emitir: imprime logo o 1.º documento e deixa Imprimir / Enviar por e-mail / Feito

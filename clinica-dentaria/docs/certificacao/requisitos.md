@@ -95,7 +95,12 @@ As referências aos pontos do Despacho n.º 8632/2014 só aparecem onde a pesqui
 | C7 | `test/cobranca.test.js` | concluir uma consulta por cobrar é recusado com o que falta; a pendência fica visível e a cobrança conclui-a |
 | C8 | `test/cobranca.test.js` | pendentes: ato feito há semanas aparece em atraso (≥ 5.º dia útil), com os feriados da clínica |
 | C9 | `test/cobranca.test.js` | adiantamento: FR de adiantamento; a cobrança seguinte abate-o sem linhas negativas |
-| C10 | `test/cobranca.test.js` | adiantamento que cobre tudo: não há novo documento e a consulta fica cobrada |
+| C10 | `test/cobranca.test.js` | adiantamento que cobre tudo: fatura final de total 0 (preço normal, abate como desconto, referência ao adiantamento), sem pagamentos |
+| C11 | `test/cobranca.test.js` | núcleo: total 0 só em ofertas ou quando a fatura abate um adiantamento do mesmo paciente |
+| C12 | `test/cobranca.test.js` | S4: dois adiantamentos abatidos numa fatura — origem com os dois ("; ") e os valores nas notas; desconto gravado com 2 casas quando chega |
+| C13 | `test/cobranca.test.js` | comissões com adiantamentos: do médico que fez o ato, sobre o valor do ato — adiantamento total, parcial e sem adiantamento |
+| C14 | `test/cobranca.test.js` | atos feitos fora de uma marcação: cobram-se por paciente e dia, com as mesmas regras |
+| C15 | `test/cobranca.test.js` | terceiro pagador: o paciente paga a sua parte, a da entidade fica "a faturar" e sai numa só fatura à entidade |
 | U1 | `test/fiscal-ui.test.js` | saftPrazo: dia 5 do mês seguinte, dias que faltam ou que passaram |
 | E1 | `e2e/usabilidade.js` | Documento: pré-visualização do servidor (ATCUD, QR) e Imprimir → 2.ª via |
 | E2 | `e2e/usabilidade.js` | Fiscal: erro do servidor fica por baixo do campo e o campo mantém o foco |
@@ -104,6 +109,8 @@ As referências aos pontos do Despacho n.º 8632/2014 só aparecem onde a pesqui
 | E5 | `e2e/usabilidade.js` | Faixa global: em preparação aparece numa só linha, com role="status" e ligação para a configuração (admin) |
 | E6 | `e2e/usabilidade.js` | Receber pagamento: limitado ao que está em dívida; o excesso dá erro junto ao campo e aponta para "Receber adiantamento" |
 | E7 | `e2e/usabilidade.js` | Documento: o médico não tem "Anular" nem "Nota de crédito"; a receção tem |
+| E8 | `e2e/usabilidade.js` | Início › Por cobrar: ato feito fora de uma marcação tem "Cobrar" e cobra-se na mesma janela |
+| E9 | `e2e/usabilidade.js` | Terceiro pagador: "Cobrar" mostra as duas partes numa linha; "A faturar a entidades" emite uma fatura à entidade |
 
 Os testes E (ecrãs) precisam do Playwright, que não é dependência do projeto: sem ele, `npm run e2e` termina sem correr nada.
 
@@ -186,10 +193,10 @@ A exportação é do módulo `saft.js` (`GET /api/saft?ano=AAAA[&mes=MM]`, só a
 | 4.1 | Fatura-recibo só quando o recebido é igual ao total; senão fatura e recibo | FR e RG exigem pagamentos que somem o total | `fiscal.js` `emitir` | F7 | cumprido |
 | 4.2 | NC só para alterar valor ou imposto; erros formais corrigem-se anulando e emitindo de novo | Motivo da NC escolhido de uma lista; "erro" é recusado com a indicação do que fazer | `fiscal.js` `emitir` | F9 | cumprido |
 | 4.3 | NIF de sujeitos passivos obrigatório; 999999990 não serve para empresas | Faturar a uma entidade exige o NIF dela; NIF validado | `fiscal.js` `adquirente` | F14 | cumprido |
-| 4.4 | Fatura por cada prestação e por cada adiantamento; alerta de atos sem fatura (5.º dia útil) | "Cobrar" na consulta emite a fatura-recibo, ou a fatura quando fica em dívida; concluir uma consulta por cobrar é recusado; "Receber adiantamento" emite a fatura-recibo de adiantamento; Início › Por cobrar marca os atos em atraso. O adiantamento é abatido na fatura final como desconto, e um ato coberto por inteiro pelo adiantamento não gera fatura nova: as duas coisas estão por confirmar com o contabilista (`guia.md` §11) | `cobranca.js` `cobrar`, `adiantamento`, `pendentes` | C1, C2, C3, C7, C8, C9, C10 | a confirmar |
+| 4.4 | Fatura por cada prestação e por cada adiantamento; alerta de atos sem fatura (5.º dia útil) | "Cobrar" na consulta emite a fatura-recibo, ou a fatura quando fica em dívida; concluir uma consulta por cobrar é recusado; "Receber adiantamento" emite a fatura-recibo de adiantamento; Início › Por cobrar marca os atos em atraso e todos têm "Cobrar", também os feitos fora de uma marcação (por paciente e dia). O adiantamento é abatido na fatura final como desconto; um ato coberto por inteiro pelo adiantamento tem fatura final de total 0, com o preço normal, o abate como desconto e a referência ao adiantamento (ou aos adiantamentos: `documentos.origem` leva os números separados por "; "). A forma do abate e a fatura de total 0 estão por confirmar com o contabilista (`guia.md` §11) | `cobranca.js` `cobrar`, `abater`, `adiantamento`, `pendentes`; `fiscal.js` `emitir` | C1, C2, C3, C7, C8, C9, C10, C11, C12, C14, E8 | a confirmar |
 | 4.5 | Ofertas: preço de tabela, desconto de 100 % e motivo | `tratamentos.oferta_*`, `documento_linhas.oferta_motivo`; total zero só é aceite se todas as linhas forem ofertas. O código de isenção da oferta (M99 ou M07) é configurável: a escolha é do contabilista | `fiscal.js` `emitir`, `guardarConfig`; `cobranca.js` | C4, C5, C6, S7 | cumprido |
 | 4.6 | Vários meios de pagamento por recebimento, cada um com o código SAF-T | Um registo em `pagamentos` por meio. MB WAY: código configurável, "OU" por omissão (a confirmar com o contabilista) | `fiscal.js` `meio` | F7 | cumprido |
-| 4.7 | Terceiros pagadores: copagamento ao paciente e fatura à entidade | Não implementado nesta versão. A percentagem da ficha da entidade (`entidades.desconto_pct`) é um desconto comercial sobre o preço de tabela (teste: "desconto da entidade do paciente aplicado ao preço de tabela", `test/cobranca.test.js`), não um copagamento: a aplicação não emite a fatura da parte da entidade. Existe só a fatura manual a uma entidade com NIF. Como faturar a parte da entidade é pergunta para o contabilista (`guia.md` §11) | `fiscal.js` `adquirente`; `cobranca.js` | F14 | fora de âmbito |
+| 4.7 | Terceiros pagadores: copagamento ao paciente e fatura à entidade | Desligado por omissão; liga-se por entidade com `entidades.comparticipacao_pct` (parte do valor do ato paga pela entidade; `desconto_pct` continua a ser desconto comercial). O paciente é faturado pela sua parte (preço de tabela, comparticipação como desconto e menção nas observações) e a parte da entidade fica em `entidade_atos` (só inserções) até **Relatórios › A faturar a entidades** emitir uma fatura em nome da entidade (NIF obrigatório, morada), com uma linha por ato e o paciente identificado só pelo n.º de processo. Copagamento + comparticipação = valor do ato. O recibo do pagamento da entidade ainda não se emite pela aplicação. A forma de faturar depende da convenção: perguntas para o contabilista (`guia.md` §11, 7 e 23 a 25) | `cobranca.js` `linhaRepartida`, `cobrar`, `faturarEntidade`; `fiscal.js` `adquirente` | F14, C15, E9 | a confirmar |
 
 ## 5. Fora de âmbito nesta versão
 
@@ -201,5 +208,5 @@ A exportação é do módulo `saft.js` (`GET /api/saft?ano=AAAA[&mes=MM]`, só a
 | Recuperação de documentos manuais (série "M") e de documentos perdidos numa reposição (série "D") | Não implementado | Depois de uma reposição a aplicação fecha as séries e abre outras, mas não regista de novo os documentos perdidos |
 | Rotação da chave de assinatura | Não implementado: `HashControl` é sempre a versão 1 | Trocar a chave obrigaria a nova Modelo 24 e a alterar o programa |
 | Assinatura eletrónica qualificada de PDF | Não implementado | Os documentos enviados por e-mail não levam assinatura qualificada. O prazo legal aplicável é a confirmar (a prorrogação para depois de 31-12-2026 não está confirmada) |
-| Faturação automática a seguradoras e repartição paciente/entidade | Não implementado | Fatura-se à entidade manualmente |
+| Recibo do pagamento de uma entidade (seguradora, ADSE) | Não implementado: "Receber pagamento" é por paciente | A fatura à entidade emite-se em Relatórios › A faturar a entidades; o recebimento regista-se fora da aplicação |
 | Autofaturação, moeda estrangeira, retenções na fonte | Não implementado | Não previstos para a clínica |
