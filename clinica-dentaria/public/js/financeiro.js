@@ -1,6 +1,9 @@
 'use strict';
 /* Faturação, recibos, conta corrente e orçamentos */
-const METODOS = ['Numerário', 'Multibanco', 'MB Way', 'Transferência', 'Cheque', 'Cartão de crédito'];
+// meios de pagamento (os nomes que o núcleo fiscal traduz para o código SAF-T)
+const METODOS = ['Numerário', 'Multibanco', 'MB WAY', 'Transferência', 'Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
+const MOTIVOS_NC = [['devolucao', 'Devolução'], ['desconto', 'Desconto posterior'], ['rescisao', 'Rescisão do contrato'], ['outro', 'Outro motivo']];
+const AJUDA_NC = 'A nota de crédito devolve valor (total ou parte). Erros no NIF, no nome ou na descrição corrigem-se com “Anular” e um documento novo.';
 const TIPO_NOME = { FT: 'Fatura', FS: 'Fatura simplificada', FR: 'Fatura-recibo', ND: 'Nota de débito', NC: 'Nota de crédito', RC: 'Recibo', RG: 'Recibo', PF: 'Fatura pró-forma', OR: 'Orçamento' };
 const TIPOS_EMITIR = [['FR', 'Fatura-recibo · pago no ato'], ['FT', 'Fatura · paga depois'], ['FS', 'Fatura simplificada · até 100 €'], ['PF', 'Fatura pró-forma · sem valor fiscal']];
 const DEBITO = ['FT', 'FS', 'FR', 'ND'];
@@ -15,7 +18,6 @@ function estadoTrat(t) {
   return { k: 'nec', l: 'Necessário', d: t.marcacao_inicio && t.marcacao_inicio >= isoDate() ? 'agendado ' + fmtDT(t.marcacao_inicio) : '' };
 }
 function estadoChip(t) { const e = estadoTrat(t); return `<span class="st st-${e.k}">${e.l}</span>${e.d ? ` <span class="muted small num">${esc(e.d)}</span>` : ''}`; }
-const AVISO_CERT = 'Documento processado por programa não certificado pela AT. Para efeitos fiscais utilize software de faturação certificado.';
 
 // ---------- editor de linhas (documentos e orçamentos) ----------
 function linhasEditor(root, linhas, onChange) {
@@ -65,24 +67,58 @@ function linhasEditor(root, linhas, onChange) {
 }
 
 // ---------- emitir fatura / fatura-recibo / nota de crédito ----------
+// meios de pagamento de um documento pago no ato: uma linha por meio; com um só meio, o valor acompanha o total
+function pagamentosEditor(root, total) {
+  let pags = [{ metodo: METODOS[0], valor: null }]; // valor null = "o total"
+  const valor = p => p.valor ?? total();
+  const draw = foco => {
+    root.innerHTML = `<fieldset style="border:0;padding:0;margin:0"><legend class="f">Meios de pagamento</legend>
+      ${pags.map((p, i) => `<div class="row" data-pg="${i}" style="margin-bottom:4px"><select name="pg_metodo" aria-label="Meio de pagamento ${i + 1}" style="width:190px">${optsArr(METODOS, p.metodo)}</select>
+        <input name="pg_valor" type="number" step="0.01" min="0" value="${valor(p).toFixed(2)}" aria-label="Valor do pagamento ${i + 1} (€)" style="width:110px;text-align:right">
+        ${pags.length > 1 ? `<button type="button" class="ghost sm icon" data-rm aria-label="Remover pagamento ${i + 1}"><i data-ic="x"></i></button>` : ''}</div>`).join('')}
+      <div class="row"><button type="button" class="sm" data-add>Outro meio</button><span id="pg-falta" class="small" role="status"></span></div></fieldset>`;
+    $$('[data-pg]', root).forEach(el => {
+      const p = pags[Number(el.dataset.pg)];
+      $('select', el).onchange = e => { p.metodo = e.target.value; };
+      $('input', el).oninput = e => { p.valor = Number(e.target.value) || 0; falta(); };
+      const rm = $('[data-rm]', el); if (rm) rm.onclick = () => { pags.splice(pags.indexOf(p), 1); if (pags.length === 1) pags[0].valor = null; draw('add'); };
+    });
+    $('[data-add]', root).onclick = () => { pags.forEach(p => { p.valor = valor(p); }); pags.push({ metodo: METODOS[1], valor: Math.max(0, r2(total() - soma())) }); draw('novo'); };
+    if (foco === 'novo') $$('select', root).at(-1).focus(); else if (foco === 'add') $('[data-add]', root).focus();
+    falta();
+  };
+  const soma = () => r2(pags.reduce((a, p) => a + valor(p), 0));
+  const falta = () => {
+    const d = r2(total() - soma()), el = $('#pg-falta', root); if (!el) return;
+    el.className = 'small ' + (Math.abs(d) < 0.005 ? 'muted' : 'danger');
+    el.textContent = Math.abs(d) < 0.005 ? '' : d > 0 ? `Falta ${eur(d)}` : `Excede o total em ${eur(-d)}`;
+  };
+  draw();
+  return {
+    // quando o total muda: um só meio por tocar acompanha-o
+    total: () => { if (pags.length === 1 && pags[0].valor === null) { const i = $('input', root); if (i) i.value = total().toFixed(2); } falta(); },
+    ler: () => pags.map(p => ({ metodo: p.metodo, valor: r2(valor(p)) })).filter(p => p.valor > 0), soma,
+  };
+}
 async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR', ref, onDone } = {}) {
   const lk = L();
   const ent = paciente ? byId(lk.entidades, paciente.entidade_id) : null;
   linhas = linhas || tratamentos.map(t => ({ servico_id: t.servico_id, tratamento_id: t.id, descricao: t.descricao, dente: t.dente, qtd: 1, preco: t.preco,
     desconto_pct: t.desconto_pct ?? ent?.desconto_pct ?? 0, iva: t.iva ?? 0, iva_id: t.iva_id }));
   if (!linhas.length) linhas.push(ivaFix({ qtd: 1, preco: 0, desconto_pct: ent?.desconto_pct || 0 }));
-  let total = 0;
+  let total = 0, pg;
   const medDefault = tratamentos[0]?.medico_id || paciente?.medico_id || App.user.medico_id;
-  const fixo = tipo === 'NC' || tipo === 'ND';
-  modal({ title: fixo ? `${TIPO_NOME[tipo]}${ref ? ' — ref. ' + ref.numero : ''}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  const nc = tipo === 'NC';
+  modal({ title: nc ? `Nota de crédito — ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
     <div class="s2">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
-    ${fld('Tipo de documento', sel('tipo', fixo ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
-    ${fld('Data *', inp('data', isoDate(), 'type="date" required'))}
-    ${fld('Médico', sel('medico_id', opts(lk.medicos, medDefault, { empty: '—', only: x => x.ativo })), 's2')}
-    ${fld('Método de pagamento', sel('metodo', optsArr(METODOS)), 's2" id="ed-met')}
+    ${fld('Tipo de documento', sel('tipo', nc ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
+    ${fld('Data *', inp('data', isoDate(), `type="date" required max="${isoDate()}"`))}
+    ${nc ? fld('Motivo *', sel('ref_motivo', optsArr(MOTIVOS_NC)), 's2') + `<p class="s4 small muted" style="margin:0">${esc(AJUDA_NC)}</p>`
+    : fld('NIF do cliente', inp('nif', paciente?.nif, 'inputmode="numeric" maxlength="9" placeholder="Consumidor final"'))}
+    ${fld('Médico', sel('medico_id', opts(lk.medicos, medDefault, { empty: '—', only: x => x.ativo })), nc ? 's2' : '')}
     <div class="s4" id="ed-linhas"></div>
-    ${fld('Observações', inp('notas', ref ? `Referente a ${ref.numero}` : ''), 's4')}
-    <div class="s4 small muted">${esc(AVISO_CERT)}</div></form>`,
+    <div class="s4" id="ed-pag"></div>
+    ${fld('Observações', inp('notas', ''), 's4')}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Emitir', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (!f.paciente_id) throw new Error('Escolha o paciente');
@@ -90,17 +126,22 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
     if (!ls.length) throw new Error('Adicione pelo menos uma linha com descrição');
     if (!(total > 0)) throw new Error('O total do documento deve ser superior a zero');
     if (f.tipo === 'FS' && total > 100) throw new Error('A fatura simplificada só pode ser usada até 100 € em prestações de serviços (art. 40.º do CIVA). Use fatura-recibo.');
-    if (!await confirmDlg(`Emitir ${TIPO_NOME[f.tipo]} no valor de ${eur(total)}?${f.tipo === 'PF' ? '' : ' Depois de emitido só pode ser anulado.'}`, 'Emitir')) return false;
-    const d = await POST('documentos', { ...f, paciente_id: Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
-      entidade_id: paciente?.entidade_id || null });
+    const pago = ['FR', 'FS'].includes(f.tipo), pagamentos = pago ? pg.ler() : undefined;
+    if (f.tipo === 'FR' && Math.abs(pg.soma() - total) > 0.004) throw new Error(`Os pagamentos (${eur(pg.soma())}) têm de somar o total da fatura-recibo (${eur(total)}). Se o paciente paga só uma parte, emita uma fatura e depois o recibo.`);
+    if (pago && pg.soma() > total + 0.004) throw new Error(`Os pagamentos (${eur(pg.soma())}) excedem o total (${eur(total)})`);
+    if (!await confirmDlg(`Emitir ${TIPO_NOME[f.tipo]} no valor de ${eur(total)}? Depois de emitido só pode ser anulado.`, 'Emitir')) return false;
+    const { pg_metodo, pg_valor, ...campos } = f;
+    const d = await POST('documentos', { ...campos, paciente_id: Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
+      entidade_id: paciente?.entidade_id || null, pagamentos });
     toast(`${d.tipo_nome} ${d.numero} emitido(a)`);
     onDone && onDone(d); verDocumento(d.id);
   } }],
   onOpen: c => {
     const form = $('form', c.body);
-    bindPacField(form, 'paciente_id', p => { paciente = p; });
-    linhasEditor($('#ed-linhas', c.body), linhas, t => { total = t; });
-    const met = () => $('#ed-met', c.body).classList.toggle('hidden', !['FR', 'FS'].includes(form.tipo.value));
+    bindPacField(form, 'paciente_id', p => { paciente = p; if (form.nif) form.nif.value = p.nif || ''; });
+    pg = pagamentosEditor($('#ed-pag', c.body), () => total);
+    linhasEditor($('#ed-linhas', c.body), linhas, t => { total = t; pg.total(); });
+    const met = () => $('#ed-pag', c.body).classList.toggle('hidden', !['FR', 'FS'].includes(form.tipo.value));
     form.tipo.onchange = met; met();
   } });
 }
@@ -140,53 +181,83 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
 }
 
 // ---------- visualizar / imprimir documento ----------
-function docHTML(d) {
-  return `<div class="doc"><div class="dh">${cabecalhoClinica()}<div class="right"><h2 style="margin:0">${esc(d.tipo_nome)}</h2><div style="font-size:15px;font-weight:700">${esc(d.numero)}</div>
-    <div>Data: ${fmtDate(d.data)}</div>${d.ref_numero ? `<div>Ref.: ${esc(d.ref_numero)}</div>` : ''}${d.estado === 'anulado' ? '<div style="color:#c00;font-weight:700;font-size:16px">ANULADO</div>' : ''}</div></div>
-    ${d.tipo === 'PF' ? '<p style="border:1px solid #000;padding:4px 8px;text-align:center;font-weight:700">Este documento não serve de fatura</p>' : ''}
-    <p><b>${esc(d.paciente_nome)}</b> (proc. ${esc(d.paciente_numero)})<br>${esc(d.paciente_morada || '')} ${esc(d.paciente_cp || '')} ${esc(d.paciente_localidade || '')}<br>NIF: ${esc(d.paciente_nif || 'Consumidor final')}
-    ${d.entidade_nome ? '<br>Entidade: ' + esc(d.entidade_nome) : ''}${d.medico_nome ? '<br>Médico: ' + esc(d.medico_nome) : ''}</p>
-    <table><tr><th>Descrição</th><th>Dente</th><th class="right">Qtd</th><th class="right">Preço</th><th class="right">Desc.</th><th class="right">IVA</th><th class="right">Total</th></tr>
-    ${d.linhas.map(l => `<tr><td>${esc(l.descricao)}</td><td>${esc(l.dente)}</td><td class="right">${num(l.qtd)}</td><td class="right">${eur(l.preco)}</td><td class="right">${l.desconto_pct ? num(l.desconto_pct) + '%' : ''}</td><td class="right">${num(l.iva)}%</td><td class="right">${eur(l.total)}</td></tr>`).join('')}</table>
-    <table class="tot"><tr><td>Base tributável</td><td class="right">${eur(d.total_base)}</td></tr><tr><td>IVA</td><td class="right">${eur(d.total_iva)}</td></tr>
-    <tr><td><b>Total</b></td><td class="right"><b>${eur(d.total)}</b></td></tr>${d.em_divida > 0 ? `<tr><td>Em dívida</td><td class="right">${eur(d.em_divida)}</td></tr>` : ''}</table>
-    ${[...new Set(d.linhas.filter(l => l.isencao_cod).map(l => `${l.isencao_cod} — ${l.isencao_motivo || ''}`))].map(m => `<p>Motivo de isenção de IVA: ${esc(m)}</p>`).join('')}
-    ${d.pagamentos.length ? `<p>Pagamento: ${d.pagamentos.map(p => `${esc(p.metodo)} ${eur(p.valor)} (${fmtDate(p.data)})`).join(', ')}</p>` : ''}
-    ${d.notas ? `<p>${esc(d.notas).replace(/\n/g, '<br>')}</p>` : ''}
-    <div class="foot">${esc(L().config.doc_rodape || '')}<br>${esc(AVISO_CERT)}<br>Emitido por ${esc(d.user_nome || '')}</div></div>`;
+// O documento é sempre o HTML feito no servidor (impressao.js) a partir do que ficou gravado.
+async function docHtml(url) {
+  const r = await fetch('/api/' + url);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro || 'Não foi possível obter o documento');
+  return r.text();
+}
+// imprime numa moldura escondida; conta como impressão (a seguinte já sai "2.ª via")
+async function imprimirDoc(url) {
+  const html = await docHtml(url + (url.includes('?') ? '&' : '?') + 'imprimir=1');
+  $('#doc-print')?.remove();
+  const f = document.createElement('iframe');
+  f.id = 'doc-print'; f.title = 'Impressão do documento'; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
+  f.style.cssText = 'position:fixed;left:-9999px;top:0;width:210mm;height:297mm;border:0';
+  f.onload = () => { const w = f.contentWindow; (w.document.fonts?.ready || Promise.resolve()).then(() => { w.focus(); w.print(); }); };
+  f.srcdoc = html; document.body.prepend(f); // no início: o último filho de <body> tem de continuar a ser o modal aberto (Esc, Tab)
+}
+// moldura com o documento tal como vai para o papel
+function docMoldura(html, titulo) {
+  const f = document.createElement('iframe');
+  f.title = titulo; f.tabIndex = 0; f.srcdoc = html; // com foco, as setas percorrem o documento
+  // Esc com o foco dentro da moldura também fecha a janela (o teclado não fica preso no documento)
+  f.onload = () => f.contentDocument.addEventListener('keydown', e => { if (e.key === 'Escape') { f.focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); } });
+  f.style.cssText = 'display:block;width:100%;height:62vh;min-height:320px;border:1px solid var(--rule);border-radius:var(--r);background:#e4e5e7';
+  return f;
+}
+function docSituacao(d) {
+  if (d.estado === 'anulado') return '<span class="st st-anul">Anulado</span>';
+  if (!DEBITO.includes(d.tipo)) return '<span class="st st-real">Emitido</span>';
+  const pago = d.pago ?? r2((d.total || 0) - (d.em_divida || 0));
+  return pago >= d.total - 0.005 ? '<span class="st st-pago">Pago</span>' : `<span class="st st-fat">Por pagar</span> <span class="small danger num">${eur(d.total - pago)}</span>`;
+}
+const docMarcas = d => (d.formacao ? ' <span class="badge">Formação</span>' : '') + (d.legado ? ' <span class="badge" title="Documento anterior à faturação certificada">Anterior</span>' : '');
+// pede o motivo da anulação e anula (url: documentos/:id/anular ou orcamentos/:id/anular)
+function anularDlg(numero, url, onDone) {
+  modal({ title: `Anular ${numero}`, size: 'sm', semCtrlS: true, body: `<form onsubmit="return false">
+    ${fld('Motivo da anulação *', inp('motivo', '', 'required maxlength="200" autofocus'))}
+    <p class="small muted" style="margin:8px 0 0">O documento não é apagado: fica marcado como anulado, com o motivo. Use “Anular” para erros nos dados (NIF, nome, descrição) e emita um documento novo; para devolver valor, use a nota de crédito.</p></form>`,
+  buttons: [{ label: 'Cancelar' }, { label: 'Anular documento', cls: 'danger', onClick: async c => {
+    const motivo = $('input[name=motivo]', c.body).value.trim();
+    if (!motivo) throw new Error('Indique o motivo da anulação');
+    await POST(url, { motivo }); toast(`${numero} anulado`); onDone();
+  } }] });
 }
 async function verDocumento(id) {
   const d = await GET('documentos/' + id);
+  const html = await docHtml(`documentos/${id}/html`);
+  const emitido = d.estado === 'emitido', titulo = `${d.tipo_nome} ${d.numero}`;
+  const body = document.createElement('div');
+  const serie = d.legado ? '' : (String(d.numero).match(/^\S+ (.+)\/\d+$/) || [])[1] || '';
+  const h4 = d.hash ? d.hash[0] + d.hash[10] + d.hash[20] + d.hash[30] : '';
+  const facto = (l, v) => `<div><dt class="muted small">${l}</dt><dd style="margin:0">${v}</dd></div>`;
+  body.innerHTML = `<dl class="row" style="gap:6px 22px;margin:0 0 10px;align-items:flex-start">
+    ${facto('Situação', docSituacao(d) + docMarcas(d))}
+    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="num">${esc(d.atcud || '—')}</span>`)}
+    ${facto('Assinatura', h4 ? `<span class="num" title="1.º, 11.º, 21.º e 31.º caracteres da assinatura">${esc(h4)}</span>` : '<span class="muted">os recibos não são assinados</span>')}
+    ${facto('Série', `<span class="num">${esc(serie)}</span>`)}
+    ${facto('Ambiente', d.ambiente === 'producao' ? 'Produção' : 'Preparação <span class="muted small">(sem validade fiscal)</span>')}`}
+    ${facto('Impressões', d.impressoes ? `<span class="num">${d.impressoes}</span>` : '<span class="muted">ainda não impresso</span>')}
+    ${d.estado === 'anulado' && d.estado_motivo ? facto('Motivo da anulação', esc(d.estado_motivo)) : ''}</dl>`;
+  body.appendChild(docMoldura(html, `Pré-visualização de ${titulo}`));
+  const reabrir = () => { render(); verDocumento(id); };
   const buttons = [];
-  if (d.estado === 'emitido') buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: async () => {
-    const motivo = await promptDlg('Anular documento', 'Motivo da anulação'); if (motivo === null) return false;
-    await POST(`documentos/${d.id}/anular`, { motivo }); toast('Documento anulado'); render();
+  if (emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
+  if (emitido && DEBITO.includes(d.tipo) && !d.legado) buttons.push({ label: 'Nota de crédito', onClick: async () => {
+    const p = await GET('t/pacientes/' + d.paciente_id);
+    emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
   } });
   if (d.em_divida > 0) buttons.push({ label: 'Receber pagamento', onClick: () => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d, onDone: () => render() }) });
-  if (d.estado === 'emitido' && DEBITO.includes(d.tipo)) {
-    buttons.push({ label: 'Nota de crédito', onClick: async () => {
-      const p = await GET('t/pacientes/' + d.paciente_id);
-      emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ ...l, tratamento_id: l.tratamento_id })), onDone: () => render() });
-    } });
-    buttons.push({ label: 'Nota de débito', onClick: async () => {
-      const p = await GET('t/pacientes/' + d.paciente_id);
-      emitirDocumento({ paciente: p, tipo: 'ND', ref: d, linhas: [ivaFix({ qtd: 1, preco: 0, descricao: `Acerto ao documento ${d.numero}` })], onDone: () => render() });
-    } });
-  }
-  if (d.tipo === 'PF' && d.estado === 'emitido') buttons.push({ label: 'Converter em fatura-recibo', onClick: async () => {
+  if (d.paciente_id) buttons.push({ label: 'Enviar por e-mail', onClick: async () => {
     const p = await GET('t/pacientes/' + d.paciente_id);
-    emitirDocumento({ paciente: p, tipo: 'FR', linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
-  } });
-  if (d.estado === 'emitido') buttons.push({ label: 'Enviar por e-mail', onClick: async () => {
-    const p = await GET('t/pacientes/' + d.paciente_id);
-    const para = await promptDlg(`Enviar ${d.tipo_nome} ${d.numero}`, 'E-mail do destinatário', p.email || '');
+    const para = await promptDlg(`Enviar ${titulo}`, 'E-mail do destinatário', p.email || '');
     if (!para) return false;
-    await act(() => POST(`documentos/${d.id}/email`, { ...(para !== p.email ? { para } : {}), mensagem: `Exmo(a). Sr(a). ${p.nome},\n\nSegue em anexo o documento ${d.numero}.\n\nCom os melhores cumprimentos,\n${L().config.clinica_nome || ''}` }), 'Documento enviado para ' + para);
+    await act(() => POST(`documentos/${d.id}/email`, { ...(para !== p.email ? { para } : {}), mensagem: `Exmo(a). Sr(a). ${p.nome},\n\nSegue o documento ${d.numero}.\n\nCom os melhores cumprimentos,\n${L().config.clinica_nome || ''}` }), 'Documento enviado para ' + para);
     return false;
   } });
-  buttons.push({ label: 'Paciente', onClick: () => go(`#/paciente/${d.paciente_id}/cc`) });
-  buttons.push({ label: 'Imprimir', cls: 'primary', onClick: () => { printHTML(docHTML(d)); return false; } });
-  modal({ title: `${d.tipo_nome} ${d.numero}`, size: 'lg', body: docHTML(d), buttons });
+  buttons.push({ label: d.impressoes ? '2.ª via' : 'Imprimir', cls: 'primary', onClick: async () => { await imprimirDoc(`documentos/${id}/html`); reabrir(); } });
+  modal({ title: titulo, size: 'lg', semAlteracoes: true, body, buttons });
 }
 
 // ---------- conta corrente (ficha do paciente) ----------
@@ -268,11 +339,11 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
   await load();
 });
 const DOC_COLS = [
-  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
-  { h: 'Paciente', f: d => esc(d.paciente_nome) }, { h: 'NIF', f: d => esc(d.paciente_nif) }, { h: 'Total', cls: 'right', f: d => eur(d.total), csv: d => String(d.total).replace('.', ',') },
-  { h: 'Situação', f: d => d.estado === 'anulado' ? '<span class="st st-anul">Anulado</span>' : !DEBITO.includes(d.tipo) ? '<span class="muted small">—</span>'
-      : (d.pago || 0) >= d.total - 0.005 ? '<span class="st st-pago">Pago</span>' : `<span class="st st-fat">Por pagar</span> <span class="small danger num">${eur(d.total - (d.pago || 0))}</span>`,
-    csv: d => d.estado === 'anulado' ? 'anulado' : !DEBITO.includes(d.tipo) ? '' : (d.pago || 0) >= d.total - 0.005 ? 'pago' : 'por pagar' },
+  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>${docMarcas(d)}`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
+  { h: 'Cliente', f: d => esc(d.cliente_nome || d.paciente_nome), csv: d => d.cliente_nome || d.paciente_nome },
+  { h: 'NIF', f: d => d.legado ? esc(d.paciente_nif) : d.cliente_nif === '999999990' ? '<span class="muted">Consumidor final</span>' : esc(d.cliente_nif), csv: d => d.legado ? d.paciente_nif : d.cliente_nif },
+  { h: 'Total', cls: 'right', f: d => eur(d.total), csv: d => String(d.total).replace('.', ',') },
+  { h: 'Situação', f: docSituacao, csv: d => d.estado === 'anulado' ? 'anulado' : !DEBITO.includes(d.tipo) ? 'emitido' : (d.pago || 0) >= d.total - 0.005 ? 'pago' : 'por pagar' },
 ];
 function docsTable(docs) { return `<div class="tbl-wrap">${table(docs, DOC_COLS, { rowCls: d => d.estado === 'anulado' ? 'off' : '', onClick: () => {} }).replace('<table', `<table data-docs='${esc(JSON.stringify(docs.map(d => d.id)))}'`)}</div>`; }
 function bindDocsTable(root) {
@@ -283,15 +354,16 @@ function bindDocsTable(root) {
 }
 
 // ---------- orçamentos ----------
-const ORC_EST = { aberto: ['Em aberto', 'warn'], aceite: ['Aceite', 'ok'], recusado: ['Recusado', 'danger'] };
+const ORC_EST = { aberto: ['Em aberto', 'warn'], aceite: ['Aceite', 'ok'], recusado: ['Recusado', 'danger'], anulado: ['Anulado', ''] };
+const orcRascunho = o => !o.documento_id && o.estado === 'aberto';
 const ORC_COLS = [
   { h: 'Número', f: o => `<b>${esc(o.numero)}</b>` }, { h: 'Data', f: o => fmtDate(o.data) }, { h: 'Paciente', f: o => esc(o.paciente_nome) },
   { h: 'Médico', f: o => esc(o.medico_nome) }, { h: 'Validade', f: o => `${fmtDate(o.validade)}${o.estado === 'aberto' && o.validade < isoDate() ? ' <span class="badge danger">expirado</span>' : ''}` },
-  { h: 'Total', cls: 'right', f: o => eur(o.total) }, { h: 'Estado', f: o => `<span class="badge ${ORC_EST[o.estado]?.[1]}">${ORC_EST[o.estado]?.[0] || esc(o.estado)}</span>` },
+  { h: 'Total', cls: 'right', f: o => eur(o.total) }, { h: 'Estado', f: o => orcRascunho(o) ? '<span class="badge">Rascunho</span>' : `<span class="badge ${ORC_EST[o.estado]?.[1]}">${ORC_EST[o.estado]?.[0] || esc(o.estado)}</span>` },
 ];
 route('orcamentos', async (view) => {
   view.innerHTML = `<div class="page-head"><h1>Faturação</h1><div class="spacer"></div>
-    <select id="or-est" aria-label="Estado do orçamento" style="width:auto">${optsArr([['', 'Todos'], ['aberto', 'Em aberto'], ['aceite', 'Aceites'], ['recusado', 'Recusados']], 'aberto')}</select>
+    <select id="or-est" aria-label="Estado do orçamento" style="width:auto">${optsArr([['', 'Todos'], ['aberto', 'Em aberto'], ['aceite', 'Aceites'], ['recusado', 'Recusados'], ['anulado', 'Anulados']], 'aberto')}</select>
     <button class="primary" id="or-new">Novo orçamento</button></div>${secTabs(SEC_FAT, '#/orcamentos')}<div class="card" id="or-list"></div>`;
   const load = async () => {
     const rows = await GET('orcamentos?estado=' + $('#or-est').value);
@@ -325,29 +397,52 @@ async function editOrcamento(id, { paciente, linhas } = {}) {
   } }],
   onOpen: c => { bindPacField($('form', c.body), 'paciente_id'); linhasEditor($('#oe-linhas', c.body), ls); } });
 }
-function orcHTML(o) {
-  return `<div class="doc"><div class="dh">${cabecalhoClinica()}<div class="right"><h2 style="margin:0">Orçamento</h2><div style="font-weight:700">${esc(o.numero)}</div>
-    <div>Data: ${fmtDate(o.data)}</div><div>Válido até: ${fmtDate(o.validade)}</div></div></div>
-    <p><b>${esc(o.paciente_nome)}</b> (proc. ${esc(o.paciente_numero)})<br>${esc(o.paciente_morada || '')} ${esc(o.paciente_cp || '')} ${esc(o.paciente_localidade || '')}<br>NIF: ${esc(o.paciente_nif || '')}${o.medico_nome ? '<br>Médico: ' + esc(o.medico_nome) : ''}</p>
-    <table><tr><th>Tratamento</th><th>Dente</th><th class="right">Qtd</th><th class="right">Preço</th><th class="right">Desc.</th><th class="right">Total</th></tr>
-    ${o.linhas.map(l => { const t = l.qtd * l.preco * (1 - (l.desconto_pct || 0) / 100) * (1 + (l.iva || 0) / 100); return `<tr><td>${esc(l.descricao)}</td><td>${esc(l.dente)}</td><td class="right">${num(l.qtd)}</td><td class="right">${eur(l.preco)}</td><td class="right">${l.desconto_pct ? num(l.desconto_pct) + '%' : ''}</td><td class="right">${eur(t)}</td></tr>`; }).join('')}</table>
-    <table class="tot"><tr><td><b>Total</b></td><td class="right"><b>${eur(o.total)}</b></td></tr></table>
-    ${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
-    <div style="margin-top:50px;display:flex;justify-content:space-between"><div>O(A) Médico(a)<br><br>______________________</div><div>Tomei conhecimento e aceito<br><br>______________________</div></div></div>`;
+// resumo no ecrã de um rascunho (o rascunho não se imprime: só o orçamento emitido é um documento)
+function orcResumo(o) {
+  return `<p style="margin-top:0"><b>${esc(o.paciente_nome)}</b> <span class="muted">(proc. ${esc(o.paciente_numero)})</span>${o.medico_nome ? ' · ' + esc(o.medico_nome) : ''} · ${fmtDate(o.data)} · válido até ${fmtDate(o.validade)}</p>
+    ${table(o.linhas, [{ h: 'Tratamento', f: l => esc(l.descricao) }, { h: 'Dente', f: l => esc(l.dente) }, { h: 'Qtd', cls: 'right', f: l => num(l.qtd) }, { h: 'Preço', cls: 'right', f: l => eur(l.preco) },
+      { h: 'Desc.', cls: 'right', f: l => l.desconto_pct ? num(l.desconto_pct) + '%' : '' }, { h: 'Total', cls: 'right', f: l => eur(totLinha(l)) }])}
+    <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
+    <p class="small muted" style="margin-bottom:0">Rascunho: pode editar à vontade. “Emitir” dá-lhe número e assinatura para o entregar ao paciente — depois disso só se imprime ou anula.</p>`;
 }
 async function verOrcamento(id) {
   const o = await GET('orcamentos/' + id);
-  const buttons = [{ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => {
-    if (!await confirmDlg('Eliminar este orçamento?', 'Eliminar', true)) return false;
-    await DEL('orcamentos/' + id); toast('Orçamento eliminado'); render();
-  } }];
-  if (o.estado === 'aberto') {
-    buttons.push({ label: 'Editar', onClick: () => editOrcamento(id) });
-    buttons.push({ label: 'Recusar', onClick: async () => { await POST(`orcamentos/${id}/recusar`); toast('Orçamento recusado'); render(); } });
-    buttons.push({ label: 'Aceitar (criar plano)', onClick: async () => {
-      await POST(`orcamentos/${id}/aceitar`); toast('Orçamento aceite: tratamentos adicionados ao plano'); go(`#/paciente/${o.paciente_id}/tratamentos`);
+  const rasc = orcRascunho(o), reabrir = () => { render(); verOrcamento(id); };
+  const linhasDoc = () => o.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id }));
+  const buttons = [];
+  let body = orcResumo(o);
+  if (rasc) {
+    buttons.push({ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => {
+      if (!await confirmDlg('Eliminar este rascunho de orçamento?', 'Eliminar', true)) return false;
+      await DEL('orcamentos/' + id); toast('Orçamento eliminado'); render();
     } });
+    buttons.push({ label: 'Editar', onClick: () => editOrcamento(id) });
+    buttons.push({ label: 'Pró-forma', onClick: async () => {
+      if (!await confirmDlg(`Emitir uma fatura pró-forma de ${eur(o.total)} com estas linhas? Não serve de fatura nem regista pagamento.`, 'Emitir pró-forma')) return false;
+      const d = await POST('documentos', { tipo: 'PF', paciente_id: o.paciente_id, medico_id: o.medico_id, notas: o.notas, linhas: linhasDoc().map(l => ({ ...l, tratamento_id: null })) });
+      toast(`${d.tipo_nome} ${d.numero} emitida`); verDocumento(d.id);
+    } });
+    buttons.push({ label: 'Emitir', cls: 'primary', onClick: async () => {
+      if (!await confirmDlg(`Emitir o orçamento de ${eur(o.total)}? Fica com número e assinatura; depois já não se edita (só se imprime ou anula).`, 'Emitir')) return false;
+      const e = await POST(`orcamentos/${id}/emitir`); toast(`Orçamento ${e.numero} emitido`); reabrir();
+    } });
+  } else {
+    if (o.documento_id) {
+      const d = await GET('documentos/' + o.documento_id);
+      body = document.createElement('div');
+      body.appendChild(docMoldura(await docHtml(`orcamentos/${id}/html`), `Pré-visualização do orçamento ${o.numero}`));
+      if (o.estado !== 'anulado') buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(o.numero, `orcamentos/${id}/anular`, reabrir); } });
+      buttons.push({ label: d.impressoes ? '2.ª via' : 'Imprimir', cls: o.estado === 'aberto' ? '' : 'primary', onClick: async () => { await imprimirDoc(`orcamentos/${id}/html`); reabrir(); } });
+    } else buttons.push({ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => { // orçamentos antigos, aceites ou recusados sem nunca terem sido emitidos
+      if (!await confirmDlg('Eliminar este orçamento?', 'Eliminar', true)) return false;
+      await DEL('orcamentos/' + id); toast('Orçamento eliminado'); render();
+    } });
+    if (o.estado === 'aberto') {
+      buttons.push({ label: 'Recusado pelo paciente', onClick: async () => { await POST(`orcamentos/${id}/recusar`); toast('Orçamento recusado'); render(); } });
+      buttons.push({ label: 'Aceite (criar plano)', cls: 'primary', onClick: async () => {
+        await POST(`orcamentos/${id}/aceitar`); toast('Orçamento aceite: tratamentos adicionados ao plano'); go(`#/paciente/${o.paciente_id}/tratamentos`);
+      } });
+    }
   }
-  buttons.push({ label: 'Imprimir', cls: 'primary', onClick: () => { printHTML(orcHTML(o)); return false; } });
-  modal({ title: `Orçamento ${o.numero} — ${ORC_EST[o.estado]?.[0] || o.estado}`, size: 'lg', body: orcHTML(o), buttons });
+  modal({ title: `Orçamento ${o.numero} — ${rasc ? 'Rascunho' : ORC_EST[o.estado]?.[0] || o.estado}`, size: 'lg', semAlteracoes: true, body, buttons });
 }

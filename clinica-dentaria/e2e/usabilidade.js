@@ -164,8 +164,29 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('.modal-bg').length >= 2);
       await page.locator(`${modalTopo} footer button.primary`).click(); n++; // confirmação
       await esperaToast(/Fatura-recibo .* emitid/i);
-      await page.keyboard.press('Escape'); await fecharModais();
       assert.ok(n <= 5, `${n} passos`); return `${n} passos (separador, seleção, FR, Emitir, Confirmar)`;
+    });
+
+    // o documento emitido fica aberto: é o HTML do servidor (impressao.js), não um desenho do browser
+    await check('Documento: pré-visualização do servidor (ATCUD, QR) e Imprimir → 2.ª via', async () => {
+      const doc = page.frameLocator(`${modalTopo} iframe`);
+      await doc.locator('h1').waitFor();
+      assert.equal(await doc.locator('h1').textContent(), 'Fatura-recibo');
+      assert.equal(await doc.locator('.via').textContent(), 'Original');
+      assert.match(await doc.locator('.qr').innerText(), /^ATCUD:/); assert.equal(await doc.locator('.qr svg').count(), 1);
+      assert.match(await doc.locator('footer').innerText(), /ATCUD:[^]*Página 1 de 1/);
+      assert.match(await page.locator(`${modalTopo} dl`).innerText(), /ATCUD[^]*Assinatura[^]*Série[^]*Ambiente/);
+      // a impressão corre numa moldura escondida: conta-se a chamada em vez de abrir o diálogo do sistema
+      await page.evaluate(() => { window.__prints = 0; const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { configurable: true, get() { const w = d.get.call(this); if (w && this.id === 'doc-print') w.print = () => { window.__prints++; }; return w; } }); });
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).textContent(), 'Imprimir');
+      await page.locator(`${modalTopo} footer button.primary`).click();
+      await page.waitForFunction(() => window.__prints === 1);
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-child footer button.primary')?.textContent === '2.ª via');
+      assert.equal(await page.frameLocator(`${modalTopo} iframe`).locator('.via').textContent(), '2.ª via');
+      const botoes = await page.locator(`${modalTopo} footer button`).allTextContents();
+      assert.deepEqual(botoes, ['Anular', 'Nota de crédito', 'Enviar por e-mail', '2.ª via']);
+      await page.keyboard.press('Escape'); await fecharModais(); return botoes.join(' · ');
     });
 
     await check('Eficiência: perio só com teclado (Enter avança)', async () => {
