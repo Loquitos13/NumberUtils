@@ -46,13 +46,13 @@ async function api(metodo, caminho, corpo, { ck = cookie, headers = {} } = {}) {
 }
 const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 200, `${a[0]} ${a[1]}: ${r.buf.toString('utf8').slice(0, 300)}`); return r.body ?? r.buf; };
 const png = n => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), crypto.randomBytes(n - 8)]);
-function nomesZip(buf) { // nomes do diretório central (ZIP sem compressão)
+function nomesZip(buf) { // { nome: conteúdo } pelo diretório central (método 0, ou 8 no clinica.sql)
   const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])); assert.ok(eocd >= 0, 'não é um ZIP');
   const out = {};
   for (let i = 0, p = buf.readUInt32LE(eocd + 16); i < buf.readUInt16LE(eocd + 10); i++) {
     const tam = buf.readUInt32LE(p + 20), ln = buf.readUInt16LE(p + 28), off = buf.readUInt32LE(p + 42), nome = buf.toString('utf8', p + 46, p + 46 + ln);
     const ini = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
-    out[nome] = buf.subarray(ini, ini + tam);
+    out[nome] = buf.readUInt16LE(p + 10) === 8 ? zlib.inflateRawSync(buf.subarray(ini, ini + tam)) : buf.subarray(ini, ini + tam);
     assert.equal(zlib.crc32(out[nome]), buf.readUInt32LE(p + 16), `CRC de ${nome}`);
     p += 46 + ln + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
   }
@@ -75,6 +75,11 @@ test('sem ADMIN_PASSWORD e sem utilizadores: tudo responde 503 a explicar o que 
   } finally { await s.parar(); }
 });
 
+// unzip -t do sistema, se existir (senão conta como aberto)
+async function abreComUnzip(buf) {
+  const f = path.join(dir, 'copia.zip'); fs.writeFileSync(f, buf);
+  try { require('node:child_process').execFileSync('unzip', ['-t', f], { stdio: 'pipe' }); return true; } catch (e) { return e.code === 'ENOENT'; }
+}
 let pid, fr;
 test('primeiro acesso: entra com ADMIN_PASSWORD e é obrigado a mudar a palavra-passe', async () => {
   const l = await api('POST', 'login', { login: 'admin', password: 'palavra-do-alojamento' }, { ck: '' });
@@ -147,6 +152,7 @@ test('cópia de segurança: o ZIP leva dados, chave e anexos; não há cópias a
   const a1 = await ok('POST', `pacientes/${pid}/anexos?categoria=RX`, png(200e3));
   const z = nomesZip(await ok('GET', 'backup'));
   assert.ok(z['clinica.sql'].toString().includes('Paciente Remoto'));
+  assert.ok(await abreComUnzip(await ok('GET', 'backup?parte=dados')), 'o ZIP com o clinica.sql comprimido abre com as ferramentas normais');
   assert.ok(!z['clinica.sql'].toString().includes('PRIVATE KEY'), 'a chave vai como ficheiro, não dentro do SQL');
   assert.match(z['fiscal/chave-privada.pem'].toString(), /BEGIN PRIVATE KEY/);
   assert.equal(z[`anexos/${a1.ficheiro}`].length, 200e3);

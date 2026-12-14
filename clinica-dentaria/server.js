@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const D = require('./db');
 const COM = require('./comunicacao');
 const ANAMNESE = require('./anamnese');
@@ -883,7 +884,12 @@ async function escreverCopia(out, antes, { parte = null, pagina = 1, limite = In
     if (parte !== 'anexos') {
       const sql = path.join(tmp, 'clinica.sql');
       D.exportar(sql);
-      entradas.push({ nome: 'clinica.sql', ficheiro: sql }, ...D.listarFicheiros().filter(f => !f.caminho.startsWith(PREFIXO_ANEXOS)).map(daBD));
+      let dados = { nome: 'clinica.sql', ficheiro: sql };
+      if (D.remoto) { // o texto do SQL encolhe várias vezes: vai comprimido dentro do ZIP para caber no limite de resposta do alojamento
+        const txt = fs.readFileSync(sql), comp = zlib.deflateRawSync(txt);
+        dados = { nome: 'clinica.sql', tamanho: comp.length, ler: () => comp, deflate: { crc: zlib.crc32(txt), tamanho: txt.length } };
+      }
+      entradas.push(dados, ...D.listarFicheiros().filter(f => !f.caminho.startsWith(PREFIXO_ANEXOS)).map(daBD));
     }
     if (parte === 'anexos') {
       const p = paginasDeAnexos()[pagina - 1];
