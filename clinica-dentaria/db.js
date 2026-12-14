@@ -1,62 +1,140 @@
 'use strict';
-// Base de dados SQLite (módulo node:sqlite embutido no Node.js >= 22.13)
+// Base de dados Postgres atrás de uma API síncrona (all/get/run/tx), a mesma do tempo do node:sqlite.
+// A ligação é a ponte de db-worker.js: PGlite (Postgres embutido, em DATA_DIR/pg) ou um Postgres real; aqui não se sabe qual.
+process.env.TZ = 'Europe/Lisbon'; // as datas gravam-se como texto em hora de Lisboa, no JS e no SQL (agora()), mesmo num servidor em UTC
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
-process.removeAllListeners('warning'); // silencia o aviso "experimental" do sqlite
-const { DatabaseSync } = require('node:sqlite');
-
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const DB_FILE = path.join(DATA_DIR, 'clinica.db');
+const DB_FILE = path.join(DATA_DIR, 'pg'); // pasta do Postgres embutido
+// a pasta de dados (base de dados e chave fiscal) só para o dono; em Windows as permissões são as da pasta
+try { fs.chmodSync(DATA_DIR, 0o700); } catch { /* Windows */ }
+const P = require('./db-worker').abrir(DATA_DIR);
 
-const db = new DatabaseSync(DB_FILE);
-// a base de dados (e a chave fiscal, lá dentro) só para o dono; em Windows as permissões são as da pasta
-try { fs.chmodSync(DATA_DIR, 0o700); fs.chmodSync(DB_FILE, 0o600); } catch { /* Windows */ }
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+// Do SQL que o código escreve para o que o Postgres quer:
+// - parâmetros: ? (posicional) passa a $1, $2… (um ? dentro de um literal '…' fica como está);
+// - ORDER BY: os NULL ordenam como no SQLite (o mais pequeno dos valores: primeiro em ASC, último em DESC); no Postgres é ao contrário.
+//   Os termos "id" ficam como estão: nunca são NULL e assim a ordenação continua a poder usar o índice da chave.
+const FIM_ORDEM = /\s+(LIMIT|OFFSET|ON\s+CONFLICT|RETURNING|UNION)\b/iy;
+const nulos = t => /\bNULLS\b/i.test(t) || /^\s*(\w+\.)?id(\s+(ASC|DESC))?\s*$/i.test(t) || !/\S/.test(t) ? t
+  : t.replace(/\s*$/, fim => (/\bDESC\s*$/i.test(t) ? ' NULLS LAST' : ' NULLS FIRST') + fim);
+function pg(sql) {
+  let n = 0, aspas = false, s = '', ordem = -1, prof = 0; // ordem: onde começa o termo do ORDER BY em curso (-1: fora de um ORDER BY)
+  const fecha = () => { s = s.slice(0, ordem) + nulos(s.slice(ordem)); };
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'") aspas = !aspas;
+    if (!aspas) {
+      if (c === '?') { s += '$' + ++n; continue; }
+      if (ordem >= 0) {
+        if (c === '(') prof++;
+        else if (c === ')' && prof-- === 0) { fecha(); ordem = -1; }
+        else if (c === ',' && prof === 0) { fecha(); s += c; ordem = s.length; continue; }
+        else if (prof === 0 && (FIM_ORDEM.lastIndex = i, FIM_ORDEM.test(sql))) { fecha(); ordem = -1; }
+      } else if ((c === 'O' || c === 'o') && /^ORDER\s+BY\s/i.test(sql.slice(i, i + 12)) && !/\w/.test(sql[i - 1] || ' ')) {
+        const m = /^ORDER\s+BY\s/i.exec(sql.slice(i, i + 12))[0];
+        s += m; i += m.length - 1; ordem = s.length; prof = 0; continue;
+      }
+    }
+    s += c;
+  }
+  if (ordem >= 0) fecha();
+  return s;
+}
+// auto-verificação da conversão (corre uma vez, ao carregar)
+{
+  const eq = (a, b) => { if (pg(a) !== b) throw new Error(`conversão de SQL: ${a} → ${pg(a)}`); };
+  eq("SELECT a FROM logs WHERE x=? AND y='?' ORDER BY a, b DESC, f(c, d) LIMIT ?", "SELECT a FROM logs WHERE x=$1 AND y='?' ORDER BY a NULLS FIRST, b DESC NULLS LAST, f(c, d) NULLS FIRST LIMIT $2");
+  eq('SELECT (SELECT x FROM users ORDER BY y DESC), z FROM logs l ORDER BY l.id DESC, id, n', 'SELECT (SELECT x FROM users ORDER BY y DESC NULLS LAST), z FROM logs l ORDER BY l.id DESC, id, n NULLS FIRST');
+}
+function all(sql, ...p) { return P.q(pg(sql), p).rows; }
+function get(sql, ...p) { return P.q(pg(sql), p).rows[0]; }
+// { lastInsertRowid, changes } como no SQLite: um INSERT numa tabela com id devolve-o (RETURNING id)
+const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas'];
+function run(sql, ...p) {
+  const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
+  const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
+  const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), p);
+  return { changes: r.n, lastInsertRowid: comId && r.rows.length ? r.rows.at(-1).id : 0 };
+}
+// o que resta do "handle" do SQLite que módulos, testes e scripts usam diretamente
+const db = {
+  exec(sql) { P.q(sql, [], { multi: true }); },
+  prepare: sql => ({ all: (...p) => all(sql, ...p), get: (...p) => get(sql, ...p), run: (...p) => run(sql, ...p) }),
+  close() { P.fechar(); },
+  get isTransaction() { return P.tx > 0; },
+};
 
+// aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
+const aposCommit = [];
+// As transações de escrita ficam em fila entre instâncias (pg_advisory_xact_lock), como no SQLite: é o que protege a numeração
+// e a cadeia de hashes dos documentos. Uma transação dentro de outra é um SAVEPOINT.
+function tx(fn) {
+  const ctl = sql => P.q(sql, [], { multi: true, sp: false });
+  if (P.tx > 0) {
+    const sp = 'tx' + P.tx;
+    ctl('SAVEPOINT ' + sp); P.tx++;
+    try { const r = fn(); P.tx--; ctl('RELEASE ' + sp); return r; }
+    catch (e) { P.tx--; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
+  }
+  ctl('BEGIN; SELECT pg_advisory_xact_lock(363)');
+  P.tx = 1;
+  let r;
+  try { r = fn(); P.tx = 0; ctl('COMMIT'); }
+  catch (e) { P.tx = 0; aposCommit.length = 0; try { ctl('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } throw e; }
+  for (const f of aposCommit.splice(0)) f();
+  return r;
+}
+
+// funções de apoio: agora() é a data-hora de Lisboa em texto (as datas são TEXT, como sempre foram); round(double, casas) não existe no Postgres
 const SCHEMA = `
+CREATE OR REPLACE FUNCTION agora(desvio interval DEFAULT '0') RETURNS text LANGUAGE sql AS
+  $f$ SELECT to_char((clock_timestamp() AT TIME ZONE 'Europe/Lisbon') + desvio, 'YYYY-MM-DD HH24:MI:SS') $f$;
+CREATE OR REPLACE FUNCTION round(double precision, integer) RETURNS double precision LANGUAGE sql IMMUTABLE AS
+  $f$ SELECT round($1::numeric, $2)::double precision $f$;
+
 CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT);
 
 CREATE TABLE IF NOT EXISTS especialidades (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS medicos (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, abreviatura TEXT, especialidade_id INTEGER REFERENCES especialidades(id),
-  cedula TEXT, nif TEXT, email TEXT, telefone TEXT, cor TEXT DEFAULT '#2563eb', comissao_pct REAL DEFAULT 0,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, abreviatura TEXT, especialidade_id INTEGER REFERENCES especialidades(id),
+  cedula TEXT, nif TEXT, email TEXT, telefone TEXT, cor TEXT DEFAULT '#2563eb', comissao_pct DOUBLE PRECISION DEFAULT 0,
   ativo INTEGER DEFAULT 1);
 
-CREATE TABLE IF NOT EXISTS gabinetes (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS gabinetes (id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, login TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, login TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL,
   perfil TEXT NOT NULL DEFAULT 'rececao', medico_id INTEGER REFERENCES medicos(id), ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER, criado_em TEXT);
 
 CREATE TABLE IF NOT EXISTS estados (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, cor TEXT, categoria TEXT, ordem INTEGER DEFAULT 0, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, cor TEXT, categoria TEXT, ordem INTEGER DEFAULT 0, ativo INTEGER DEFAULT 1);
 
-CREATE TABLE IF NOT EXISTS razoes_visita (id INTEGER PRIMARY KEY, abreviatura TEXT, descricao TEXT, ativo INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS razoes_visita (id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, abreviatura TEXT, descricao TEXT, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS feriados (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, data TEXT NOT NULL, fixo INTEGER DEFAULT 1, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, data TEXT NOT NULL, fixo INTEGER DEFAULT 1, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS entidades (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, nif TEXT, desconto_pct REAL DEFAULT 0, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, nif TEXT, desconto_pct DOUBLE PRECISION DEFAULT 0, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS servicos (
-  id INTEGER PRIMARY KEY, codigo TEXT, nome TEXT NOT NULL, especialidade_id INTEGER REFERENCES especialidades(id),
-  preco REAL DEFAULT 0, iva REAL DEFAULT 0, duracao_min INTEGER DEFAULT 30, por_dente INTEGER DEFAULT 0, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, codigo TEXT, nome TEXT NOT NULL, especialidade_id INTEGER REFERENCES especialidades(id),
+  preco DOUBLE PRECISION DEFAULT 0, iva DOUBLE PRECISION DEFAULT 0, duracao_min INTEGER DEFAULT 30, por_dente INTEGER DEFAULT 0, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS pacientes (
-  id INTEGER PRIMARY KEY, numero INTEGER, nome TEXT NOT NULL, data_nasc TEXT, genero TEXT, nif TEXT, sns TEXT, cc TEXT,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, numero INTEGER, nome TEXT NOT NULL, data_nasc TEXT, genero TEXT, nif TEXT, sns TEXT, cc TEXT,
   telefone TEXT, telemovel TEXT, email TEXT, morada TEXT, cod_postal TEXT, localidade TEXT, profissao TEXT,
   razao_visita_id INTEGER REFERENCES razoes_visita(id), medico_id INTEGER REFERENCES medicos(id),
   entidade_id INTEGER REFERENCES entidades(id), num_beneficiario TEXT, notas TEXT,
   rgpd_consent INTEGER DEFAULT 0, rgpd_data TEXT, sms_ok INTEGER DEFAULT 1, email_ok INTEGER DEFAULT 1,
-  ativo INTEGER DEFAULT 1, criado_em TEXT DEFAULT (datetime('now','localtime')));
+  ativo INTEGER DEFAULT 1, criado_em TEXT DEFAULT (agora()));
 
 CREATE TABLE IF NOT EXISTS anamnese (
   paciente_id INTEGER PRIMARY KEY REFERENCES pacientes(id) ON DELETE CASCADE,
@@ -65,137 +143,128 @@ CREATE TABLE IF NOT EXISTS anamnese (
   observacoes TEXT, atualizado_em TEXT);
 
 CREATE TABLE IF NOT EXISTS marcacoes (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
   medico_id INTEGER REFERENCES medicos(id), gabinete_id INTEGER REFERENCES gabinetes(id),
   servico_id INTEGER REFERENCES servicos(id), inicio TEXT NOT NULL, fim TEXT NOT NULL,
   estado_id INTEGER REFERENCES estados(id), notas TEXT, primeira INTEGER DEFAULT 0,
-  criado_por INTEGER, criado_em TEXT DEFAULT (datetime('now','localtime')));
+  criado_por INTEGER, criado_em TEXT DEFAULT (agora()));
 CREATE INDEX IF NOT EXISTS idx_marc_inicio ON marcacoes(inicio);
 
 CREATE TABLE IF NOT EXISTS orcamentos (
-  id INTEGER PRIMARY KEY, numero TEXT, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
-  medico_id INTEGER REFERENCES medicos(id), data TEXT, validade TEXT, estado TEXT DEFAULT 'aberto', notas TEXT, total REAL DEFAULT 0);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, numero TEXT, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
+  medico_id INTEGER REFERENCES medicos(id), data TEXT, validade TEXT, estado TEXT DEFAULT 'aberto', notas TEXT, total DOUBLE PRECISION DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS orcamento_linhas (
-  id INTEGER PRIMARY KEY, orcamento_id INTEGER REFERENCES orcamentos(id) ON DELETE CASCADE,
-  servico_id INTEGER, tratamento_id INTEGER, descricao TEXT, dente TEXT, qtd REAL DEFAULT 1, preco REAL DEFAULT 0, desconto_pct REAL DEFAULT 0, iva REAL DEFAULT 0);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, orcamento_id INTEGER REFERENCES orcamentos(id) ON DELETE CASCADE,
+  servico_id INTEGER, tratamento_id INTEGER, descricao TEXT, dente TEXT, qtd DOUBLE PRECISION DEFAULT 1, preco DOUBLE PRECISION DEFAULT 0, desconto_pct DOUBLE PRECISION DEFAULT 0, iva DOUBLE PRECISION DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS tratamentos (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
   medico_id INTEGER REFERENCES medicos(id), servico_id INTEGER REFERENCES servicos(id), descricao TEXT,
-  dente TEXT, faces TEXT, estado TEXT DEFAULT 'planeado', data TEXT, preco REAL DEFAULT 0, desconto_pct REAL DEFAULT 0,
-  iva REAL DEFAULT 0, notas TEXT, orcamento_id INTEGER, documento_id INTEGER, marcacao_id INTEGER,
-  criado_em TEXT DEFAULT (datetime('now','localtime')));
+  dente TEXT, faces TEXT, estado TEXT DEFAULT 'planeado', data TEXT, preco DOUBLE PRECISION DEFAULT 0, desconto_pct DOUBLE PRECISION DEFAULT 0,
+  iva DOUBLE PRECISION DEFAULT 0, notas TEXT, orcamento_id INTEGER, documento_id INTEGER, marcacao_id INTEGER,
+  criado_em TEXT DEFAULT (agora()));
 
 CREATE TABLE IF NOT EXISTS dentes_condicoes (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
   dente TEXT NOT NULL, condicao TEXT NOT NULL, faces TEXT, notas TEXT, data TEXT);
 
 CREATE TABLE IF NOT EXISTS notas_clinicas (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
   medico_id INTEGER, user_id INTEGER, data TEXT, texto TEXT);
 
 CREATE TABLE IF NOT EXISTS series (
-  id INTEGER PRIMARY KEY, tipo TEXT NOT NULL, ano INTEGER NOT NULL, prefixo TEXT, ultimo INTEGER DEFAULT 0, UNIQUE(tipo, ano));
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tipo TEXT NOT NULL, ano INTEGER NOT NULL, prefixo TEXT, ultimo INTEGER DEFAULT 0, UNIQUE(tipo, ano));
 
 CREATE TABLE IF NOT EXISTS documentos (
-  id INTEGER PRIMARY KEY, tipo TEXT NOT NULL, numero TEXT, paciente_id INTEGER REFERENCES pacientes(id),
-  entidade_id INTEGER, medico_id INTEGER, data TEXT, total_base REAL DEFAULT 0, total_iva REAL DEFAULT 0, total REAL DEFAULT 0,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tipo TEXT NOT NULL, numero TEXT, paciente_id INTEGER REFERENCES pacientes(id),
+  entidade_id INTEGER, medico_id INTEGER, data TEXT, total_base DOUBLE PRECISION DEFAULT 0, total_iva DOUBLE PRECISION DEFAULT 0, total DOUBLE PRECISION DEFAULT 0,
   estado TEXT DEFAULT 'emitido', ref_documento_id INTEGER, notas TEXT, user_id INTEGER,
-  criado_em TEXT DEFAULT (datetime('now','localtime')));
+  criado_em TEXT DEFAULT (agora()));
 
 CREATE TABLE IF NOT EXISTS documento_linhas (
-  id INTEGER PRIMARY KEY, documento_id INTEGER REFERENCES documentos(id) ON DELETE CASCADE,
-  servico_id INTEGER, tratamento_id INTEGER, descricao TEXT, dente TEXT, qtd REAL DEFAULT 1, preco REAL DEFAULT 0,
-  desconto_pct REAL DEFAULT 0, iva REAL DEFAULT 0, total REAL DEFAULT 0);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, documento_id INTEGER REFERENCES documentos(id) ON DELETE CASCADE,
+  servico_id INTEGER, tratamento_id INTEGER, descricao TEXT, dente TEXT, qtd DOUBLE PRECISION DEFAULT 1, preco DOUBLE PRECISION DEFAULT 0,
+  desconto_pct DOUBLE PRECISION DEFAULT 0, iva DOUBLE PRECISION DEFAULT 0, total DOUBLE PRECISION DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS pagamentos (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id), documento_id INTEGER, recibo_id INTEGER,
-  data TEXT, valor REAL NOT NULL, metodo TEXT, notas TEXT, estado TEXT DEFAULT 'ativo');
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id), documento_id INTEGER, recibo_id INTEGER,
+  data TEXT, valor DOUBLE PRECISION NOT NULL, metodo TEXT, notas TEXT, estado TEXT DEFAULT 'ativo');
 
 CREATE TABLE IF NOT EXISTS laboratorios (
-  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, contacto TEXT, telefone TEXT, email TEXT, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, contacto TEXT, telefone TEXT, email TEXT, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS proteses (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER,
   laboratorio_id INTEGER REFERENCES laboratorios(id), tipo TEXT, descricao TEXT, dentes TEXT, cor TEXT, referencia TEXT,
   data_emissao TEXT, data_prevista TEXT, data_envio TEXT, data_rececao TEXT, data_entrega TEXT,
-  fase TEXT DEFAULT 'pedido', custo REAL DEFAULT 0, notas TEXT);
+  fase TEXT DEFAULT 'pedido', custo DOUBLE PRECISION DEFAULT 0, notas TEXT);
 
-CREATE TABLE IF NOT EXISTS armazens (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS armazens (id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS produtos (
-  id INTEGER PRIMARY KEY, codigo TEXT, nome TEXT NOT NULL, familia TEXT, unidade TEXT DEFAULT 'un',
-  stock_min REAL DEFAULT 0, stock_ideal REAL DEFAULT 0, preco_custo REAL DEFAULT 0, fornecedor TEXT, ativo INTEGER DEFAULT 1);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, codigo TEXT, nome TEXT NOT NULL, familia TEXT, unidade TEXT DEFAULT 'un',
+  stock_min DOUBLE PRECISION DEFAULT 0, stock_ideal DOUBLE PRECISION DEFAULT 0, preco_custo DOUBLE PRECISION DEFAULT 0, fornecedor TEXT, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS movimentos_stock (
-  id INTEGER PRIMARY KEY, produto_id INTEGER REFERENCES produtos(id) ON DELETE CASCADE,
-  armazem_id INTEGER REFERENCES armazens(id), tipo TEXT NOT NULL, qtd REAL NOT NULL, lote TEXT, validade TEXT,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, produto_id INTEGER REFERENCES produtos(id) ON DELETE CASCADE,
+  armazem_id INTEGER REFERENCES armazens(id), tipo TEXT NOT NULL, qtd DOUBLE PRECISION NOT NULL, lote TEXT, validade TEXT,
   data TEXT, motivo TEXT, user_id INTEGER);
 
-CREATE TABLE IF NOT EXISTS sms_modelos (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, texto TEXT, ativo INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS sms_modelos (id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, nome TEXT NOT NULL, texto TEXT, ativo INTEGER DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS sms_historico (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER, telefone TEXT, texto TEXT, data TEXT, estado TEXT, user_id INTEGER);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER, telefone TEXT, texto TEXT, data TEXT, estado TEXT, user_id INTEGER);
 
 CREATE TABLE IF NOT EXISTS logs (
-  id INTEGER PRIMARY KEY, user_id INTEGER, acao TEXT, detalhe TEXT, data TEXT DEFAULT (datetime('now','localtime')));
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, user_id INTEGER, acao TEXT, detalhe TEXT, data TEXT DEFAULT (agora()));
 `;
 
-db.exec(SCHEMA);
-
-// as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
-const anamneseNova = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anamnese_perguntas'").get();
-// migrações simples para bases de dados criadas por versões anteriores
-db.exec(`
+// tabelas acrescentadas depois da primeira versão
+const SCHEMA2 = `
 CREATE TABLE IF NOT EXISTS pacientes_medicos (
   paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER NOT NULL REFERENCES medicos(id),
-  motivo TEXT, atribuido_por INTEGER, atribuido_em TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY (paciente_id, medico_id));
+  motivo TEXT, atribuido_por INTEGER, atribuido_em TEXT DEFAULT (agora()), ordem INTEGER GENERATED BY DEFAULT AS IDENTITY, PRIMARY KEY (paciente_id, medico_id));
 CREATE INDEX IF NOT EXISTS idx_pm_med ON pacientes_medicos(medico_id);
 CREATE TABLE IF NOT EXISTS ivas (
-  id INTEGER PRIMARY KEY, taxa REAL NOT NULL, descricao TEXT, regiao TEXT DEFAULT 'PT', codigo TEXT DEFAULT 'NOR',
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, taxa DOUBLE PRECISION NOT NULL, descricao TEXT, regiao TEXT DEFAULT 'PT', codigo TEXT DEFAULT 'NOR',
   isencao_cod TEXT, isencao_motivo TEXT, ativo INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS bloqueios (
-  id INTEGER PRIMARY KEY, medico_id INTEGER REFERENCES medicos(id), inicio TEXT NOT NULL, fim TEXT NOT NULL,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, medico_id INTEGER REFERENCES medicos(id), inicio TEXT NOT NULL, fim TEXT NOT NULL,
   tipo TEXT DEFAULT 'ausencia', motivo TEXT, criado_por INTEGER);
 CREATE TABLE IF NOT EXISTS lista_espera (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER,
-  servico_id INTEGER, preferencia TEXT, notas TEXT, estado TEXT DEFAULT 'aguarda', criado_em TEXT DEFAULT (datetime('now','localtime')));
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, medico_id INTEGER,
+  servico_id INTEGER, preferencia TEXT, notas TEXT, estado TEXT DEFAULT 'aguarda', criado_em TEXT DEFAULT (agora()));
 CREATE TABLE IF NOT EXISTS anamnese_perguntas (
-  id INTEGER PRIMARY KEY, texto TEXT NOT NULL, tipo TEXT NOT NULL DEFAULT 'sn', opcoes TEXT,
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, texto TEXT NOT NULL, tipo TEXT NOT NULL DEFAULT 'sn', opcoes TEXT,
   alerta INTEGER DEFAULT 0, ordem INTEGER DEFAULT 0, ativo INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS anamnese_respostas (
   paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, pergunta_id INTEGER REFERENCES anamnese_perguntas(id),
   valor TEXT, PRIMARY KEY (paciente_id, pergunta_id));
 CREATE TABLE IF NOT EXISTS anexos (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER NOT NULL REFERENCES pacientes(id), nome_original TEXT, ficheiro TEXT NOT NULL, mime TEXT,
-  tamanho INTEGER, categoria TEXT, descricao TEXT, dente TEXT, data TEXT, criado_por INTEGER, criado_em TEXT DEFAULT (datetime('now','localtime')));
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER NOT NULL REFERENCES pacientes(id), nome_original TEXT, ficheiro TEXT NOT NULL, mime TEXT,
+  tamanho INTEGER, categoria TEXT, descricao TEXT, dente TEXT, data TEXT, criado_por INTEGER, criado_em TEXT DEFAULT (agora()));
 CREATE TABLE IF NOT EXISTS perio_exames (
-  id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, data TEXT NOT NULL,
-  medico_id INTEGER, dados TEXT NOT NULL, notas TEXT, criado_em TEXT DEFAULT (datetime('now','localtime')));
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, data TEXT NOT NULL,
+  medico_id INTEGER, dados TEXT NOT NULL, notas TEXT, criado_em TEXT DEFAULT (agora()));
 CREATE TABLE IF NOT EXISTS series_fiscais (
-  id INTEGER PRIMARY KEY, tipo_doc TEXT NOT NULL, identificador TEXT NOT NULL COLLATE NOCASE, ambiente TEXT NOT NULL DEFAULT 'preparacao',
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tipo_doc TEXT NOT NULL, identificador TEXT NOT NULL, ambiente TEXT NOT NULL DEFAULT 'preparacao',
   tipo_serie TEXT NOT NULL DEFAULT 'N', classe TEXT NOT NULL, codigo_validacao TEXT, num_inicial INTEGER DEFAULT 1, data_prevista TEXT,
   estado TEXT NOT NULL DEFAULT 'A', ultimo INTEGER DEFAULT 0, ultimo_hash TEXT, ultimo_system_entry TEXT,
-  criado_em TEXT DEFAULT (datetime('now','localtime')), criado_por INTEGER, UNIQUE(tipo_doc, identificador));
+  criado_em TEXT DEFAULT (agora()), criado_por INTEGER);
+-- os identificadores das séries não distinguem maiúsculas de minúsculas
+CREATE UNIQUE INDEX IF NOT EXISTS idx_serie_ident ON series_fiscais(tipo_doc, lower(identificador));
 CREATE TABLE IF NOT EXISTS fiscal_eventos (
-  id INTEGER PRIMARY KEY, quando TEXT DEFAULT (datetime('now','localtime')), user_id INTEGER, tipo TEXT NOT NULL, detalhe TEXT);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, quando TEXT DEFAULT (agora()), user_id INTEGER, tipo TEXT NOT NULL, detalhe TEXT);
 -- cobrança: quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato (documento_id NULL: o adiantamento cobriu o ato inteiro)
 CREATE TABLE IF NOT EXISTS adiantamento_abates (
-  id INTEGER PRIMARY KEY, adiantamento_id INTEGER NOT NULL, documento_id INTEGER, tratamento_id INTEGER NOT NULL, valor REAL NOT NULL);
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, adiantamento_id INTEGER NOT NULL, documento_id INTEGER, tratamento_id INTEGER NOT NULL, valor DOUBLE PRECISION NOT NULL);
 -- terceiros pagadores: a parte de cada ato que cabe à entidade. fatura_id NULL: "a faturar à entidade" (nasce com a fatura do paciente, documento_id);
 -- fatura_id preenchido: o ato saiu nessa fatura à entidade. Só leva inserções (cobranca.js).
 CREATE TABLE IF NOT EXISTS entidade_atos (
-  id INTEGER PRIMARY KEY, entidade_id INTEGER NOT NULL, tratamento_id INTEGER NOT NULL, documento_id INTEGER, fatura_id INTEGER, valor REAL NOT NULL,
-  criado_em TEXT DEFAULT (datetime('now','localtime')));
-`);
-// documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
-const colunasDoc = () => db.prepare('PRAGMA table_info(documentos)').all().map(c => c.name);
-const fiscalNovo = !colunasDoc().includes('legado');
-if (anamneseNova) {
-  const ins = db.prepare("INSERT INTO anamnese_perguntas (texto, tipo, alerta, ordem) VALUES (?, 'sn', 1, ?)");
-  ['Bifosfonatos', 'Problemas de coagulação', 'Próteses articulares', 'Epilepsia'].forEach((t, i) => ins.run(t, (i + 1) * 10));
-}
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, entidade_id INTEGER NOT NULL, tratamento_id INTEGER NOT NULL, documento_id INTEGER, fatura_id INTEGER, valor DOUBLE PRECISION NOT NULL,
+  criado_em TEXT DEFAULT (agora()));
+`;
 
 // migrações simples (colunas novas) para bases de dados criadas por versões anteriores
 const MIGRACOES = [
@@ -231,7 +300,7 @@ const MIGRACOES = [
   'ALTER TABLE users ADD COLUMN trocar_pw INTEGER DEFAULT 0',
   // faturação certificada (docs/spec-faturacao-certificada.md §2)
   ...["serie_id INTEGER", "seq INTEGER", "hash TEXT", "hash_control TEXT", "system_entry_date TEXT", "atcud TEXT", "qr TEXT", "ambiente TEXT", "legado INTEGER DEFAULT 0", "cliente_nome TEXT", "cliente_nif TEXT", "cliente_morada TEXT", "cliente_cp TEXT", "cliente_localidade TEXT", "cliente_pais TEXT", "data_prestacao TEXT", "origem TEXT", "estado_em TEXT", "estado_por INTEGER", "estado_motivo TEXT", "impressoes INTEGER DEFAULT 0", "formacao INTEGER DEFAULT 0"].map(c => 'ALTER TABLE documentos ADD COLUMN ' + c),
-  ...["produto_codigo TEXT", "unidade TEXT DEFAULT 'UN'", "iva_codigo TEXT", "desconto_valor REAL DEFAULT 0", "oferta_motivo TEXT", "ref_documento TEXT", "ref_motivo TEXT"].map(c => 'ALTER TABLE documento_linhas ADD COLUMN ' + c),
+  ...["produto_codigo TEXT", "unidade TEXT DEFAULT 'UN'", "iva_codigo TEXT", "desconto_valor DOUBLE PRECISION DEFAULT 0", "oferta_motivo TEXT", "ref_documento TEXT", "ref_motivo TEXT"].map(c => 'ALTER TABLE documento_linhas ADD COLUMN ' + c),
   ...["mecanismo TEXT"].map(c => 'ALTER TABLE pagamentos ADD COLUMN ' + c),
   ...["oferta_motivo TEXT", "oferta_por INTEGER", "oferta_em TEXT"].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
   ...["documento_id INTEGER"].map(c => 'ALTER TABLE orcamentos ADD COLUMN ' + c),
@@ -242,7 +311,7 @@ const MIGRACOES = [
   'ALTER TABLE documentos ADD COLUMN emitente TEXT',
   'ALTER TABLE documento_linhas ADD COLUMN regiao TEXT',
   // terceiros pagadores: parte do preço paga pela entidade (0 = só o desconto comercial de sempre) e a morada para a fatura à entidade
-  ...["comparticipacao_pct REAL DEFAULT 0", "morada TEXT", "cod_postal TEXT", "localidade TEXT"].map(c => 'ALTER TABLE entidades ADD COLUMN ' + c),
+  ...["comparticipacao_pct DOUBLE PRECISION DEFAULT 0", "morada TEXT", "cod_postal TEXT", "localidade TEXT"].map(c => 'ALTER TABLE entidades ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -253,59 +322,51 @@ const ESTADOS_BASE = [
 // cores antigas (arco-íris) → novas, só onde o administrador não as mudou
 const CORES_ANTIGAS = { Marcada: '#38bdf8', Confirmada: '#7c3aed', 'A Confirmar': '#c084fc', Presente: '#16a34a', 'Em consulta': '#0d9488',
   Urgente: '#22d3ee', Desmarcada: '#92400e', Cancelada: '#f97316', Atrasada: '#eab308', Faturada: '#111827' };
-for (const sql of MIGRACOES) {
-  try { db.exec(sql); } catch { /* coluna já existe */ }
-}
-if (fiscalNovo) db.exec('UPDATE documentos SET legado=1');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_serie_seq ON documentos(serie_id, seq) WHERE serie_id IS NOT NULL');
 
 // Imutabilidade (Portaria 363/2010, art. 3.º): um documento emitido não se altera nem se apaga, nem por SQL direto.
 // Passa só a anulação (emitido → anulado, com os campos de estado) e o contador de impressões. 'emissao' é o estado
 // transitório dentro da transação de fiscal.emitir (cabeçalho, linhas, fecho). Os legados não têm triggers.
-// Recriados em cada arranque: a lista de colunas protegidas é "todas menos as permitidas".
+// As colunas protegidas são "todas menos as permitidas" (compara-se a linha inteira em jsonb): uma coluna nova fica protegida sem mexer aqui.
 function triggersFiscais() {
-  const livres = ['estado', 'estado_em', 'estado_por', 'estado_motivo', 'impressoes'];
-  const iguais = colunasDoc().filter(c => !livres.includes(c)).map(c => `NEW.${c} IS OLD.${c}`).join(' AND ');
-  const aberto = id => `(SELECT legado IS NOT 1 AND estado<>'emissao' FROM documentos WHERE id=${id})`;
-  const aborta = "BEGIN SELECT RAISE(ABORT, 'Documento emitido: não pode ser alterado nem apagado'); END";
-  db.exec(`
-    DROP TRIGGER IF EXISTS fiscal_doc_upd; DROP TRIGGER IF EXISTS fiscal_doc_del;
-    DROP TRIGGER IF EXISTS fiscal_lin_ins; DROP TRIGGER IF EXISTS fiscal_lin_upd; DROP TRIGGER IF EXISTS fiscal_lin_del;
-    CREATE TRIGGER fiscal_doc_upd BEFORE UPDATE ON documentos WHEN OLD.legado IS NOT 1 AND OLD.estado<>'emissao' AND NOT (${iguais}
+  const livres = "ARRAY['estado','estado_em','estado_por','estado_motivo','impressoes']";
+  const DOC = 'Documento emitido: não pode ser alterado nem apagado';
+  const aberto = id => `(SELECT legado IS DISTINCT FROM 1 AND estado<>'emissao' FROM documentos WHERE id=${id})`;
+  const fiscal = id => `(SELECT legado IS DISTINCT FROM 1 FROM documentos WHERE id=${id})`;
+  // [nome, tabela, evento, condição (plpgsql; vazia = sempre), mensagem]
+  const T = [
+    ['fiscal_doc_upd', 'documentos', 'UPDATE', `OLD.legado IS DISTINCT FROM 1 AND OLD.estado<>'emissao' AND NOT ((to_jsonb(NEW) - ${livres}) = (to_jsonb(OLD) - ${livres})
       AND COALESCE(NEW.impressoes,0) >= COALESCE(OLD.impressoes,0)
-      AND ((NEW.estado IS OLD.estado AND NEW.estado_em IS OLD.estado_em AND NEW.estado_por IS OLD.estado_por AND NEW.estado_motivo IS OLD.estado_motivo)
-        OR (OLD.estado='emitido' AND NEW.estado='anulado'))) ${aborta};
-    CREATE TRIGGER fiscal_doc_del BEFORE DELETE ON documentos WHEN OLD.legado IS NOT 1 ${aborta};
-    CREATE TRIGGER fiscal_lin_ins BEFORE INSERT ON documento_linhas WHEN ${aberto('NEW.documento_id')} ${aborta};
-    CREATE TRIGGER fiscal_lin_upd BEFORE UPDATE ON documento_linhas WHEN ${aberto('OLD.documento_id')} OR ${aberto('NEW.documento_id')} ${aborta};
-    CREATE TRIGGER fiscal_lin_del BEFORE DELETE ON documento_linhas WHEN (SELECT legado IS NOT 1 FROM documentos WHERE id=OLD.documento_id) ${aborta};`);
-  // Tabelas de apoio: pagamentos de documentos certificados (só passam de ativo a anulado), contador e código das séries, registo fiscal.
-  // adiantamento_abates só leva inserções: desfazer um abate é inserir o simétrico (valor negativo), ver cobranca.js.
-  const pagFiscal = id => `(SELECT legado IS NOT 1 FROM documentos WHERE id=${id})`;
-  const msg = t => `BEGIN SELECT RAISE(ABORT, '${t}'); END`;
-  const colsPag = db.prepare('PRAGMA table_info(pagamentos)').all().map(c => c.name).filter(c => c !== 'estado').map(c => `NEW.${c} IS OLD.${c}`).join(' AND ');
-  db.exec(`
-    DROP TRIGGER IF EXISTS fiscal_pag_upd; DROP TRIGGER IF EXISTS fiscal_pag_del; DROP TRIGGER IF EXISTS fiscal_serie_upd;
-    DROP TRIGGER IF EXISTS fiscal_ev_upd; DROP TRIGGER IF EXISTS fiscal_ev_del;
-    DROP TRIGGER IF EXISTS fiscal_abate_upd; DROP TRIGGER IF EXISTS fiscal_abate_del;
-    DROP TRIGGER IF EXISTS fiscal_entato_upd; DROP TRIGGER IF EXISTS fiscal_entato_del;
-    CREATE TRIGGER fiscal_pag_upd BEFORE UPDATE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')}
-      AND NOT (${colsPag} AND (NEW.estado IS OLD.estado OR (OLD.estado='ativo' AND NEW.estado='anulado'))) ${msg('Pagamento registado: só pode ser anulado com o documento')};
-    CREATE TRIGGER fiscal_pag_del BEFORE DELETE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')} ${msg('Pagamento registado: não pode ser apagado')};
-    CREATE TRIGGER fiscal_serie_upd BEFORE UPDATE ON series_fiscais WHEN NEW.ultimo < OLD.ultimo
-      OR (NEW.codigo_validacao IS NOT OLD.codigo_validacao AND EXISTS (SELECT 1 FROM documentos WHERE serie_id=OLD.id))
-      ${msg('Série fiscal: o último número não recua e o código de validação não muda depois do primeiro documento')};
-    CREATE TRIGGER fiscal_ev_upd BEFORE UPDATE ON fiscal_eventos ${msg('O registo fiscal não se altera')};
-    CREATE TRIGGER fiscal_ev_del BEFORE DELETE ON fiscal_eventos ${msg('O registo fiscal não se apaga')};
-    CREATE TRIGGER fiscal_abate_upd BEFORE UPDATE ON adiantamento_abates ${msg('Abate de adiantamento: não se altera (insere-se o simétrico)')};
-    CREATE TRIGGER fiscal_abate_del BEFORE DELETE ON adiantamento_abates ${msg('Abate de adiantamento: não se apaga (insere-se o simétrico)')};
-    CREATE TRIGGER fiscal_entato_upd BEFORE UPDATE ON entidade_atos ${msg('Comparticipação da entidade: o registo não se altera')};
-    CREATE TRIGGER fiscal_entato_del BEFORE DELETE ON entidade_atos ${msg('Comparticipação da entidade: o registo não se apaga')};`);
+      AND ((NEW.estado IS NOT DISTINCT FROM OLD.estado AND NEW.estado_em IS NOT DISTINCT FROM OLD.estado_em AND NEW.estado_por IS NOT DISTINCT FROM OLD.estado_por
+          AND NEW.estado_motivo IS NOT DISTINCT FROM OLD.estado_motivo) OR (OLD.estado='emitido' AND NEW.estado='anulado')))`, DOC],
+    ['fiscal_doc_del', 'documentos', 'DELETE', 'OLD.legado IS DISTINCT FROM 1', DOC],
+    ['fiscal_lin_ins', 'documento_linhas', 'INSERT', aberto('NEW.documento_id'), DOC],
+    ['fiscal_lin_upd', 'documento_linhas', 'UPDATE', `${aberto('OLD.documento_id')} OR ${aberto('NEW.documento_id')}`, DOC],
+    ['fiscal_lin_del', 'documento_linhas', 'DELETE', fiscal('OLD.documento_id'), DOC],
+    // Tabelas de apoio: pagamentos de documentos certificados (só passam de ativo a anulado), contador e código das séries, registo fiscal.
+    // adiantamento_abates só leva inserções: desfazer um abate é inserir o simétrico (valor negativo), ver cobranca.js.
+    ['fiscal_pag_upd', 'pagamentos', 'UPDATE', `${fiscal('OLD.recibo_id')} AND NOT ((to_jsonb(NEW) - 'estado') = (to_jsonb(OLD) - 'estado')
+      AND (NEW.estado IS NOT DISTINCT FROM OLD.estado OR (OLD.estado='ativo' AND NEW.estado='anulado')))`, 'Pagamento registado: só pode ser anulado com o documento'],
+    ['fiscal_pag_del', 'pagamentos', 'DELETE', fiscal('OLD.recibo_id'), 'Pagamento registado: não pode ser apagado'],
+    ['fiscal_serie_upd', 'series_fiscais', 'UPDATE', `NEW.ultimo < OLD.ultimo
+      OR (NEW.codigo_validacao IS DISTINCT FROM OLD.codigo_validacao AND EXISTS (SELECT 1 FROM documentos WHERE serie_id=OLD.id))`,
+    'Série fiscal: o último número não recua e o código de validação não muda depois do primeiro documento'],
+    ['fiscal_ev_upd', 'fiscal_eventos', 'UPDATE', '', 'O registo fiscal não se altera'],
+    ['fiscal_ev_del', 'fiscal_eventos', 'DELETE', '', 'O registo fiscal não se apaga'],
+    ['fiscal_abate_upd', 'adiantamento_abates', 'UPDATE', '', 'Abate de adiantamento: não se altera (insere-se o simétrico)'],
+    ['fiscal_abate_del', 'adiantamento_abates', 'DELETE', '', 'Abate de adiantamento: não se apaga (insere-se o simétrico)'],
+    ['fiscal_entato_upd', 'entidade_atos', 'UPDATE', '', 'Comparticipação da entidade: o registo não se altera'],
+    ['fiscal_entato_del', 'entidade_atos', 'DELETE', '', 'Comparticipação da entidade: o registo não se apaga'],
+  ];
+  db.exec(T.map(([nome, tabela, evento, cond, msg]) => `
+    CREATE OR REPLACE FUNCTION ${nome}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+      IF ${cond || 'TRUE'} THEN RAISE EXCEPTION '${msg}'; END IF;
+      RETURN ${evento === 'DELETE' ? 'OLD' : 'NEW'}; END $f$;
+    DROP TRIGGER IF EXISTS ${nome} ON ${tabela};
+    CREATE TRIGGER ${nome} BEFORE ${evento} ON ${tabela} FOR EACH ROW EXECUTE FUNCTION ${nome}();`).join(''));
 }
-triggersFiscais();
-for (const [n, c] of ESTADOS_BASE) if (CORES_ANTIGAS[n]) db.prepare('UPDATE estados SET cor=? WHERE nome=? AND lower(cor)=?').run(c, n, CORES_ANTIGAS[n]);
 // índices: sem eles cada pesquisa por paciente percorre a tabela toda
-db.exec(`
+const INDICES = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_serie_seq ON documentos(serie_id, seq) WHERE serie_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_doc_pac ON documentos(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_doc_ref ON documentos(ref_documento_id);
 CREATE INDEX IF NOT EXISTS idx_pag_pac ON pagamentos(paciente_id);
@@ -327,7 +388,7 @@ CREATE INDEX IF NOT EXISTS idx_pac_num ON pacientes(numero);
 CREATE INDEX IF NOT EXISTS idx_pac_nif ON pacientes(nif);
 CREATE INDEX IF NOT EXISTS idx_anx_pac ON anexos(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_perio_pac ON perio_exames(paciente_id);
-`);
+`;
 
 // tabela de IVA (Portugal continental e regiões autónomas) com motivos de isenção
 const ISENCOES = [
@@ -344,7 +405,8 @@ const ISENCOES = [
   ['M42', 'IVA - autoliquidação (Decreto-Lei n.º 21/2007, de 29 de janeiro)'], ['M43', 'IVA - autoliquidação (Decreto-Lei n.º 362/99, de 16 de setembro)'],
   ['M99', 'Não sujeito ou não tributado'],
 ];
-if (db.prepare('SELECT COUNT(*) c FROM ivas').get().c === 0) {
+function seedIvas() {
+  if (get('SELECT COUNT(*) c FROM ivas').c > 0) return;
   const ins = db.prepare('INSERT INTO ivas (taxa, descricao, regiao, codigo, isencao_cod, isencao_motivo) VALUES (?,?,?,?,?,?)');
   ins.run(0, 'Isento (art. 9.º CIVA)', 'PT', 'ISE', 'M07', 'Isento artigo 9.º do CIVA');
   ins.run(6, 'Taxa reduzida', 'PT', 'RED', null, null);
@@ -368,21 +430,6 @@ function checkPassword(pw, stored) {
   if (!salt || !h) return false;
   const c = crypto.scryptSync(pw, salt, 32);
   return crypto.timingSafeEqual(c, Buffer.from(h, 'hex'));
-}
-
-function all(sql, ...p) { return db.prepare(sql).all(...p); }
-function get(sql, ...p) { return db.prepare(sql).get(...p); }
-function run(sql, ...p) { return db.prepare(sql).run(...p); }
-
-// aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
-const aposCommit = [];
-function tx(fn) {
-  db.exec('BEGIN');
-  let r;
-  try { r = fn(); db.exec('COMMIT'); }
-  catch (e) { aposCommit.length = 0; db.exec('ROLLBACK'); throw e; }
-  for (const f of aposCommit.splice(0)) f();
-  return r;
 }
 
 function seed() {
@@ -602,43 +649,102 @@ function seedDemo() {
     iso(hoje), addDays(iso(hoje), 7));
 }
 
-const baseNova = !get('SELECT 1 FROM users'); // dados de demonstração acabados de criar: não são uma migração
-seed();
-// atribuições médico↔paciente: semeiam-se os pares que já existem em todos os registos com médico, uma só vez (marca em config,
-// gravada na mesma transação: uma falha a meio volta a tentar no arranque seguinte). Uma base semeada pela 1.ª versão (sem a marca,
-// só fichas/marcações/tratamentos) recebe aqui as outras fontes sem repor o que a receção retirou entretanto: cada remoção fica no log.
-if (!get("SELECT 1 FROM config WHERE chave='atrib_seed_v2'")) tx(() => {
-  run(`INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo)
-    SELECT DISTINCT paciente_id, medico_id, ? FROM (SELECT id paciente_id, medico_id FROM pacientes UNION SELECT paciente_id, medico_id FROM marcacoes
-      UNION SELECT paciente_id, medico_id FROM tratamentos UNION SELECT paciente_id, medico_id FROM lista_espera UNION SELECT paciente_id, medico_id FROM orcamentos
-      UNION SELECT paciente_id, medico_id FROM proteses UNION SELECT paciente_id, medico_id FROM notas_clinicas UNION SELECT paciente_id, medico_id FROM documentos) s
-    WHERE paciente_id IN (SELECT id FROM pacientes) AND medico_id IN (SELECT id FROM medicos)
-      AND 'paciente=' || paciente_id || ' medico=' || medico_id NOT IN (SELECT detalhe FROM logs WHERE acao='retirar médico')`, baseNova ? null : 'migração');
-  run("INSERT INTO config VALUES ('atrib_seed_v2', '1')");
-});
-// modelos de mensagem base (também em bases de dados antigas)
-{
-  const base = [
-    ['Confirmação de marcação', 'Marcação confirmada — {clinica}', 'Olá {primeiro_nome}, a sua consulta na {clinica} ficou marcada para {dia_semana}, {data} às {hora}, com {medico}. Se precisar de alterar, contacte {telefone_clinica}.'],
-    ['Lembrete de consulta', 'Lembrete: consulta {data} às {hora}', null],
-    ['Aniversário', 'Feliz aniversário!', null], ['Falta à consulta', 'Faltou à sua consulta', null],
-    ['Prótese pronta', 'O seu trabalho de prótese está pronto', null], ['Revisão anual', 'Está na altura da sua revisão', null],
-  ];
-  for (const [nome, assunto, texto] of base) {
-    const ex = get('SELECT id, assunto FROM sms_modelos WHERE nome=?', nome);
-    if (!ex && texto) run('INSERT INTO sms_modelos (nome, assunto, texto) VALUES (?,?,?)', nome, assunto, texto);
-    else if (ex && !ex.assunto) run('UPDATE sms_modelos SET assunto=? WHERE id=?', assunto, ex.id);
-  }
-  const defaults = { lembrete_auto: '0', lembrete_horas: '24', lembrete_canais: 'sms', confirmacao_auto: '0', confirmacao_canais: 'sms', smtp_seguranca: 'starttls', smtp_porta: '587', sms_indicativo: '351', sms_metodo: 'POST' };
-  for (const [k, v] of Object.entries(defaults)) run('INSERT OR IGNORE INTO config VALUES (?,?)', k, v);
-  const lem = get("SELECT id FROM sms_modelos WHERE nome='Lembrete de consulta'"), conf = get("SELECT id FROM sms_modelos WHERE nome='Confirmação de marcação'");
-  if (lem) run("INSERT OR IGNORE INTO config VALUES ('lembrete_modelo_id', ?)", String(lem.id));
-  if (conf) run("INSERT OR IGNORE INTO config VALUES ('confirmacao_modelo_id', ?)", String(conf.id));
+// ---------- cópia de segurança lógica ----------
+// exportar: um ficheiro SQL com os dados de todas as tabelas (pela ordem em que foram criadas: respeita as chaves estrangeiras).
+// Repor: pôr o ficheiro como DATA_DIR/clinica.sql numa instalação ainda sem dados; o arranque carrega-o em vez dos dados iniciais.
+const F_REPOR = path.join(DATA_DIR, 'clinica.sql');
+const tabelas = () => all("SELECT c.relname t FROM pg_class c WHERE c.relkind='r' AND c.relnamespace='public'::regnamespace ORDER BY c.oid").map(r => r.t);
+// colunas de uma tabela, com a forma do antigo PRAGMA table_info: { name, type, notnull, dflt_value, pk, identidade }
+const colunas = t => all(`SELECT c.column_name "name", c.data_type "type", (c.is_nullable='NO')::int notnull, c.column_default dflt_value, (c.is_identity='YES')::int identidade,
+    COALESCE((SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.table_constraints tc ON tc.constraint_name=k.constraint_name AND tc.table_name=k.table_name
+      WHERE tc.constraint_type='PRIMARY KEY' AND k.table_schema='public' AND k.table_name=c.table_name AND k.column_name=c.column_name), 0) pk
+  FROM information_schema.columns c WHERE c.table_schema='public' AND c.table_name=? ORDER BY c.ordinal_position`, t);
+const literal = v => v == null ? 'NULL' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'";
+function exportar(ficheiro) {
+  const fd = fs.openSync(ficheiro, 'w', 0o600);
+  try {
+    tx(() => { // dentro de uma transação: o que se lê é coerente entre tabelas
+      for (const t of tabelas()) {
+        const cc = colunas(t), cols = cc.map(c => c.name), LOTE = 500;
+        for (let de = 0; ; de += LOTE) {
+          const linhas = all(`SELECT ${cols.join(',')} FROM ${t} ORDER BY 1${cols.length > 1 ? ', 2' : ''} LIMIT ${LOTE} OFFSET ${de}`);
+          // uma instrução por linha do ficheiro (as mudanças de linha dos dados vão como E'\n'): repor é correr linha a linha
+          if (linhas.length) fs.writeSync(fd, `INSERT INTO ${t} (${cols.join(',')}) VALUES ${linhas.map(l => '(' + cols.map(c => literal(l[c])).join(',') + ')').join(',')};`.replace(/\r/g, "'||chr(13)||'").replace(/\n/g, "'||chr(10)||'") + '\n');
+          if (linhas.length < LOTE) break;
+        }
+        for (const { name: c } of cc.filter(c => c.identidade)) fs.writeSync(fd, `SELECT setval(pg_get_serial_sequence('${t}','${c}'), COALESCE((SELECT MAX(${c}) FROM ${t}), 0) + 1, false);\n`);
+      }
+    });
+  } finally { fs.closeSync(fd); }
 }
-// atalhos iniciais no odontograma (só quando ainda não há nenhum definido)
-if (!get("SELECT valor FROM config WHERE chave='atalhos_iniciais'")) {
-  run("UPDATE servicos SET atalho=1 WHERE codigo IN ('C001','H001','R001','R002','E001','X001','D002','P001')");
-  run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
+function repor() {
+  tx(() => {
+    for (const linha of fs.readFileSync(F_REPOR, 'utf8').split('\n')) if (linha) db.exec(linha);
+  });
+  fs.renameSync(F_REPOR, F_REPOR + '.reposto');
+}
+
+// ---------- esquema, migrações e dados iniciais ----------
+// Só correm quando o esquema gravado não é o deste código (base nova, versão anterior): um arranque normal não paga dezenas de CREATE/ALTER.
+// A versão é o resumo do próprio código do esquema: mudar uma tabela, uma migração ou um trigger muda-a sem ninguém ter de se lembrar.
+const VERSAO = crypto.createHash('sha1').update([SCHEMA, SCHEMA2, INDICES, ...MIGRACOES, triggersFiscais, seed].join('\n')).digest('hex').slice(0, 12);
+const versaoBD = (() => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } })(); // sem tabela config: base vazia
+if (versaoBD !== VERSAO) {
+  const existe = (t, c) => !!get("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?", t, c);
+  // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
+  const anamneseNova = !existe('anamnese_perguntas', 'id');
+  // documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
+  const fiscalNovo = !existe('documentos', 'legado');
+  db.exec([SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n'));
+  if (!get('SELECT 1 FROM users') && fs.existsSync(F_REPOR)) repor();
+  if (fiscalNovo) db.exec('UPDATE documentos SET legado=1');
+  if (anamneseNova && !get('SELECT 1 FROM anamnese_perguntas')) {
+    ['Bifosfonatos', 'Problemas de coagulação', 'Próteses articulares', 'Epilepsia'].forEach((t, i) => run("INSERT INTO anamnese_perguntas (texto, tipo, alerta, ordem) VALUES (?, 'sn', 1, ?)", t, (i + 1) * 10));
+  }
+  triggersFiscais();
+  for (const [n, c] of ESTADOS_BASE) if (CORES_ANTIGAS[n]) run('UPDATE estados SET cor=? WHERE nome=? AND lower(cor)=?', c, n, CORES_ANTIGAS[n]);
+  seedIvas();
+  const baseNova = !get('SELECT 1 FROM users'); // dados de demonstração acabados de criar: não são uma migração
+  seed();
+  // atribuições médico↔paciente: semeiam-se os pares que já existem em todos os registos com médico, uma só vez (marca em config,
+  // gravada na mesma transação: uma falha a meio volta a tentar no arranque seguinte). Uma base semeada pela 1.ª versão (sem a marca,
+  // só fichas/marcações/tratamentos) recebe aqui as outras fontes sem repor o que a receção retirou entretanto: cada remoção fica no log.
+  if (!get("SELECT 1 FROM config WHERE chave='atrib_seed_v2'")) tx(() => {
+    run(`INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo)
+      SELECT DISTINCT paciente_id, medico_id, ?::text FROM (SELECT id paciente_id, medico_id FROM pacientes UNION SELECT paciente_id, medico_id FROM marcacoes
+        UNION SELECT paciente_id, medico_id FROM tratamentos UNION SELECT paciente_id, medico_id FROM lista_espera UNION SELECT paciente_id, medico_id FROM orcamentos
+        UNION SELECT paciente_id, medico_id FROM proteses UNION SELECT paciente_id, medico_id FROM notas_clinicas UNION SELECT paciente_id, medico_id FROM documentos) s
+      WHERE paciente_id IN (SELECT id FROM pacientes) AND medico_id IN (SELECT id FROM medicos)
+        AND 'paciente=' || paciente_id || ' medico=' || medico_id NOT IN (SELECT detalhe FROM logs WHERE acao='retirar médico')
+      ORDER BY 1, 2 ON CONFLICT DO NOTHING`, baseNova ? null : 'migração');
+    run("INSERT INTO config VALUES ('atrib_seed_v2', '1')");
+  });
+  // modelos de mensagem base (também em bases de dados antigas)
+  {
+    const base = [
+      ['Confirmação de marcação', 'Marcação confirmada — {clinica}', 'Olá {primeiro_nome}, a sua consulta na {clinica} ficou marcada para {dia_semana}, {data} às {hora}, com {medico}. Se precisar de alterar, contacte {telefone_clinica}.'],
+      ['Lembrete de consulta', 'Lembrete: consulta {data} às {hora}', null],
+      ['Aniversário', 'Feliz aniversário!', null], ['Falta à consulta', 'Faltou à sua consulta', null],
+      ['Prótese pronta', 'O seu trabalho de prótese está pronto', null], ['Revisão anual', 'Está na altura da sua revisão', null],
+    ];
+    for (const [nome, assunto, texto] of base) {
+      const ex = get('SELECT id, assunto FROM sms_modelos WHERE nome=?', nome);
+      if (!ex && texto) run('INSERT INTO sms_modelos (nome, assunto, texto) VALUES (?,?,?)', nome, assunto, texto);
+      else if (ex && !ex.assunto) run('UPDATE sms_modelos SET assunto=? WHERE id=?', assunto, ex.id);
+    }
+    const defaults = { lembrete_auto: '0', lembrete_horas: '24', lembrete_canais: 'sms', confirmacao_auto: '0', confirmacao_canais: 'sms', smtp_seguranca: 'starttls', smtp_porta: '587', sms_indicativo: '351', sms_metodo: 'POST' };
+    for (const [k, v] of Object.entries(defaults)) run('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING', k, v);
+    const lem = get("SELECT id FROM sms_modelos WHERE nome='Lembrete de consulta'"), conf = get("SELECT id FROM sms_modelos WHERE nome='Confirmação de marcação'");
+    if (lem) run("INSERT INTO config VALUES ('lembrete_modelo_id', ?) ON CONFLICT DO NOTHING", String(lem.id));
+    if (conf) run("INSERT INTO config VALUES ('confirmacao_modelo_id', ?) ON CONFLICT DO NOTHING", String(conf.id));
+  }
+  // atalhos iniciais no odontograma (só quando ainda não há nenhum definido)
+  if (!get("SELECT valor FROM config WHERE chave='atalhos_iniciais'")) {
+    run("UPDATE servicos SET atalho=1 WHERE codigo IN ('C001','H001','R001','R002','E001','X001','D002','P001')");
+    run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
+  }
+
+  run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
 }
 
 for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
@@ -658,4 +764,4 @@ function log(userId, acao, detalhe) {
   try { run('INSERT INTO logs (user_id, acao, detalhe) VALUES (?,?,?)', userId || null, acao, detalhe || ''); } catch { /* ignore */ }
 }
 
-module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, all, get, run, tx, aposCommit, triggersFiscais, hashPassword, checkPassword, getConfig, log, addDays, validarNif };
+module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas, hashPassword, checkPassword, getConfig, log, addDays, validarNif };

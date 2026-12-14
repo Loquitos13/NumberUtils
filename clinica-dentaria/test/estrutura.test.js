@@ -25,8 +25,8 @@ const cliente = Object.fromEntries(JS_CLIENTE.map(f => [f, ler('public/js/' + f)
 const todoCliente = Object.values(cliente).join('\n');
 const server = ler('server.js');
 const bloco = (src, inicio, fim = '\n};') => { const i = src.indexOf(inicio); assert.ok(i >= 0, inicio); return src.slice(i, src.indexOf(fim, i) + fim.length); };
-const colunas = t => D.all(`PRAGMA table_info(${t})`).map(c => c.name);
-const tabelasBD = new Set(D.all("SELECT name FROM sqlite_master WHERE type='table'").map(r => r.name));
+const colunas = t => D.colunas(t).map(c => c.name);
+const tabelasBD = new Set(D.tabelas());
 
 // ---------- index.html e ficheiros do cliente ----------
 test('cada <script src> do index.html existe e cada ficheiro de public/js é carregado', () => {
@@ -43,22 +43,23 @@ test('cada ficheiro do cliente compila, e todos juntos não repetem declaraçõe
   assert.doesNotThrow(() => new vm.Script(scripts.map(s => fs.readFileSync(path.join(PUB, s), 'utf8')).join('\n;\n'), { filename: 'index.html' }));
 });
 
-test('cada módulo do servidor compila e só usa módulos do Node ou ficheiros locais', () => {
+test('cada módulo do servidor compila e só usa módulos do Node ou ficheiros locais (os drivers do Postgres, só na ponte db-worker.js)', () => {
   for (const f of SERVIDOR) {
     const src = ler(f);
     assert.doesNotThrow(() => new vm.Script(`(function (exports, require, module, __filename, __dirname) {${src}\n})`, { filename: f }), f);
     for (const [, mod] of src.matchAll(/require\('([^']+)'\)/g)) {
-      assert.ok(mod.startsWith('node:') || mod.startsWith('./'), `${f} requer ${mod}`);
+      assert.ok(mod.startsWith('node:') || mod.startsWith('./') || (f === 'db-worker.js' && mod === 'pg'), `${f} requer ${mod}`);
+      if (f !== 'db-worker.js') assert.doesNotMatch(src, /import\(/, `${f}: import()`);
       if (mod.startsWith('./')) assert.ok(fs.existsSync(path.join(RAIZ, mod + (mod.endsWith('.js') ? '' : '.js'))), `${f}: ${mod}`);
     }
   }
 });
 
-test('package.json sem dependências', () => {
+test('package.json: as únicas dependências são os dois drivers do Postgres', () => {
   const pkg = JSON.parse(ler('package.json'));
-  for (const k of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies']) assert.equal(pkg[k], undefined, k);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@electric-sql/pglite', 'pg']);
+  for (const k of ['devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies']) assert.equal(pkg[k], undefined, k);
   assert.equal(pkg.scripts.test, 'node --test');
-  assert.ok(!fs.existsSync(path.join(RAIZ, 'node_modules')) || fs.readdirSync(path.join(RAIZ, 'node_modules')).length === 0);
 });
 
 test('não há console.log esquecidos no cliente', () => {
@@ -81,7 +82,7 @@ test('cada coluna do CRUD genérico (TABLES) existe na tabela real', () => {
 test('cada tabela referida no SQL dos módulos do servidor existe', () => {
   const faltam = [];
   for (const f of SERVIDOR) {
-    for (const [, t] of ler(f).matchAll(/\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_]+)\b/g)) if (!tabelasBD.has(t) && t !== 'sqlite_master') faltam.push(`${f}: ${t}`);
+    for (const [, t] of ler(f).matchAll(/\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_]+)\b/g)) if (!tabelasBD.has(t) && !/^(pg_class|information_schema)$/.test(t)) faltam.push(`${f}: ${t}`);
   }
   assert.deepEqual([...new Set(faltam)], []);
 });
@@ -92,7 +93,7 @@ test('migrações são idempotentes: abrir a BD outra vez não falha nem duplica
   for (const [t, c] of migr) assert.ok(colunas(t).includes(c), `${t}.${c}`);
   const conta = d => Object.fromEntries(['users', 'ivas', 'sms_modelos', 'estados', 'feriados', 'servicos', 'config', 'anamnese_perguntas']
     .map(t => [t, d.get(`SELECT COUNT(*) n FROM ${t}`).n]));
-  const esquema = d => d.all("SELECT name, sql FROM sqlite_master ORDER BY name");
+  const esquema = d => [d.tabelas().map(t => [t, d.colunas(t)]), d.all("SELECT indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY 1"), d.all("SELECT tgname, pg_get_triggerdef(oid) def FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1")];
   const antes = [conta(D), esquema(D)];
   for (let i = 0; i < 2; i++) {
     delete require.cache[require.resolve('../db')];

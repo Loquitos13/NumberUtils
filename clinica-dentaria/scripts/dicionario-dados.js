@@ -1,5 +1,5 @@
 'use strict';
-// Gera docs/certificacao/dicionario-dados.md a partir do esquema real (sqlite_master, PRAGMA table_info, foreign_key_list, triggers).
+// Gera docs/certificacao/dicionario-dados.md a partir do esquema real (catálogo do Postgres: colunas, chaves estrangeiras, índices únicos, triggers).
 // As descrições vivem aqui; uma coluna nova numa tabela descrita sai "por descrever" e o script termina com erro até alguém a descrever.
 // Uso: node scripts/dicionario-dados.js   (test/dicionario.test.js falha se o ficheiro commitado estiver desatualizado)
 const fs = require('node:fs');
@@ -289,12 +289,12 @@ const ORDEM = ['documentos', 'documento_linhas', 'pagamentos', 'series_fiscais',
 // devolve { md, porDescrever: ['tabela.coluna', …] } a partir da base aberta por ../db (DATA_DIR tem de estar definido antes)
 function gerar() {
   const D = require('../db');
-  const tabelas = D.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(t => t.name);
+  const tabelas = D.tabelas().sort();
   const porDescrever = [];
   const cel = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ');
   const o = ['# Dicionário de dados', '',
-    'Ficheiro gerado por `node scripts/dicionario-dados.js` a partir do esquema da base de dados (SQLite, ficheiro `clinica.db`). Não o edite à mão: altere as descrições no script e volte a gerá-lo.',
-    '', 'Convenções: datas em texto `AAAA-MM-DD`; data e hora em `AAAA-MM-DDTHH:MM:SS` ou `AAAA-MM-DD HH:MM:SS`, hora local do servidor; valores em euros (REAL); `→ tabela.coluna` indica uma chave estrangeira; entre parênteses, o elemento correspondente do SAF-T (PT) 1.04_01.', ''];
+    'Ficheiro gerado por `node scripts/dicionario-dados.js` a partir do esquema da base de dados (Postgres). Não o edite à mão: altere as descrições no script e volte a gerá-lo.',
+    '', 'Convenções: datas em texto `AAAA-MM-DD`; data e hora em `AAAA-MM-DDTHH:MM:SS` ou `AAAA-MM-DD HH:MM:SS`, hora local do servidor; valores em euros (double precision); `→ tabela.coluna` indica uma chave estrangeira; entre parênteses, o elemento correspondente do SAF-T (PT) 1.04_01.', ''];
 
   o.push('## Tabelas de faturação e de apoio', '');
   const detalhadas = [...ORDEM.filter(t => tabelas.includes(t)), ...tabelas.filter(t => !ORDEM.includes(t) && (!T[t] || T[t][1]))];
@@ -302,13 +302,17 @@ function gerar() {
     const [desc, cols = {}] = T[t] || [];
     if (!desc) porDescrever.push(t);
     o.push(`### ${t}`, '', desc || `_${POR_DESCREVER}_`, '', '| Coluna | Tipo | Obrigatória | Omissão | Descrição |', '|---|---|---|---|---|');
-    const fks = Object.fromEntries(D.all(`PRAGMA foreign_key_list(${t})`).map(f => [f.from, `${f.table}.${f.to}`]));
-    for (const c of D.all(`PRAGMA table_info(${t})`)) {
+    const fks = Object.fromEntries(D.all(`SELECT k.column_name de, u.table_name || '.' || u.column_name para FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage k ON k.constraint_name=tc.constraint_name AND k.table_name=tc.table_name
+      JOIN information_schema.constraint_column_usage u ON u.constraint_name=tc.constraint_name
+      WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema='public' AND tc.table_name=?`, t).map(f => [f.de, f.para]));
+    for (const c of D.colunas(t)) {
       if (!cols[c.name]) porDescrever.push(`${t}.${c.name}`);
       const fk = fks[c.name] && !String(cols[c.name] || '').includes(`→ ${fks[c.name]}`) ? ` (→ ${fks[c.name]})` : '';
       o.push(`| \`${c.name}\`${c.pk ? ' (chave)' : ''} | ${c.type || ''} | ${c.notnull || c.pk ? 'sim' : ''} | ${c.dflt_value == null ? '' : '`' + cel(c.dflt_value) + '`'} | ${cel(cols[c.name] || `**${POR_DESCREVER}**`)}${fk} |`);
     }
-    const idx = D.all(`PRAGMA index_list(${t})`).filter(i => i.unique).map(i => D.all(`PRAGMA index_info(${i.name})`).map(x => x.name).join(', '));
+    const idx = D.all(`SELECT (SELECT string_agg(pg_get_indexdef(i.indexrelid, k, true), ', ' ORDER BY k) FROM generate_series(1, i.indnkeyatts) k) cols
+      FROM pg_index i WHERE i.indrelid=?::text::regclass AND i.indisunique AND NOT i.indisprimary ORDER BY i.indexrelid`, t).map(i => i.cols);
     if (idx.length) o.push('', 'Únicos: ' + idx.map(i => `(${i})`).join('; ') + '.');
     o.push('');
   }
@@ -322,7 +326,7 @@ function gerar() {
     fiscal_ev_upd: 'Qualquer UPDATE no registo de eventos fiscais.', fiscal_ev_del: 'Qualquer DELETE no registo de eventos fiscais.',
     fiscal_abate_upd: 'Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico).', fiscal_abate_del: 'Qualquer DELETE num abate de adiantamento.',
     fiscal_entato_upd: 'Qualquer UPDATE num registo de comparticipação de entidade.', fiscal_entato_del: 'Qualquer DELETE num registo de comparticipação de entidade.' };
-  for (const g of D.all("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' ORDER BY name")) {
+  for (const g of D.all('SELECT tgname "name", tgrelid::regclass::text tbl_name FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1')) {
     if (!QUANDO[g.name]) porDescrever.push(`trigger ${g.name}`);
     o.push(`| \`${g.name}\` | ${g.tbl_name} | ${QUANDO[g.name] || `**${POR_DESCREVER}**`} |`);
   }
@@ -330,7 +334,7 @@ function gerar() {
 
   o.push('## Outras tabelas (sem dados de faturação)', '', '| Tabela | Descrição | Colunas |', '|---|---|---|');
   for (const t of tabelas.filter(x => !detalhadas.includes(x))) {
-    o.push(`| \`${t}\` | ${cel(T[t][0])} | ${D.all(`PRAGMA table_info(${t})`).map(c => c.name).join(', ')} |`);
+    o.push(`| \`${t}\` | ${cel(T[t][0])} | ${D.colunas(t).map(c => c.name).join(', ')} |`);
   }
   o.push('');
   if (porDescrever.length) o.push(`> Por descrever: ${porDescrever.join(', ')}`, '');

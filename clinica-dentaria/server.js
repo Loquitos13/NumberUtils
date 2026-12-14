@@ -80,7 +80,7 @@ function currentUser(req) {
   const t = parseCookies(req).sid;
   if (!t) return null;
   const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw FROM sessions s JOIN users u ON u.id = s.user_id
-              WHERE s.token = ? AND u.ativo = 1 AND s.criado_em > datetime('now','localtime','-12 hours')`, t);
+              WHERE s.token = ? AND u.ativo = 1 AND s.criado_em > agora('-12 hours')`, t);
   return u ? { ...u, formacao: EM_FORMACAO.has(t) ? 1 : 0 } : null;
 }
 const EM_FORMACAO = new Set(); // sessões em modo de formação (só o admin liga; desliga-se ao reiniciar o servidor)
@@ -124,7 +124,7 @@ function pacientesDoPedido([r0, r1, r2_], id, q, body) {
 // Só a receção/admin atribuem médicos (decisão do dono). Regista no log só se for nova.
 const atribuiMedicos = u => ['admin', 'rececao'].includes(u.perfil);
 function atribuir(pid, mid, motivo, user) {
-  if (run('INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,?,?)', pid, mid, motivo || null, user.id).changes)
+  if (run('INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,?,?) ON CONFLICT DO NOTHING', pid, mid, motivo || null, user.id).changes)
     D.log(user.id, 'atribuir médico', `paciente=${pid} medico=${mid}${motivo ? ' motivo=' + motivo : ''}`);
 }
 // gravar um médico num paciente (marcação, médico assistente): a receção/admin atribuem-no;
@@ -137,7 +137,7 @@ function medicoNoPaciente(pid, mid, motivo, user, pedido) {
   throw Object.assign(new HttpError(409, `${/^Dra\b/.test(n) ? 'A' : 'O'} ${n} não tem este paciente atribuído. Peça à receção para ${pedido}.`), { codigo: 'medico_nao_atribuido' });
 }
 const medicosDoPaciente = pid => all(`SELECT pm.medico_id, md.nome, pm.motivo, pm.atribuido_em FROM pacientes_medicos pm JOIN medicos md ON md.id=pm.medico_id
-  WHERE pm.paciente_id=? ORDER BY pm.rowid`, pid);
+  WHERE pm.paciente_id=? ORDER BY pm.ordem`, pid);
 
 // ---------- CRUD genérico ----------
 // writable: colunas editáveis; admin: escrita apenas para administradores
@@ -328,11 +328,11 @@ function guardarMarcacao(id, body, user) {
   const libertaHorario = get(`SELECT 1 FROM estados WHERE id=? AND id IN ${inativas}`, m.estado_id);
   if (!body.forcar && !mesmoHorario && !libertaHorario) {
     // inicio >= dia anterior: a pesquisa usa o índice em vez de percorrer anos de agenda (uma consulta não dura mais de 24 h)
-    const c1 = get(`SELECT m.id, p.nome FROM marcacoes m JOIN pacientes p ON p.id=m.paciente_id WHERE m.medico_id=? AND m.inicio < ? AND m.inicio >= date(?, '-1 day') AND m.fim > ? AND m.id != ? AND m.estado_id NOT IN ${inativas}`,
+    const c1 = get(`SELECT m.id, p.nome FROM marcacoes m JOIN pacientes p ON p.id=m.paciente_id WHERE m.medico_id=? AND m.inicio < ? AND m.inicio >= to_char(?::text::timestamp - interval '1 day', 'YYYY-MM-DD') AND m.fim > ? AND m.id != ? AND m.estado_id NOT IN ${inativas}`,
       m.medico_id, m.fim, m.inicio, m.inicio, id || 0);
     if (c1) throw new HttpError(409, `O médico já tem uma marcação nesse horário (${c1.nome}).`);
     if (m.gabinete_id) {
-      const c2 = get(`SELECT m.id FROM marcacoes m WHERE m.gabinete_id=? AND m.inicio < ? AND m.inicio >= date(?, '-1 day') AND m.fim > ? AND m.id != ? AND m.estado_id NOT IN ${inativas}`,
+      const c2 = get(`SELECT m.id FROM marcacoes m WHERE m.gabinete_id=? AND m.inicio < ? AND m.inicio >= to_char(?::text::timestamp - interval '1 day', 'YYYY-MM-DD') AND m.fim > ? AND m.id != ? AND m.estado_id NOT IN ${inativas}`,
         m.gabinete_id, m.fim, m.inicio, m.inicio, id || 0);
       if (c2) throw new HttpError(409, 'O gabinete já está ocupado nesse horário.');
     }
@@ -678,7 +678,7 @@ function existencias(q) {
   if (arm !== null && !Number.isInteger(arm)) throw new HttpError(400, 'armazem_id inválido');
   const armFilter = arm !== null ? 'AND m.armazem_id = ?' : '';
   const rows = all(`SELECT p.*, COALESCE((SELECT SUM(${SINAL}) FROM movimentos_stock m WHERE m.produto_id=p.id ${armFilter}),0) qtd,
-    (SELECT MIN(validade) FROM (SELECT lote, validade, SUM(${SINAL}) s FROM movimentos_stock m WHERE m.produto_id=p.id AND validade IS NOT NULL ${armFilter} GROUP BY lote, validade HAVING s > 0)) prox_validade
+    (SELECT MIN(validade) FROM (SELECT lote, validade, SUM(${SINAL}) s FROM movimentos_stock m WHERE m.produto_id=p.id AND validade IS NOT NULL ${armFilter} GROUP BY lote, validade HAVING SUM(${SINAL}) > 0) x) prox_validade
     FROM produtos p WHERE p.ativo=1 ORDER BY p.nome`, ...(arm !== null ? [arm, arm] : []));
   const lim = D.addDays(today(), 60);
   for (const r of rows) {
@@ -693,7 +693,7 @@ function existencias(q) {
 }
 function lotes(pid) {
   return all(`SELECT m.lote, m.validade, a.nome armazem, m.armazem_id, SUM(${SINAL}) qtd FROM movimentos_stock m LEFT JOIN armazens a ON a.id=m.armazem_id
-    WHERE m.produto_id=? GROUP BY m.lote, m.validade, m.armazem_id HAVING qtd != 0 ORDER BY m.validade`, pid);
+    WHERE m.produto_id=? GROUP BY m.lote, m.validade, m.armazem_id, a.nome HAVING SUM(${SINAL}) != 0 ORDER BY m.validade`, pid);
 }
 
 // ---------- estatísticas ----------
@@ -782,7 +782,7 @@ async function enviarMensagens(body, user) {
           estado = 'enviado';
         } catch (e) { estado = 'erro'; erro = e.message; }
       }
-      run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id) VALUES (?,?,?,datetime('now','localtime'),?,?,?,?,?)",
+      run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id) VALUES (?,?,?,agora(),?,?,?,?,?)",
         p.id, destino, canal === 'email' ? `${assunto}\n\n${texto}` : texto, estado, user ? user.id : null, canal, erro, marcacao_id || null);
       out.push({ paciente_id: p.id, nome: p.nome, canal, destino, telefone: canal === 'sms' ? destino : '', texto, assunto, estado, erro });
     });
@@ -807,7 +807,7 @@ async function lembretesAutomaticos() {
     const ids = all(`SELECT m.id FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio > ? AND m.inicio <= ? AND m.lembrete_em IS NULL
       AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS')`, f(agoraD), f(lim)).map(r => r.id);
     for (const id of ids) {
-      run("UPDATE marcacoes SET lembrete_em=datetime('now','localtime') WHERE id=?", id);
+      run("UPDATE marcacoes SET lembrete_em=agora() WHERE id=?", id);
       await enviarMensagens({ modelo_id: Number(cfg.lembrete_modelo_id), canais, marcacao_ids: [id], enviar: true }, null);
     }
     if (ids.length) D.log(null, 'lembretes automáticos', `${ids.length} marcação(ões)`);
@@ -817,15 +817,14 @@ async function lembretesAutomaticos() {
 
 // ---------- backup ----------
 const setCfg = (k, v) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, String(v));
-// ZIP com clinica.db (cópia VACUUM INTO), as pastas anexos/ e fiscal/ (a chave de assinatura: sem ela a cópia não serve) e o logótipo da clínica.
+// ZIP com clinica.sql (os dados de todas as tabelas, D.exportar), as pastas anexos/ e fiscal/ (a chave de assinatura: sem ela a cópia não serve) e o logótipo da clínica.
 // antes(): corre com a cópia pronta, imediatamente antes de escrever (os cabeçalhos da resposta só saem quando já não há erro por dar)
 async function escreverCopia(out, antes) {
   // dentro de DATA_DIR e só legível pelo dono; nome aleatório (dois backups em simultâneo não colidem); apagada no fim
-  const tmp = path.join(D.DATA_DIR, `.clinica-backup-${crypto.randomBytes(6).toString('hex')}.db`);
+  const tmp = path.join(D.DATA_DIR, `.clinica-backup-${crypto.randomBytes(6).toString('hex')}.sql`);
   try {
-    D.db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
-    fs.chmodSync(tmp, 0o600);
-    const entradas = [{ nome: 'clinica.db', ficheiro: tmp }];
+    D.exportar(tmp);
+    const entradas = [{ nome: 'clinica.sql', ficheiro: tmp }];
     if (fs.existsSync(IMP.F_LOGO)) entradas.push({ nome: 'logo.png', ficheiro: IMP.F_LOGO });
     for (const pasta of ['anexos', 'fiscal']) {
       const dir = path.join(D.DATA_DIR, pasta);
@@ -911,7 +910,7 @@ function listagem(tipo, q, user) {
   if (restrito(user)) q.set('medico_id', user.medico_id ?? -1);
   const de = q.get('de') || today().slice(0, 8) + '01', ate = q.get('ate') || today(), ateF = ate + 'T23:59';
   const f = k => q.get(k) || null;
-  // listagens que percorrem todos os dias/marcações: o node:sqlite é síncrono e um intervalo enorme prende todos os postos
+  // listagens que percorrem todos os dias/marcações: a base de dados é síncrona e um intervalo enorme prende todos os postos
   const ateUmAno = () => { if (!((Date.parse(ate) - Date.parse(de)) / 864e5 <= 366)) throw new HttpError(400, 'Escolha um intervalo de datas válido, até 1 ano'); };
   const M = 'money', D_ = 'date', DT = 'dt', N = 'num';
   // ids vêm da query como texto: passa-os a número (uma expressão como COALESCE não tem afinidade e '3' ≠ 3)
@@ -961,7 +960,7 @@ function listagem(tipo, q, user) {
       // uma consulta para todo o intervalo (antes: duas por dia e por médico)
       const blAll = all('SELECT medico_id, inicio, fim FROM bloqueios WHERE inicio <= ? AND fim >= ?', ateF, de + 'T00:00');
       const mmPor = new Map();
-      for (const m of all(`SELECT medico_id, inicio, fim FROM marcacoes WHERE inicio >= ? AND inicio < date(?, '+1 day')
+      for (const m of all(`SELECT medico_id, inicio, fim FROM marcacoes WHERE inicio >= ? AND inicio < to_char(?::text::timestamp + interval '1 day', 'YYYY-MM-DD')
           AND estado_id NOT IN (SELECT id FROM estados WHERE categoria IN ('INATIVAS','FALTAS'))`, de, ate)) {
         const k = m.medico_id + '|' + m.inicio.slice(0, 10); if (!mmPor.has(k)) mmPor.set(k, []); mmPor.get(k).push(m);
       }
@@ -1112,9 +1111,9 @@ async function api(req, res, url) {
       D.log(null, 'login falhado', login.slice(0, 100)); throw new HttpError(401, 'Utilizador ou palavra-passe incorretos');
     }
     falhas.delete(ip); falhas.delete(conta); falhas.delete(conta + '|' + ip);
-    run("DELETE FROM sessions WHERE criado_em <= datetime('now','localtime','-12 hours')");
+    run("DELETE FROM sessions WHERE criado_em <= agora('-12 hours')");
     const token = crypto.randomBytes(24).toString('hex');
-    run("INSERT INTO sessions VALUES (?,?,datetime('now','localtime'))", token, u.id);
+    run("INSERT INTO sessions VALUES (?,?,agora())", token, u.id);
     D.log(u.id, 'login', '');
     return send(res, 200, { id: u.id, nome: u.nome, perfil: u.perfil, medico_id: u.medico_id, trocar_pw: u.trocar_pw },
       { 'Set-Cookie': `sid=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${60 * 60 * 12}${HTTPS || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : ''}` });
@@ -1152,7 +1151,7 @@ async function api(req, res, url) {
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
       if (Object.keys(body).some(k => /^(backup_|saft_|instalado_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
       // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
-      if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS NOT 1 LIMIT 1')) {
+      if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
       }
       for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
@@ -1161,7 +1160,7 @@ async function api(req, res, url) {
     case 'servicos-frequentes': {
       const mid = q.get('medico_id') ? Number(q.get('medico_id')) : null;
       if (mid !== null && !Number.isInteger(mid)) throw new HttpError(400, 'medico_id inválido');
-      return all(`SELECT servico_id, COUNT(*) n FROM tratamentos WHERE servico_id IS NOT NULL AND criado_em >= date('now','-365 days')
+      return all(`SELECT servico_id, COUNT(*) n FROM tratamentos WHERE servico_id IS NOT NULL AND criado_em >= substr(agora('-365 days'),1,10)
         ${mid !== null ? 'AND medico_id=?' : ''} GROUP BY servico_id ORDER BY n DESC LIMIT 12`, ...(mid !== null ? [mid] : []));
     }
     case 'lookups': // dados de referência para a interface
@@ -1235,7 +1234,7 @@ async function api(req, res, url) {
         const where = []; const params = [];
         if (s) {
           const like = `%${s}%`;
-          where.push('(p.nome LIKE ? OR p.nif LIKE ? OR p.telemovel LIKE ? OR p.telefone LIKE ? OR p.email LIKE ? OR CAST(p.numero AS TEXT) = ?)');
+          where.push('(p.nome ILIKE ? OR p.nif ILIKE ? OR p.telemovel ILIKE ? OR p.telefone ILIKE ? OR p.email ILIKE ? OR CAST(p.numero AS TEXT) = ?)');
           params.push(like, like, like, like, like, s);
         }
         if (q.get('ativos') !== '0') where.push('p.ativo=1');
@@ -1442,7 +1441,7 @@ async function api(req, res, url) {
           html: `<div style="font-family:Arial,sans-serif;font-size:13px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}<p>O documento ${escHtml(d.numero)} segue em anexo: abra o ficheiro para o ver ou imprimir.</p></div>`,
           anexos: [{ nome: `${String(d.numero).replace(/[^A-Za-z0-9._-]+/g, '_')}.html`, tipo: 'text/html; charset=utf-8', conteudo: IMP.documentoHtml(id) }] });
         IMP.contar(id);
-        run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal) VALUES (?,?,?,datetime('now','localtime'),'enviado',?,'email')", d.paciente_id, para, `${d.tipo_nome} ${d.numero} enviado por e-mail`, user.id);
+        run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal) VALUES (?,?,?,agora(),'enviado',?,'email')", d.paciente_id, para, `${d.tipo_nome} ${d.numero} enviado por e-mail`, user.id);
         D.log(user.id, 'enviar documento por e-mail', d.numero);
         return { ok: true, para };
       }
@@ -1490,8 +1489,8 @@ async function api(req, res, url) {
       const params = [], meus = soMeus(user, 'p.id', [], params).map(w => 'AND ' + w).join('');
       return all(`SELECT p.id, p.numero, p.nome, p.telemovel, p.email, p.sms_ok, u.ultima FROM pacientes p
         JOIN (SELECT m.paciente_id, MAX(m.inicio) ultima FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE e.categoria='REALIZADAS' GROUP BY m.paciente_id) u ON u.paciente_id=p.id
-        WHERE p.ativo=1 AND u.ultima < date('now','localtime','-1 year')
-          AND NOT EXISTS (SELECT 1 FROM marcacoes f LEFT JOIN estados fe ON fe.id=f.estado_id WHERE f.paciente_id=p.id AND f.inicio > datetime('now','localtime') AND COALESCE(fe.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS'))
+        WHERE p.ativo=1 AND u.ultima < substr(agora('-1 year'),1,10)
+          AND NOT EXISTS (SELECT 1 FROM marcacoes f LEFT JOIN estados fe ON fe.id=f.estado_id WHERE f.paciente_id=p.id AND f.inicio > agora() AND COALESCE(fe.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS'))
           ${meus} ORDER BY u.ultima`, ...params);
     }
     case 'aniversarios': {
@@ -1590,7 +1589,7 @@ async function tratar(req, res) {
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)
 // chave, triggers, reposição de cópias e verificação rápida de integridade
-run('INSERT OR IGNORE INTO config VALUES (?,?)', 'instalado_em', today()); // de quando conta o aviso da cópia de segurança enquanto nunca se descarregou nenhuma
+run('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING', 'instalado_em', today()); // de quando conta o aviso da cópia de segurança enquanto nunca se descarregou nenhuma
 if (FISCAL.arranque().bloqueada) console.error('\n  ATENÇÃO: a verificação de integridade da faturação falhou. A emissão está bloqueada (Configuração › Faturação certificada).\n');
 const server = HTTPS ? https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, tratar) : http.createServer(tratar);
 
@@ -1611,8 +1610,9 @@ if (require.main === module) {
   for (const sinal of ['SIGINT', 'SIGTERM']) process.on(sinal, () => {
     if (aFechar) return; aFechar = true;
     verificarAoFechar();
-    server.close(() => process.exit(0)); server.closeAllConnections();
-    setTimeout(() => process.exit(0), 2000).unref();
+    const sair = () => { try { D.db.close(); } catch { /* já fechada */ } process.exit(0); }; // fecho limpo do Postgres embutido (sem ele, o arranque seguinte recupera pelo WAL)
+    server.close(sair); server.closeAllConnections();
+    setTimeout(sair, 2000).unref();
   });
   setInterval(lembretesAutomaticos, 5 * 60 * 1000);
   setTimeout(lembretesAutomaticos, 15 * 1000);

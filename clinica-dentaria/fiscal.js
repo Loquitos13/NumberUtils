@@ -68,7 +68,7 @@ function chavePrivada() {
   if (chave) return chave;
   if (!fs.existsSync(F_CHAVE)) {
     // com documentos já assinados, gerar outra chave tornava-os inverificáveis: fica em falta até se repor a pasta fiscal/
-    if (get('SELECT 1 FROM documentos WHERE hash IS NOT NULL AND legado IS NOT 1 LIMIT 1')) return null;
+    if (get('SELECT 1 FROM documentos WHERE hash IS NOT NULL AND legado IS DISTINCT FROM 1 LIMIT 1')) return null;
     fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
     const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }); // 1024 bits: Despacho 8632/2014
     fs.writeFileSync(F_CHAVE, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
@@ -183,7 +183,7 @@ function alterarSerie(id, b, user) {
 function identificadorLivre(tipo, base) {
   for (let n = 0; ; n++) {
     const ident = n ? `${base}.R${n}` : base;
-    if (!get('SELECT 1 FROM series_fiscais WHERE tipo_doc=? AND identificador=?', tipo, ident)) return ident;
+    if (!get('SELECT 1 FROM series_fiscais WHERE tipo_doc=? AND lower(identificador)=lower(?)', tipo, ident)) return ident;
   }
 }
 function serieParaEmitir(tipo, data, formacao, user) {
@@ -284,7 +284,7 @@ function emitir(e, user) {
   const fora = foraDosLimites(e);
   if (fora) throw erro(400, fora);
   // recibo: cada linha liquida uma fatura certificada (o "por conta" recebe-se como fatura-recibo de adiantamento)
-  const faturaDe = numero => numero && get(`SELECT numero FROM documentos WHERE numero=? AND legado IS NOT 1 AND tipo IN ('FT','FS','FR','ND')`, numero)?.numero;
+  const faturaDe = numero => numero && get(`SELECT numero FROM documentos WHERE numero=? AND legado IS DISTINCT FROM 1 AND tipo IN ('FT','FS','FR','ND')`, numero)?.numero;
   const refRecibo = tipo === 'RG' && e.ref_documento_id ? get('SELECT numero FROM documentos WHERE id=?', e.ref_documento_id)?.numero : null;
 
   let tb = 0, ti = 0;
@@ -353,8 +353,8 @@ function emitir(e, user) {
       const porTrat = new Map();
       for (const l of linhas) { const tid = Number(l.tratamento_id) || null; porTrat.set(tid, r2((porTrat.get(tid) || 0) + l.total)); }
       for (const [tid, v] of porTrat) {
-        const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id IS ?', origem.id, tid);
-        const restaLinha = r2(lo.v - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC} AND l.tratamento_id IS ?`, origem.id, tid).v);
+        const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id IS NOT DISTINCT FROM ?', origem.id, tid);
+        const restaLinha = r2(lo.v - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC} AND l.tratamento_id IS NOT DISTINCT FROM ?`, origem.id, tid).v);
         if (!lo.n) throw erro(400, tid ? 'A nota de crédito refere um ato que não está no documento de origem' : 'Indique em cada linha da nota de crédito o ato do documento de origem que está a creditar (escolha as linhas a partir da fatura)');
         if (v > restaLinha + 0.004) throw erro(400, `A nota de crédito excede o valor por creditar da linha "${lo.descricao}" (${dec2(restaLinha)} €)`);
       }
@@ -452,7 +452,7 @@ function verificar({ completo = true } = {}, user) {
       if (d.seq === s.ultimo && d.hash !== s.ultimo_hash) p(d.numero, 'O último hash da série não corresponde ao último documento');
     }
   }
-  if (get('SELECT 1 FROM documentos WHERE legado IS NOT 1 AND serie_id IS NULL LIMIT 1')) problemas.push({ serie: null, numero: null, problema: 'Há documentos fora de qualquer série' });
+  if (get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 AND serie_id IS NULL LIMIT 1')) problemas.push({ serie: null, numero: null, problema: 'Há documentos fora de qualquer série' });
 
   const c = cfg(), ok = !problemas.length;
   let aceites = []; try { aceites = JSON.parse(c.fiscal_integridade_aceites || '[]'); } catch { /* fica vazio */ }
@@ -563,13 +563,13 @@ function dadosMestres(tabela, id, novo) {
   const limpo = v => String(v || '').replace(/\s/g, '');
   if (tabela === 'pacientes' && novo && 'nif' in novo) {
     const antes = limpo(get('SELECT nif FROM pacientes WHERE id=?', id)?.nif);
-    if (antes && antes !== '999999990' && limpo(novo.nif) !== antes && get('SELECT 1 FROM documentos WHERE paciente_id=? AND legado IS NOT 1 LIMIT 1', id)) {
+    if (antes && antes !== '999999990' && limpo(novo.nif) !== antes && get('SELECT 1 FROM documentos WHERE paciente_id=? AND legado IS DISTINCT FROM 1 LIMIT 1', id)) {
       throw erro(409, 'O NIF não se altera depois de haver documentos emitidos para este paciente. Se o documento saiu com o NIF errado, anule-o e emita outro.');
     }
   }
   if (tabela === 'servicos' && (!novo || 'nome' in novo)) {
     const s = get('SELECT nome FROM servicos WHERE id=?', id);
-    if (s && (!novo || novo.nome !== s.nome) && get('SELECT 1 FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id WHERE l.servico_id=? AND d.legado IS NOT 1 LIMIT 1', id)) {
+    if (s && (!novo || novo.nome !== s.nome) && get('SELECT 1 FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id WHERE l.servico_id=? AND d.legado IS DISTINCT FROM 1 LIMIT 1', id)) {
       throw erro(409, 'Este tratamento já consta de documentos emitidos: a designação não se altera nem se apaga. Desative-o e crie outro.');
     }
   }
@@ -596,7 +596,7 @@ function api(m, recurso, id, body, user, res) {
 
 // arranque do servidor: configuração por omissão, triggers, chave, reposição de cópias e verificação rápida
 function arranque() {
-  for (const [k, v] of Object.entries(CFG)) run('INSERT OR IGNORE INTO config VALUES (?,?)', k, v);
+  for (const [k, v] of Object.entries(CFG)) run('INSERT INTO config VALUES (?,?) ON CONFLICT DO NOTHING', k, v);
   D.triggersFiscais();
   chavePrivada();
   detetarReposicao();

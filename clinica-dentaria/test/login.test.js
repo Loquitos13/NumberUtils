@@ -153,7 +153,7 @@ test('logout invalida a sessão no servidor', async () => {
 
 test('a sessão expira ao fim de 12 h (no servidor, não só no cookie)', async () => {
   const c = sid(await entrar('maria', 'palavra-boa-1', { ip: novoIp() }));
-  D.run("UPDATE sessions SET criado_em=datetime('now','localtime','-12 hours','-1 minute') WHERE token=?", c.slice(4));
+  D.run("UPDATE sessions SET criado_em=agora('-12 hours -1 minute') WHERE token=?", c.slice(4));
   assert.equal((await pedido('GET', '/api/me', { ck: c })).status, 401);
 });
 

@@ -12,7 +12,6 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-teste-'));
 process.env.DATA_DIR = dir;
 process.env.ADMIN_PASSWORD = 'segredo-de-teste';
 const { server, copiaAutomatica } = require('../server');
-const { DatabaseSync } = require('node:sqlite');
 
 let base, cookie = '';
 before(async () => {
@@ -46,7 +45,7 @@ function lerZip(buf) {
   return out;
 }
 
-test('a cópia de segurança é um ZIP com clinica.db e os anexos', async () => {
+test('a cópia de segurança é um ZIP com clinica.sql e os anexos', async () => {
   const pid = (await (await fetch(base + '/api/t/pacientes', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ nome: 'Paciente Backup' }) })).json()).id;
   const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('bytes-do-rx')]);
   const a = await (await fetch(`${base}/api/pacientes/${pid}/anexos?categoria=RX&nome=rx.png`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Cookie: cookie }, body: PNG })).json();
@@ -59,12 +58,16 @@ test('a cópia de segurança é um ZIP com clinica.db e os anexos', async () => 
   const e = lerZip(zip);
 
   assert.deepEqual(e[`anexos/${a.ficheiro}`], PNG);
-  assert.ok(e['clinica.db'], 'falta clinica.db');
-  const f = path.join(dir, 'restaurado.db');
-  fs.writeFileSync(f, e['clinica.db']);
-  const db = new DatabaseSync(f);
-  assert.equal(db.prepare('SELECT nome FROM pacientes WHERE id=?').get(pid).nome, 'Paciente Backup');
-  db.close();
+  assert.ok(e['clinica.sql'], 'falta clinica.sql');
+  // repor: o clinica.sql numa pasta de dados nova é carregado no arranque, em vez dos dados iniciais
+  const reposto = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-reposto-'));
+  try {
+    fs.writeFileSync(path.join(reposto, 'clinica.sql'), e['clinica.sql']);
+    const out = execFileSync(process.execPath, ['-e', `const D = require('./db'); console.log(JSON.stringify([D.get('SELECT nome FROM pacientes WHERE id=?', ${pid}).nome,
+      D.get('SELECT COUNT(*) n FROM users').n, D.run("INSERT INTO pacientes (nome) VALUES ('seguinte')").lastInsertRowid]))`], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: reposto } }).toString();
+    assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), ['Paciente Backup', 1, pid + 1], 'dados repostos, sem duplicar os iniciais, e a numeração continua');
+    assert.ok(!fs.existsSync(path.join(reposto, 'clinica.sql')), 'o ficheiro reposto não fica para ser carregado outra vez');
+  } finally { fs.rmSync(reposto, { recursive: true, force: true }); }
   // a cópia temporária da base de dados não fica para trás
   assert.deepEqual(fs.readdirSync(dir).filter(n => n.includes('backup')), []);
 
@@ -131,14 +134,12 @@ test('cópia automática: uma por dia em data/copias, com o conteúdo da cópia 
   assert.equal(f, path.join(copias, 'clinica-copia-2026-01-01.zip'));
   assert.equal(await copiaAutomatica('2026-01-01'), null, 'a do dia já existe: não se repete');
   const e = lerZip(fs.readFileSync(f));
-  assert.ok(e['clinica.db'] && e['fiscal/chave-privada.pem'], 'base de dados e chave de assinatura');
+  assert.ok(e['clinica.sql'] && e['fiscal/chave-privada.pem'], 'base de dados e chave de assinatura');
   assert.ok(Object.keys(e).some(n => n.startsWith('anexos/')), 'anexos');
   assert.equal(e['logo.png'].toString(), 'logótipo-da-clínica', 'o logótipo da clínica vai na cópia');
   assert.equal(e['fiscal/estado.json'], undefined);
   assert.ok(!Object.keys(e).some(n => n.startsWith('copias/')), 'as cópias não vão dentro das cópias');
-  fs.writeFileSync(path.join(dir, 'auto.db'), e['clinica.db']);
-  const db = new DatabaseSync(path.join(dir, 'auto.db'));
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM pacientes WHERE nome='Paciente Backup'").get().n, 1); db.close();
+  assert.equal(e['clinica.sql'].toString().split("'Paciente Backup'").length - 1, 1, 'os dados vão na cópia');
   if (process.platform !== 'win32') { assert.equal(fs.statSync(f).mode & 0o777, 0o600); assert.equal(fs.statSync(copias).mode & 0o777, 0o700); }
   // 16 dias seguidos: ficam os 14 mais recentes e nenhum ficheiro temporário
   for (let d = 2; d <= 16; d++) await copiaAutomatica(`2026-01-${String(d).padStart(2, '0')}`);
@@ -186,21 +187,22 @@ test('ao fechar o servidor (SIGTERM) corre a verificação de integridade fiscal
     const filho = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, DATA_DIR: d2, PORT: String(porta), ADMIN_PASSWORD: 'segredo-de-teste' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = ''; filho.stdout.on('data', c => { out += c; }); filho.stderr.on('data', c => { out += c; });
     await new Promise((res, rej) => { filho.stdout.on('data', () => /servidor ativo/.test(out) && res()); filho.on('exit', c => rej(new Error('o servidor saiu ' + c + ': ' + out))); });
-    const db = new DatabaseSync(path.join(d2, 'clinica.db'));
-    const quando = () => JSON.parse(db.prepare("SELECT valor FROM config WHERE chave='fiscal_integridade'").get().valor).quando;
-    const arranque = quando();
+    // a base de dados só se abre daqui depois de o servidor sair (uma pasta do Postgres embutido não se abre em dois processos)
+    const p2 = n => String(n).padStart(2, '0'), agora = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    const arranque = agora();
     await new Promise(r => setTimeout(r, 1100)); // a data da verificação tem resolução de 1 s
     filho.removeAllListeners('exit');
     const codigo = new Promise(r => filho.on('exit', (c, sinal) => r(c ?? sinal)));
     filho.kill('SIGTERM');
     assert.equal(await codigo, 0, out);
     assert.match(out, /Verificação de integridade ao fechar: \d+ documentos, sem problemas/);
-    assert.ok(quando() > arranque, 'a verificação do fecho ficou registada');
-    db.close();
+    const db = require('../db-worker').abrir(d2);
+    const quando = JSON.parse(db.q("SELECT valor FROM config WHERE chave='fiscal_integridade'").rows[0].valor).quando;
+    db.fechar();
+    assert.ok(quando > arranque, 'a verificação do fecho ficou registada');
   } finally { fs.rmSync(d2, { recursive: true, force: true }); }
 });
 
-test('a base de dados e a pasta de dados ficam só para o dono (600 / 700)', { skip: process.platform === 'win32' }, () => {
-  assert.equal(fs.statSync(path.join(dir, 'clinica.db')).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+test('a base de dados e a pasta de dados ficam só para o dono (700)', { skip: process.platform === 'win32' }, () => {
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700); // a base de dados é a pasta pg, lá dentro
 });
