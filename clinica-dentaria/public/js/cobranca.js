@@ -38,16 +38,8 @@ function cobErro(campo, msg) {
   campo.focus();
 }
 
-// imprime o documento com o layout do servidor (GET /api/documentos/:id/html); enquanto essa rota não existir, o layout antigo do browser
-async function cobImprimir(id) {
-  const r = await fetch(`/api/documentos/${id}/html`).catch(() => null);
-  if (!r || !r.ok || !/html/.test(r.headers.get('Content-Type') || '')) return printHTML(docHTML(await GET('documentos/' + id)));
-  const f = document.createElement('iframe');
-  f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
-  f.srcdoc = await r.text();
-  f.onload = () => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60e3); };
-  document.body.appendChild(f);
-}
+// imprime com o layout do servidor (conta como impressão; a seguinte sai "2.ª via")
+const cobImprimir = id => imprimirDoc(`documentos/${id}/html`).catch(e => toast(e.message, true));
 
 async function cobrarConsulta(mid, { onDone = refreshCurrent } = {}) {
   let c;

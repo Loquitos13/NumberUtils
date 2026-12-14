@@ -337,6 +337,18 @@ Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emite
 
 Únicos: (chave).
 
+### adiantamento_abates
+
+Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `id` (chave) | INTEGER | sim |  | Identificador interno. |
+| `adiantamento_id` | INTEGER | sim |  | Fatura-recibo de adiantamento abatida (→ documentos.id). |
+| `documento_id` | INTEGER |  |  | Fatura onde o abate saiu como desconto (→ documentos.id); vazio = o adiantamento cobriu o ato inteiro. |
+| `tratamento_id` | INTEGER | sim |  | Ato a que o abate foi aplicado (→ tratamentos.id). |
+| `valor` | REAL | sim |  | Valor abatido, em euros. |
+
 ## Triggers (imutabilidade dos documentos emitidos)
 
 | Trigger | Tabela | Quando dispara |
@@ -366,7 +378,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `gabinetes` | Gabinetes. | id, nome, ativo |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, sem_cobranca, fecho_clinico |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |

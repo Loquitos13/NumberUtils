@@ -252,6 +252,13 @@ const T = {
     oferta_por: 'Utilizador que registou a oferta (→ users.id).',
     oferta_em: 'Data e hora do registo da oferta.',
   }],
+  adiantamento_abates: ['Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.', {
+    id: 'Identificador interno.',
+    adiantamento_id: 'Fatura-recibo de adiantamento abatida (→ documentos.id).',
+    documento_id: 'Fatura onde o abate saiu como desconto (→ documentos.id); vazio = o adiantamento cobriu o ato inteiro.',
+    tratamento_id: 'Ato a que o abate foi aplicado (→ tratamentos.id).',
+    valor: 'Valor abatido, em euros.',
+  }],
   // tabelas sem dados fiscais: só a descrição da tabela
   anamnese: ['Anamnese antiga do paciente (texto).'], anamnese_perguntas: ['Perguntas da anamnese definidas pelo administrador.'], anamnese_respostas: ['Respostas de cada paciente à anamnese.'],
   anexos: ['Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica em `anexos/`.'], armazens: ['Armazéns de stock.'], bloqueios: ['Bloqueios de agenda (férias, ausências).'],

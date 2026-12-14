@@ -328,7 +328,8 @@ async function main() {
     // ---------- consulta → cobrar (spec §7–8) ----------
     // uma consulta de hoje ainda sem atos, com n atos feitos agora; a impressão fica contada em window.__prints
     const consultaComAtos = (n = 1) => page.evaluate(async n => {
-      window.__prints = 0; window.print = () => { window.__prints++; };
+      window.__prints = 0; const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { configurable: true, get() { const w = d.get.call(this); if (w && this.id === 'doc-print') w.print = () => { window.__prints++; }; return w; } });
       const m = (await GET('dashboard')).hoje.find(x => x.estado_categoria === 'OUTRAS' && x.cobranca?.estado === 'sem_atos');
       if (!m) return null;
       for (const s of L().servicos.filter(s => s.ativo && s.preco > 0 && !s.iva).slice(0, n)) await POST('t/tratamentos', { paciente_id: m.paciente_id, medico_id: m.medico_id, servico_id: s.id, descricao: s.nome,
@@ -350,6 +351,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
       const c = await cobranca(m.id);
       assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos.length, 1); assert.equal(c.documentos[0].tipo, 'FR');
+      await page.waitForFunction(() => window.__prints >= 1, null, { timeout: 5000 }).catch(() => {});
       assert.equal(await page.evaluate(() => window.__prints), 1, 'imprimiu 1 vez sem pedir');
       await page.keyboard.press('Enter'); await idle(); // Feito
       assert.equal(await page.locator('.modal-bg').count(), 0, 'Enter em "Feito" fecha');
