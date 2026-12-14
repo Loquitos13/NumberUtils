@@ -14,6 +14,7 @@ const PERIO = require('./perio');
 const IMPORTAR = require('./importar');
 const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
+const SAFT = require('./saft');
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1373,6 +1374,7 @@ async function api(req, res, url) {
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
+    case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res); // SAF-T (PT): só administradores
     case 'backup': requireAdmin(user); D.log(user.id, await backup(res) ? 'backup' : 'backup falhou', ''); return undefined;
   }
   throw new HttpError(404, 'Rota não encontrada');
