@@ -12,6 +12,8 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'clinica.db');
 
 const db = new DatabaseSync(DB_FILE);
+// a base de dados (e a chave fiscal, lá dentro) só para o dono; em Windows as permissões são as da pasta
+try { fs.chmodSync(DATA_DIR, 0o700); fs.chmodSync(DB_FILE, 0o600); } catch { /* Windows */ }
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
 const SCHEMA = `
@@ -231,6 +233,9 @@ const MIGRACOES = [
   // cobrança da consulta: motivo de "sem cobrança" e quando o médico fechou a parte clínica com a cobrança por fazer
   'ALTER TABLE marcacoes ADD COLUMN sem_cobranca TEXT',
   'ALTER TABLE marcacoes ADD COLUMN fecho_clinico TEXT',
+  // snapshots da emissão: emitente (JSON com os dados da clínica e o nome do médico) e região do IVA de cada linha
+  'ALTER TABLE documentos ADD COLUMN emitente TEXT',
+  'ALTER TABLE documento_linhas ADD COLUMN regiao TEXT',
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -267,6 +272,25 @@ function triggersFiscais() {
     CREATE TRIGGER fiscal_lin_ins BEFORE INSERT ON documento_linhas WHEN ${aberto('NEW.documento_id')} ${aborta};
     CREATE TRIGGER fiscal_lin_upd BEFORE UPDATE ON documento_linhas WHEN ${aberto('OLD.documento_id')} OR ${aberto('NEW.documento_id')} ${aborta};
     CREATE TRIGGER fiscal_lin_del BEFORE DELETE ON documento_linhas WHEN (SELECT legado IS NOT 1 FROM documentos WHERE id=OLD.documento_id) ${aborta};`);
+  // Tabelas de apoio: pagamentos de documentos certificados (só passam de ativo a anulado), contador e código das séries, registo fiscal.
+  // adiantamento_abates só leva inserções: desfazer um abate é inserir o simétrico (valor negativo), ver cobranca.js.
+  const pagFiscal = id => `(SELECT legado IS NOT 1 FROM documentos WHERE id=${id})`;
+  const msg = t => `BEGIN SELECT RAISE(ABORT, '${t}'); END`;
+  const colsPag = db.prepare('PRAGMA table_info(pagamentos)').all().map(c => c.name).filter(c => c !== 'estado').map(c => `NEW.${c} IS OLD.${c}`).join(' AND ');
+  db.exec(`
+    DROP TRIGGER IF EXISTS fiscal_pag_upd; DROP TRIGGER IF EXISTS fiscal_pag_del; DROP TRIGGER IF EXISTS fiscal_serie_upd;
+    DROP TRIGGER IF EXISTS fiscal_ev_upd; DROP TRIGGER IF EXISTS fiscal_ev_del;
+    DROP TRIGGER IF EXISTS fiscal_abate_upd; DROP TRIGGER IF EXISTS fiscal_abate_del;
+    CREATE TRIGGER fiscal_pag_upd BEFORE UPDATE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')}
+      AND NOT (${colsPag} AND (NEW.estado IS OLD.estado OR (OLD.estado='ativo' AND NEW.estado='anulado'))) ${msg('Pagamento registado: só pode ser anulado com o documento')};
+    CREATE TRIGGER fiscal_pag_del BEFORE DELETE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')} ${msg('Pagamento registado: não pode ser apagado')};
+    CREATE TRIGGER fiscal_serie_upd BEFORE UPDATE ON series_fiscais WHEN NEW.ultimo < OLD.ultimo
+      OR (NEW.codigo_validacao IS NOT OLD.codigo_validacao AND EXISTS (SELECT 1 FROM documentos WHERE serie_id=OLD.id))
+      ${msg('Série fiscal: o último número não recua e o código de validação não muda depois do primeiro documento')};
+    CREATE TRIGGER fiscal_ev_upd BEFORE UPDATE ON fiscal_eventos ${msg('O registo fiscal não se altera')};
+    CREATE TRIGGER fiscal_ev_del BEFORE DELETE ON fiscal_eventos ${msg('O registo fiscal não se apaga')};
+    CREATE TRIGGER fiscal_abate_upd BEFORE UPDATE ON adiantamento_abates ${msg('Abate de adiantamento: não se altera (insere-se o simétrico)')};
+    CREATE TRIGGER fiscal_abate_del BEFORE DELETE ON adiantamento_abates ${msg('Abate de adiantamento: não se apaga (insere-se o simétrico)')};`);
 }
 triggersFiscais();
 for (const [n, c] of ESTADOS_BASE) if (CORES_ANTIGAS[n]) db.prepare('UPDATE estados SET cor=? WHERE nome=? AND lower(cor)=?').run(c, n, CORES_ANTIGAS[n]);
@@ -279,6 +303,8 @@ CREATE INDEX IF NOT EXISTS idx_pag_doc ON pagamentos(documento_id);
 CREATE INDEX IF NOT EXISTS idx_pag_rec ON pagamentos(recibo_id);
 CREATE INDEX IF NOT EXISTS idx_trat_pac ON tratamentos(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_trat_doc ON tratamentos(documento_id);
+CREATE INDEX IF NOT EXISTS idx_trat_marc ON tratamentos(marcacao_id);
+CREATE INDEX IF NOT EXISTS idx_doc_origem ON documentos(origem);
 CREATE INDEX IF NOT EXISTS idx_marc_pac ON marcacoes(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_notas_pac ON notas_clinicas(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_cond_pac ON dentes_condicoes(paciente_id);

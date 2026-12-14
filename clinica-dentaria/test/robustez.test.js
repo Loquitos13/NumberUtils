@@ -94,15 +94,15 @@ test('anamnese sem paciente e orçamento com data inválida dão 400', async () 
 
 test('devedores e pendentes batem certo com o saldo de cada paciente', async () => {
   const pC = (await ok('POST', 't/pacientes', { nome: 'Carla Credora' })).id;
-  await ok('POST', 'recibos', { paciente_id: pC, valor: 15 }); // crédito por conta
+  await ok('POST', `pacientes/${pC}/adiantamento`, { valor: 15 }); // dinheiro recebido sem ato: fatura-recibo de adiantamento
   await fatura(pB, 70);
   const ft = await fatura(pA, 60);
   await ok('POST', 'recibos', { paciente_id: pA, valor: 15, documento_ids: [ft.id] });
   const saldos = {};
   for (const p of [pA, pB, pC]) saldos[p] = (await ok('GET', `pacientes/${p}/contacorrente`)).saldo;
-  assert.deepEqual(saldos, { [pA]: 45, [pB]: 70, [pC]: -15 });
+  assert.deepEqual(saldos, { [pA]: 45, [pB]: 70, [pC]: 0 });
   const dev = await ok('GET', 'devedores');
-  assert.deepEqual(dev.map(d => [d.id, d.saldo]), [[pA, 45], [pB, 70], [pC, -15]]);
+  assert.deepEqual(dev.map(d => [d.id, d.saldo]), [[pA, 45], [pB, 70]]); // o adiantamento é faturado e pago: não deixa saldo
   assert.deepEqual(dev.find(d => d.id === pA), { id: pA, numero: 1, nome: 'Ana Robusta', telemovel: null, faturado: 110, creditos: 50, pago: 15, saldo: 45 });
   assert.deepEqual((await ok('GET', 'listagens/pendentes')).rows.map(r => [r.id, r.saldo]), [[pA, 45], [pB, 70]]);
   assert.equal((await ok('GET', 'estatisticas')).kpi.emDivida, 115);
@@ -177,7 +177,9 @@ test('documento por e-mail: HTML feito no servidor e destinatário livre só par
     assert.equal(enviados[0].para, 'ana@exemplo.pt');
     assert.ok(!enviados[0].html.includes('phish'), 'HTML do cliente foi ignorado');
     assert.ok(!enviados[0].html.includes('<script>') && !enviados[0].html.includes('<b>Robusta'), 'campos escapados');
-    assert.ok(enviados[0].html.includes(d.numero) && enviados[0].html.includes('30,00'), enviados[0].html);
+    const anexo = String(enviados[0].anexos[0].conteudo); // o documento vai em anexo .html, feito no servidor
+    assert.ok(!anexo.includes('phish') && !anexo.includes('<b>Robusta'));
+    assert.ok(enviados[0].html.includes(d.numero) && anexo.includes(d.numero) && anexo.includes('30,00'), anexo);
     await ok('POST', `documentos/${d.id}/email`, { para: 'contabilidade@exemplo.pt' });
     assert.equal(enviados[1].para, 'contabilidade@exemplo.pt');
   } finally { COM.enviarEmail = orig; }
@@ -201,7 +203,11 @@ test('agenda recusa intervalos acima de um ano', async () => {
 test('revisões: última consulta realizada há mais de um ano e sem marcação futura (no servidor, sem limite de pacientes)', async () => {
   const med = (await ok('POST', 't/medicos', { nome: 'Dr. Revisão' })).id;
   const real = (await ok('GET', 'lookups')).estados.find(e => e.categoria === 'REALIZADAS').id;
-  const mk = (pid, inicio, estado_id) => ok('POST', 'marcacoes', { paciente_id: pid, medico_id: med, inicio, fim: inicio.slice(0, 11) + '11:00', estado_id, forcar: true });
+  // uma marcação não nasce "realizada": cria-se e fecha-se pela cobrança (aqui, sem cobrança com motivo)
+  const mk = async (pid, inicio, estado_id) => {
+    const m = await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: med, inicio, fim: inicio.slice(0, 11) + '11:00', forcar: true });
+    if (estado_id) { await ok('POST', `consultas/${m.id}/cobrar`, { sem_cobranca: 'Consulta de controlo' }); assert.equal((await ok('GET', `marcacoes/${m.id}`)).estado_id, estado_id); }
+  };
   const pR = (await ok('POST', 't/pacientes', { nome: 'Rev Antiga' })).id;
   const pF = (await ok('POST', 't/pacientes', { nome: 'Rev Com Futura' })).id;
   const pN = (await ok('POST', 't/pacientes', { nome: 'Rev Recente' })).id;

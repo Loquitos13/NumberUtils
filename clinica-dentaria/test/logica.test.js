@@ -128,8 +128,8 @@ test('fatura simplificada: 100,00 € exatos passa, 100,01 € não (também com
   const p = await paciente('Simplificada');
   assert.equal((await okDoc('FS', p, [L(100)])).total, 100);
   assert.equal((await doc('FS', p, [L(100.01)])).status, 400);
-  assert.equal((await okDoc('FS', p, [{ descricao: 'x', preco: 81.30, iva: 23 }])).total, 100); // 81,30 + 18,70
-  assert.equal((await doc('FS', p, [{ descricao: 'x', preco: 81.31, iva: 23 }])).status, 400); // 81,31 + 18,70
+  assert.equal((await okDoc('FS', p, [{ descricao: 'Ato', preco: 81.30, iva: 23 }])).total, 100); // 81,30 + 18,70
+  assert.equal((await doc('FS', p, [{ descricao: 'Ato', preco: 81.31, iva: 23 }])).status, 400); // 81,31 + 18,70
   assert.equal(await saldo(p), 0); // paga no ato
   await okDoc('FS', p, [L(25)], { pago_ato: false });
   assert.equal(await saldo(p), 25);
@@ -169,11 +169,13 @@ test('recibo reparte pelos documentos do mais antigo para o mais recente', async
   assert.deepEqual((await ok('GET', `pacientes/${p}/em-aberto`)).map(d => [d.id, d.em_divida]), [[b.id, 20]]);
   assert.equal((await ok('GET', `documentos/${a.id}`)).em_divida, 0);
   assert.equal((await ok('GET', `documentos/${b.id}`)).pago, 30);
-  const rc2 = await ok('POST', 'recibos', { paciente_id: p, valor: 25, documento_ids: [b.id] });
+  // acima do que está em dívida: recusado (o "por conta" recebe-se como adiantamento) e nada fica registado
+  const exc = await api('POST', 'recibos', { paciente_id: p, valor: 25, documento_ids: [b.id] });
+  assert.equal(exc.status, 400); assert.match(exc.body.erro, /Receber adiantamento/);
+  const rc2 = await ok('POST', 'recibos', { paciente_id: p, valor: 20, documento_ids: [b.id] });
   assert.equal(rc2.ref_documento_id, b.id);
-  assert.deepEqual(rc2.linhas.map(l => l.total), [20, 5]);
-  assert.equal(rc2.linhas[1].descricao, 'Pagamento por conta');
-  assert.equal(await saldo(p), -5);
+  assert.deepEqual(rc2.linhas.map(l => l.total), [20]);
+  assert.equal(await saldo(p), 0);
   assert.equal((await api('POST', 'recibos', { paciente_id: p, valor: 0 })).status, 400);
   assert.equal((await api('POST', 'recibos', { paciente_id: p, valor: -5 })).status, 400);
 });
@@ -181,10 +183,9 @@ test('recibo reparte pelos documentos do mais antigo para o mais recente', async
 test('recibo com documentos de outro paciente não os liquida', async () => {
   const p1 = await paciente('Dono'), p2 = await paciente('Intruso');
   const ft = await okDoc('FT', p1, [L(40)]);
-  const rc = await ok('POST', 'recibos', { paciente_id: p2, valor: 40, documento_ids: [ft.id] });
-  assert.deepEqual(rc.linhas.map(l => l.descricao), ['Pagamento por conta']);
+  assert.equal((await api('POST', 'recibos', { paciente_id: p2, valor: 40, documento_ids: [ft.id] })).status, 400); // para o intruso não há nada em dívida
   assert.equal(await saldo(p1), 40);
-  assert.equal(await saldo(p2), -40);
+  assert.equal(await saldo(p2), 0);
 });
 
 test('saldo e conta corrente depois de anulações', async () => {
@@ -342,7 +343,7 @@ test('mapa de caixa: totais por meio de pagamento, sem anulados', async () => {
   const ft = (await api('POST', 'documentos', { tipo: 'FT', paciente_id: p, linhas: [L(100)] }, ckRec)).body;
   await api('POST', 'recibos', { paciente_id: p, valor: 60, documento_ids: [ft.id] }, ckRec);
   await api('POST', 'recibos', { paciente_id: p, valor: 40, documento_ids: [ft.id], metodo: 'Cartão' }, ckRec);
-  const anul = (await api('POST', 'recibos', { paciente_id: p, valor: 10, metodo: 'MB' }, ckRec)).body;
+  const anul = (await api('POST', 'documentos', { tipo: 'FR', paciente_id: p, metodo: 'MB', linhas: [L(10)] }, ckRec)).body;
   await ok('POST', `documentos/${anul.id}/anular`, { motivo: 'engano' });
   const cx = await ok('GET', `listagens/caixa?de=${hoje()}&ate=${hoje()}&user_id=${recId}`);
   assert.equal(cx.grupo, 'metodo');

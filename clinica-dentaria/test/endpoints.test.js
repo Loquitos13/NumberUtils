@@ -85,7 +85,7 @@ ep('todos', 'DELETE', `marcacoes/${N}`); ep('todos', 'GET', 'pesquisa-vagas?medi
 ep('todos', 'GET', 'listagens/agenda'); ep('todos', 'GET', 'feriados');
 ep('todos', 'GET', 'orcamentos'); ep('todos', 'GET', `orcamentos/${N}`); ep('todos', 'POST', 'orcamentos', {}); ep('todos', 'PUT', `orcamentos/${N}`, {});
 ep('todos', 'POST', `orcamentos/${N}/aceitar`, {}); ep('todos', 'POST', `orcamentos/${N}/recusar`, {}); ep('todos', 'DELETE', `orcamentos/${N}`);
-ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('todos', 'POST', `documentos/${N}/anular`, {});
+ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('todos', 'POST', `documentos/${N}/anular`, {}, { semMedico: true }); // o médico não anula documentos
 ep('todos', 'POST', `documentos/${N}/email`, {}); ep('todos', 'POST', 'recibos', {}); ep('todos', 'GET', 'devedores');
 ep('todos', 'GET', 'stocks/existencias'); ep('todos', 'GET', 'stocks/lotes?produto_id=1'); ep('todos', 'GET', 'stocks/movimentos'); ep('todos', 'POST', 'stocks/transferir', {});
 ep('todos', 'GET', 'proteses'); ep('todos', 'GET', 'estatisticas'); ep('todos', 'GET', 'aniversarios'); ep('todos', 'GET', 'revisoes');
@@ -112,7 +112,7 @@ for (const e of E) {
       const opt = { ck: ck[perfil] };
       if (e.binario) { opt.corpo = Buffer.from('%PDF-1.4 teste'); opt.tipo = 'application/octet-stream'; } else if (e.corpo !== undefined) opt.corpo = e.corpo;
       const r = await pedido(e.metodo, '/api/' + e.url, opt);
-      const exp = esperado(e.acesso, perfil, e.rececao);
+      const exp = e.semMedico && perfil === 'medico' ? 403 : esperado(e.acesso, perfil, e.rececao);
       // 404 só é resposta válida quando o pedido usa um id inexistente (senão a rota pode ter desaparecido)
       const bom = exp === 'ok' ? r.status && ![401, 403].includes(r.status) && r.status < 500 && (r.status !== 404 || e.url.includes(String(N))) : r.status === exp;
       if (!bom) falhas.push(`${perfil}: esperado ${exp}, obtido ${r.status}${r.timeout ? ' (sem resposta)' : ''} ${(r.texto || '').slice(0, 80)}`);

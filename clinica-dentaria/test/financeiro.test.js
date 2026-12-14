@@ -44,14 +44,16 @@ test('o mesmo tratamento não pode ser faturado duas vezes', async () => {
   assert.equal(r.status, 409);
 });
 
-test('fatura + recibo parcial + recibo com excedente por conta', async () => {
+test('fatura + recibo parcial + recibo final; o excedente é recusado (não há recibo "por conta")', async () => {
   const ft = await ok('POST', 'documentos', { tipo: 'FT', paciente_id: pid, linhas: [{ tratamento_id: t2, descricao: 'Tratamento 80', preco: 80 }] });
   assert.equal(await saldo(pid), 80);
   await ok('POST', 'recibos', { paciente_id: pid, valor: 30, documento_ids: [ft.id] });
   assert.equal(await saldo(pid), 50);
   assert.equal((await ok('GET', `pacientes/${pid}/em-aberto`))[0].em_divida, 50);
-  const rc = await ok('POST', 'recibos', { paciente_id: pid, valor: 60, documento_ids: [ft.id] });
-  assert.equal(await saldo(pid), -10); // 10 € ficam por conta
+  assert.equal((await api('POST', 'recibos', { paciente_id: pid, valor: 60, documento_ids: [ft.id] })).status, 400); // 10 € a mais: seria "por conta"
+  assert.equal(await saldo(pid), 50);
+  const rc = await ok('POST', 'recibos', { paciente_id: pid, valor: 50, documento_ids: [ft.id] });
+  assert.equal(await saldo(pid), 0);
   assert.equal((await ok('GET', `pacientes/${pid}/em-aberto`)).length, 0);
   await ok('POST', `documentos/${rc.id}/anular`, { motivo: 'teste' });
   assert.equal(await saldo(pid), 50);
@@ -62,22 +64,22 @@ test('nota de crédito parcial não liberta o tratamento para nova faturação',
   await ok('POST', 'documentos', { tipo: 'NC', paciente_id: pid, ref_documento_id: fr.id, linhas: [{ tratamento_id: t1, descricao: 'Desconto', preco: 20 }] });
   const t = (await ok('GET', `pacientes/${pid}/tratamentos`)).find(x => x.id === t1);
   assert.equal(t.documento_id, fr.id);
-  assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, linhas: [{ tratamento_id: t1, descricao: 'x', preco: 50 }] })).status, 409);
-  assert.equal((await api('POST', 'documentos', { tipo: 'NC', paciente_id: pid, linhas: [{ descricao: 'x', preco: 5 }] })).status, 400); // NC sem origem
+  assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, linhas: [{ tratamento_id: t1, descricao: 'Ato', preco: 50 }] })).status, 409);
+  assert.equal((await api('POST', 'documentos', { tipo: 'NC', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 5 }] })).status, 400); // NC sem origem
 });
 
 test('datas dos documentos seguem a ordem da série', async () => {
   // datas de calendário (setDate), não ±24 h: na mudança da hora o dia tem 23 ou 25 h
   const dia = n => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const fut = dia(1);
-  assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, data: fut, linhas: [{ descricao: 'x', preco: 10 }] })).status, 400);
+  assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, data: fut, linhas: [{ descricao: 'Ato', preco: 10 }] })).status, 400);
   const ant = dia(-1);
-  if (ant.slice(0, 4) === hoje().slice(0, 4)) assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, data: ant, linhas: [{ descricao: 'x', preco: 10 }] })).status, 400);
+  if (ant.slice(0, 4) === hoje().slice(0, 4)) assert.equal((await api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, data: ant, linhas: [{ descricao: 'Ato', preco: 10 }] })).status, 400);
 });
 
 test('fatura simplificada limitada a 100 €', async () => {
-  assert.equal((await api('POST', 'documentos', { tipo: 'FS', paciente_id: pid, linhas: [{ descricao: 'x', preco: 150 }] })).status, 400);
-  await ok('POST', 'documentos', { tipo: 'FS', paciente_id: pid, linhas: [{ descricao: 'x', preco: 40 }] });
+  assert.equal((await api('POST', 'documentos', { tipo: 'FS', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 150 }] })).status, 400);
+  await ok('POST', 'documentos', { tipo: 'FS', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 40 }] });
 });
 
 test('histórico protegido: não se apaga paciente nem se altera tratamento faturado', async () => {

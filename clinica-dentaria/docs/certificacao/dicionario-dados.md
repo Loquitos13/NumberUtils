@@ -49,6 +49,7 @@ Cabeçalho de todos os documentos emitidos: faturas (FT, FS, FR), notas de créd
 | `estado_motivo` | TEXT |  |  | Motivo da anulação (Reason). |
 | `impressoes` | INTEGER |  | `0` | Número de vezes que foi impresso: 0 → sai "Original"; depois "2.ª via". Só pode aumentar. |
 | `formacao` | INTEGER |  | `0` | 1 = emitido em modo de formação: série própria, fora dos saldos, das estatísticas e do SAF-T. |
+| `emitente` | TEXT |  |  | Snapshot do emitente à data da emissão, em JSON: `clinica_nome`, `clinica_nif`, `clinica_morada`, `clinica_cp`, `clinica_telefone`, `clinica_email`, `clinica_ers`, `clinica_capital`, `clinica_crc` e `medico_nome`. A 2.ª via usa-o; vazio nos documentos anteriores a esta coluna e nos legados. |
 
 Únicos: (serie_id, seq).
 
@@ -79,6 +80,7 @@ Linhas dos documentos. Não se inserem, alteram nem apagam depois de o documento
 | `oferta_motivo` | TEXT |  |  | Motivo da oferta quando a linha sai com desconto de 100 %: promoção, cortesia, garantia ou outro. |
 | `ref_documento` | TEXT |  |  | NC e ND: número do documento de origem (References/Reference). |
 | `ref_motivo` | TEXT |  |  | NC: motivo (devolução, desconto posterior, rescisão ou outro) (References/Reason). |
+| `regiao` | TEXT |  |  | Espaço fiscal da taxa à data da emissão (TaxCountryRegion): PT, PT-AC ou PT-MA. Vazio nos recibos e nas linhas anteriores a esta coluna (o SAF-T usa então a da tabela `ivas`). |
 
 ### pagamentos
 
@@ -353,11 +355,18 @@ Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
 
 | Trigger | Tabela | Quando dispara |
 |---|---|---|
+| `fiscal_abate_del` | adiantamento_abates | Qualquer DELETE num abate de adiantamento. |
+| `fiscal_abate_upd` | adiantamento_abates | Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico). |
 | `fiscal_doc_del` | documentos | DELETE de um documento que não seja legado. |
 | `fiscal_doc_upd` | documentos | UPDATE de um documento emitido que altere qualquer coluna além de `estado` (só emitido → anulado, com `estado_em`, `estado_por`, `estado_motivo`) e `impressoes` (só para aumentar). |
+| `fiscal_ev_del` | fiscal_eventos | Qualquer DELETE no registo de eventos fiscais. |
+| `fiscal_ev_upd` | fiscal_eventos | Qualquer UPDATE no registo de eventos fiscais. |
 | `fiscal_lin_del` | documento_linhas | DELETE de uma linha de um documento que não seja legado. |
 | `fiscal_lin_ins` | documento_linhas | INSERT de uma linha num documento já emitido. |
 | `fiscal_lin_upd` | documento_linhas | UPDATE de uma linha de um documento já emitido (ou que a mude para um). |
+| `fiscal_pag_del` | pagamentos | DELETE de um pagamento de um documento não legado. |
+| `fiscal_pag_upd` | pagamentos | UPDATE de um pagamento de um documento não legado que não seja a passagem de `estado` de ativo a anulado. |
+| `fiscal_serie_upd` | series_fiscais | UPDATE de uma série que faça recuar `ultimo`, ou que mude `codigo_validacao` depois do primeiro documento da série. |
 
 Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alterado nem apagado`.
 

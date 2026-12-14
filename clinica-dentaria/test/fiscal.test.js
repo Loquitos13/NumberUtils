@@ -239,8 +239,8 @@ test('fatura simplificada: limite legal de 100 € e limite configurável abaixo
 
 test('isenção ↔ taxa: 0 % exige código e motivo (6–60); taxa > 0 não os pode ter; quantidades, preços e descontos válidos', async () => {
   const semMotivo = await ok('POST', 't/ivas', { taxa: 0, descricao: 'Zero sem motivo', regiao: 'PT', codigo: 'ISE' });
-  await recusa(400, 'POST', 'documentos', { tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'x', preco: 10, iva_id: semMotivo.id }] });
-  const u = { id: 1 }, e = linha => () => F.emitir({ tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'x', preco: 10, qtd: 1, iva: 0, isencao_cod: 'M07', isencao_motivo: 'Isento artigo 9.º do CIVA', ...linha }] }, u);
+  await recusa(400, 'POST', 'documentos', { tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 10, iva_id: semMotivo.id }] });
+  const u = { id: 1 }, e = linha => () => F.emitir({ tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 10, qtd: 1, iva: 0, isencao_cod: 'M07', isencao_motivo: 'Isento artigo 9.º do CIVA', ...linha }] }, u);
   assert.throws(e({ iva: 23 }), { status: 400 }); // taxa > 0 com motivo de isenção
   assert.throws(e({ isencao_motivo: 'curto' }), { status: 400 });
   assert.throws(e({ isencao_motivo: 'x'.repeat(61) }), { status: 400 });
@@ -251,7 +251,7 @@ test('isenção ↔ taxa: 0 % exige código e motivo (6–60); taxa > 0 não os 
   assert.throws(e({ desconto_pct: -1 }), { status: 400 });
   assert.throws(e({ desconto_pct: 100 }), { status: 400 }); // total zero sem ser oferta
   const antes = D.get("SELECT COUNT(*) c FROM documentos WHERE tipo='FT'").c;
-  const id = F.emitir({ tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'x', preco: 10, qtd: 2, iva: 23, desconto_pct: 50 }] }, u);
+  const id = F.emitir({ tipo: 'FT', paciente_id: pid, linhas: [{ descricao: 'Ato', preco: 10, qtd: 2, iva: 23, desconto_pct: 50 }] }, u);
   const d = await ok('GET', `documentos/${id}`);
   assert.deepEqual([d.total_base, d.total_iva, d.total, d.linhas[0].desconto_valor, d.linhas[0].iva_codigo], [10, 2.3, 12.3, 10, 'NOR']);
   assert.equal(D.get("SELECT COUNT(*) c FROM documentos WHERE tipo='FT'").c, antes + 1, 'as recusas não deixam documentos');
@@ -374,7 +374,7 @@ test('chave privada: ficheiro 0600, nunca devolvida por nenhum endpoint; endpoin
   assert.deepEqual([est.ambiente, est.chave_versao, est.chave_presente, est.integridade.ok, est.bloqueada], ['preparacao', 1, true, true, false]);
   const zip = Buffer.from(await (await fetch(base + '/api/backup', { headers: { Cookie: cookie } })).arrayBuffer());
   assert.equal(zip.includes('fiscal/chave-privada.pem'), true, 'a cópia de segurança leva a pasta fiscal/');
-  assert.equal(zip.includes('fiscal/estado.json'), true);
+  assert.equal(zip.includes('fiscal/estado.json'), false, 'o estado das séries fica no disco: é ele que denuncia a reposição');
 });
 
 test('reposição de uma cópia antiga: detetada pelo estado.json, conta, fecha as séries afetadas e abre outras', async () => {
@@ -461,7 +461,7 @@ test('integridade: total adulterado e linha apagada são detetados e bloqueiam a
   assert.deepEqual([est.integridade.ok, est.bloqueada], [false, true]);
   const r = await recusa(409, 'POST', 'documentos', { tipo: 'FT', paciente_id: pid, linhas: [L(5)] });
   assert.equal(r.codigo, 'integridade');
-  await recusa(409, 'POST', 'recibos', { paciente_id: pid, valor: 5 });
+  await recusa(409, 'POST', 'recibos', { paciente_id: pid, valor: 5, documento_ids: [b.id] });
   await recusa(400, 'POST', 'fiscal/verificar', { relato: 'curto' });
   const rel = await ok('POST', 'fiscal/verificar', { relato: 'Total da FT alterado por fora da aplicação; comunicado à AT.' });
   assert.deepEqual([rel.ok, rel.bloqueada], [false, false]);

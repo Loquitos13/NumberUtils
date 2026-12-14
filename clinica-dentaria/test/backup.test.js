@@ -94,3 +94,35 @@ test('um anexo apagado durante a cópia é ignorado e o ZIP continua válido', a
   assert.equal(e['fica.txt'].toString(), 'conteúdo');
   assert.ok(ouvintes() - antes <= 1, 'sem listeners acumulados por ficheiro');
 });
+
+// A chave de assinatura tem de ir na cópia (sem ela os documentos ficam inverificáveis); o estado das séries não pode ir:
+// é por ficar no disco que denuncia uma cópia antiga reposta por cima (senão os números repetiam-se sem ninguém dar por isso).
+test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia inteira por cima é detetado no arranque', async () => {
+  const api = (metodo, url, corpo) => fetch(base + '/api/' + url, { method: metodo, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: corpo && JSON.stringify(corpo) }).then(r => r.json());
+  const pid = (await api('POST', 't/pacientes', { nome: 'Paciente Reposição' })).id;
+  const fr = () => api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, linhas: [{ descricao: 'Consulta', preco: 10, iva: 0 }] });
+  assert.match((await fr()).numero, /\/1$/);
+  const e = lerZip(Buffer.from(await (await fetch(base + '/api/backup', { headers: { Cookie: cookie } })).arrayBuffer()));
+  assert.ok(e['fiscal/chave-privada.pem'], 'falta a chave de assinatura');
+  assert.deepEqual(e['fiscal/chave-privada.pem'], fs.readFileSync(path.join(dir, 'fiscal', 'chave-privada.pem')));
+  assert.equal(e['fiscal/estado.json'], undefined, 'o estado.json não vai na cópia');
+  assert.match((await fr()).numero, /\/2$/); // emitido depois da cópia
+  // "repor a pasta inteira": os dados de hoje noutra pasta, com tudo o que vem no ZIP posto por cima
+  const reposto = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-reposto-'));
+  try {
+    fs.cpSync(path.join(dir, 'fiscal'), path.join(reposto, 'fiscal'), { recursive: true });
+    for (const [nome, dados] of Object.entries(e)) { fs.mkdirSync(path.dirname(path.join(reposto, nome)), { recursive: true }); fs.writeFileSync(path.join(reposto, nome), dados); }
+    const out = execFileSync(process.execPath, ['-e', `const F = require('./fiscal'), D = require('./db'); F.arranque();
+      console.log(JSON.stringify({ n: D.getConfig().fiscal_reposicoes, series: D.all("SELECT identificador, estado, ultimo FROM series_fiscais WHERE tipo_doc='FR' ORDER BY id") }))`],
+    { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: reposto } }).toString();
+    const r = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(r.n, '1', 'reposição detetada');
+    assert.deepEqual(r.series.map(s => [s.estado, s.ultimo]), [['F', 1], ['A', 0]]); // a série afetada fecha e abre-se outra: o n.º 2 não se repete
+    assert.match(r.series[1].identificador, /\.R1$/);
+  } finally { fs.rmSync(reposto, { recursive: true, force: true }); }
+});
+
+test('a base de dados e a pasta de dados ficam só para o dono (600 / 700)', { skip: process.platform === 'win32' }, () => {
+  assert.equal(fs.statSync(path.join(dir, 'clinica.db')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+});

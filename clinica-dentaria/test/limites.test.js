@@ -74,9 +74,9 @@ test('tratamento realizado: a receção não o volta a planear (para depois apag
   assert.equal((await pedido('PUT', `t/tratamentos/${t}`, { ck: ck.admin, corpo: { estado: 'planeado' } })).status, 200);
 });
 
-test('origem: atrás de um proxy aceita Origin igual a X-Forwarded-Host; outra origem continua 403', async () => {
+test('origem: sem TRUST_PROXY o X-Forwarded-Host não conta (403); outra origem continua 403', async () => {
   const h = o => ({ Origin: o, 'X-Forwarded-Host': 'clinica.exemplo' });
-  assert.equal((await pedido('POST', 'notas', { ck: ck.rececao, corpo: { texto: 'a' }, headers: h('https://clinica.exemplo') })).status !== 403, true);
+  assert.equal((await pedido('POST', 'notas', { ck: ck.rececao, corpo: { texto: 'a' }, headers: h('https://clinica.exemplo') })).status, 403); // com TRUST_PROXY=1: test/proxy.test.js
   assert.equal((await pedido('POST', 'notas', { ck: ck.rececao, corpo: { texto: 'a' }, headers: h('https://mau.exemplo') })).status, 403);
   assert.equal((await pedido('POST', 'notas', { ck: ck.rececao, corpo: { texto: 'a' }, headers: { Origin: 'https://mau.exemplo' } })).status, 403);
 });

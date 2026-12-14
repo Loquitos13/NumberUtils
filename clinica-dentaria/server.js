@@ -115,7 +115,7 @@ function pacientesDoPedido([r0, r1, r2_], id, q, body) {
   if (r0 === 'pacientes' || r0 === 'anamnese') ids.push(id);
   if (DONO[r0]) ids.push(pacDe(DONO[r0], id));
   if (r0 === 't' && r1 === 'pacientes') ids.push(rid);
-  else if (r0 === 't' && TABLES[r1] && [...TABLES[r1].cols, ...(TABLES[r1].filtros || [])].includes('paciente_id')) ids.push(pacDe(r1, rid));
+  else if (r0 === 't' && Object.hasOwn(TABLES, r1) && [...TABLES[r1].cols, ...(TABLES[r1].filtros || [])].includes('paciente_id')) ids.push(pacDe(r1, rid));
   for (const mid of lista(body.marcacao_ids)) ids.push(pacDe('marcacoes', mid));
   if (r0 === 'sms') for (const hid of lista(body.ids)) ids.push(pacDe('sms_historico', hid));
   for (const l of lista(body.linhas)) if (l && l.tratamento_id) ids.push(pacDe('tratamentos', l.tratamento_id));
@@ -192,7 +192,7 @@ function update(table, id, obj) {
 }
 
 function crud(method, table, id, query, body, user) {
-  const def = TABLES[table];
+  const def = Object.hasOwn(TABLES, table) ? TABLES[table] : null; // /api/t/constructor não é uma tabela
   if (!def) throw new HttpError(404, 'Recurso desconhecido');
   if (method === 'GET') {
     if (id) { const row = get(`SELECT * FROM ${table} WHERE id=?`, id); if (!row) throw new HttpError(404, 'Não encontrado'); return row; }
@@ -211,7 +211,7 @@ function crud(method, table, id, query, body, user) {
   if (table === 'pacientes' && method === 'DELETE') throw new HttpError(409, 'Os pacientes não se apagam (o histórico clínico é obrigatório). Desative a ficha.');
   if (table === 'tratamentos' && id && (method === 'DELETE' || method === 'PUT')) {
     const t = get("SELECT d.numero FROM tratamentos t JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?", id);
-    const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => ['notas', 'marcacao_id'].includes(k));
+    const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => k === 'notas'); // num ato faturado nem a marcação se troca (tirava a consulta da cobrança)
     if (t && !soNotas) throw new HttpError(409, `Tratamento já faturado (${t.numero}). Para corrigir, emita uma nota de crédito.`);
   }
   // apagar: tratamentos realizados e próteses só o admin; o plano de tratamentos e o odontograma corrigem-se no dia a dia (fica no log)
@@ -340,12 +340,22 @@ function guardarMarcacao(id, body, user) {
   // só numa marcação nova ou quando muda o paciente/médico: editar notas ou hora não desfaz uma atribuição retirada
   if (!id || ['paciente_id', 'medico_id'].some(k => String(m[k]) !== String(atual[k])))
     medicoNoPaciente(m.paciente_id, m.medico_id, m.servico_id ? get('SELECT nome FROM servicos WHERE id=?', m.servico_id)?.nome : null, user, 'marcar');
-  if (id && o.estado_id && o.estado_id !== atual.estado_id) COBRANCA.aoMudarEstado(atual, o.estado_id); // não passa a Concluída por cobrar
+  // "Concluída" com a cobrança por fazer: grava-se o resto (edição ou marcação nova, que fica no estado inicial) e só depois sai o 409 por_cobrar
+  let porCobrar = null;
+  const pedido = o.estado_id;
+  const pendente = () => get("SELECT id FROM estados WHERE ativo=1 AND categoria='OUTRAS' ORDER BY ordem, id LIMIT 1")?.id;
+  if (id && pedido && pedido !== atual.estado_id) {
+    try { COBRANCA.aoMudarEstado(atual, pedido); } catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; delete o.estado_id; }
+  } else if (!id && get("SELECT 1 FROM estados WHERE id=? AND categoria='REALIZADAS'", pedido) && pendente()) o.estado_id = pendente();
   if (id && o.inicio && o.inicio !== atual.inicio) o.remarcacoes = (atual.remarcacoes || 0) + 1;
   o.alterado_por = user.id; o.alterado_em = agora();
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
   else {
     o.criado_por = user.id; id = insert('marcacoes', o); D.log(user.id, 'criar marcação', `id=${id}`);
+    if (o.estado_id !== pedido) { // criada já "Concluída": passa pela mesma regra de quem muda o estado
+      try { COBRANCA.aoMudarEstado(get('SELECT * FROM marcacoes WHERE id=?', id), pedido); update('marcacoes', id, { estado_id: pedido }); }
+      catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; }
+    }
     const cfg = D.getConfig();
     if (cfg.confirmacao_auto === '1' && cfg.confirmacao_modelo_id && !body.sem_aviso) {
       const mid = id;
@@ -353,6 +363,7 @@ function guardarMarcacao(id, body, user) {
         .catch(e => console.error('confirmação automática:', e.message)));
     }
   }
+  if (porCobrar) throw Object.assign(porCobrar, { extra: { marcacao_id: id } });
   return get(`${AGENDA_SQL} WHERE m.id=?`, id);
 }
 
@@ -371,36 +382,46 @@ const TIPOS_DOC = { ...FISCAL.TIPOS, RC: 'Recibo' };
 const DEBITO = ['FT', 'FS', 'FR', 'ND'];
 const SQL_DEB = "('FT','FS','FR','ND')", SQL_FAT = "('FT','FS','FR','ND','NC')";
 
-function resolveIva(l) {
-  let v = l.iva_id ? get('SELECT * FROM ivas WHERE id=?', l.iva_id) : null;
-  if (!v) {
-    const taxa = Number(l.iva) || 0;
-    v = get("SELECT * FROM ivas WHERE ativo=1 AND taxa=? ORDER BY CASE regiao WHEN 'PT' THEN 0 ELSE 1 END, id LIMIT 1", taxa)
-      || { id: null, taxa, isencao_cod: null, isencao_motivo: null };
-  }
+// Taxa de IVA de uma linha: tem de existir ativa na tabela de IVA (a taxa não é do cliente). Com serviço manda o IVA do serviço
+// (doServico=false nas notas de crédito/débito, que repetem a taxa do documento de origem).
+function resolveIva(l, doServico = true) {
+  const s = doServico && l.servico_id ? get('SELECT nome, iva, iva_id FROM servicos WHERE id=?', Number(l.servico_id) || 0) : null;
+  const ivaId = s ? s.iva_id : l.iva_id && (Number(l.iva_id) || -1), taxa = Number(s ? s.iva : l.iva) || 0;
+  const v = ivaId ? get('SELECT * FROM ivas WHERE id=? AND ativo=1', ivaId)
+    : get("SELECT * FROM ivas WHERE ativo=1 AND taxa=? ORDER BY CASE regiao WHEN 'PT' THEN 0 ELSE 1 END, id LIMIT 1", taxa);
+  if (!v) throw new HttpError(400, `Taxa de IVA de "${String(s?.nome || l.descricao || '').slice(0, 60)}" não existe (ou está inativa) na tabela de IVA: escolha uma taxa em Configuração › Tabelas › IVA`);
   return v;
 }
-function calcLinha(l) {
+function calcLinha(l, doServico) {
   const qtd = l.qtd == null || l.qtd === '' ? 1 : Number(l.qtd);
   if (!(qtd > 0 && qtd <= 1000)) throw new HttpError(400, `Quantidade inválida em "${String(l.descricao || '').slice(0, 60)}" (1 a 1000)`);
+  const fora = FISCAL.foraDosLimites({ linhas: [l] }); // preço finito até 1 000 000 € e descrição até 200 caracteres
+  if (fora) throw new HttpError(400, fora);
   const preco = Number(l.preco) || 0, desc = Number(l.desconto_pct) || 0;
-  const v = resolveIva(l); const iva = Number(v.taxa) || 0;
+  if (!(desc >= 0 && desc <= 100)) throw new HttpError(400, `Desconto inválido em "${String(l.descricao || '').slice(0, 60)}" (0 a 100 %)`);
+  const v = resolveIva(l, doServico); const iva = Number(v.taxa) || 0;
   const base = r2(qtd * preco * (1 - desc / 100));
   return { base, iva: r2(base * iva / 100), qtd, preco, desc, ivaPct: iva, ivaId: v.id, regiao: v.regiao,
     ivaCod: iva === 0 ? 'ISE' : ['RED', 'INT', 'NOR'].includes(v.codigo) ? v.codigo : 'NOR',
     isCod: iva === 0 ? v.isencao_cod : null, isMot: iva === 0 ? v.isencao_motivo : null };
 }
 // linha do pedido (ou de um orçamento) → linha para FISCAL.emitir, com o IVA resolvido pela tabela
-function linhaFiscal(l) {
-  const c = calcLinha(l);
+function linhaFiscal(l, doServico) {
+  const c = calcLinha(l, doServico);
   return { descricao: l.descricao, dente: l.dente, servico_id: l.servico_id, tratamento_id: l.tratamento_id, qtd: c.qtd, preco: c.preco, desconto_pct: c.desc,
     iva: c.ivaPct, iva_id: c.ivaId, iva_codigo: c.ivaCod, regiao: c.regiao, isencao_cod: c.isCod, isencao_motivo: c.isMot, total: r2(c.base + c.iva) };
 }
 
+// médico: fatura e recebe, mas não desfaz documentos (auditoria M2)
+function naoMedico(user, acao) { if (restrito(user)) throw new HttpError(403, `O perfil de médico não pode ${acao}: peça à receção ou a um administrador.`); }
+function limites(o) { const fora = FISCAL.foraDosLimites(o); if (fora) throw new HttpError(400, fora); }
 function criarDocumento(body, user) {
   const tipo = body.tipo;
   if (!['FT', 'FS', 'FR', 'ND', 'NC', 'PF'].includes(tipo)) throw new HttpError(400, 'Tipo de documento inválido');
   const linhas = Array.isArray(body.linhas) ? body.linhas.filter(l => l && l.descricao) : [];
+  const corrige = tipo === 'NC' || tipo === 'ND';
+  if (corrige) naoMedico(user, 'emitir notas de crédito ou de débito');
+  limites({ linhas, notas: body.notas, origem: body.origem });
   const ligar = DEBITO.includes(tipo) && !user.formacao; // os documentos de formação não mexem nos tratamentos
   if (ligar) for (const l of linhas) if (l.tratamento_id) {
     const t = get(`SELECT t.paciente_id, d.numero FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
@@ -408,7 +429,7 @@ function criarDocumento(body, user) {
     if (t.numero) throw new HttpError(409, `"${l.descricao}" já está faturado (${t.numero}). Atualize a página.`);
   }
   return tx(() => {
-    const ls = linhas.map(linhaFiscal);
+    const ls = linhas.map(l => linhaFiscal(l, !corrige));
     // FR (e FS paga no ato) sem pagamentos discriminados: um só, pelo total, no meio indicado
     const noAto = tipo === 'FR' || (tipo === 'FS' && body.pago_ato !== false && body.pago_ato !== 0);
     const pagamentos = Array.isArray(body.pagamentos) ? body.pagamentos
@@ -423,7 +444,7 @@ function criarDocumento(body, user) {
 }
 
 function emAberto(pid) {
-  return all(`SELECT d.id, d.tipo, d.numero, d.data, d.total, COALESCE((SELECT SUM(valor) FROM pagamentos WHERE documento_id=d.id AND estado='ativo'),0) pago,
+  return all(`SELECT d.id, d.tipo, d.numero, d.data, d.total, d.legado, COALESCE((SELECT SUM(valor) FROM pagamentos WHERE documento_id=d.id AND estado='ativo'),0) pago,
     COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) creditado
     FROM documentos d WHERE d.paciente_id=? AND d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_DEB} ORDER BY d.data, d.id`, pid)
     .map(d => ({ ...d, em_divida: r2(d.total - d.pago - d.creditado) })).filter(d => d.em_divida > 0.004);
@@ -432,9 +453,12 @@ function emAberto(pid) {
 function criarRecibo(body, user) {
   const valor = r2(body.valor);
   if (!body.paciente_id) throw new HttpError(400, 'Escolha o paciente');
-  if (!(valor > 0)) throw new HttpError(400, 'Valor inválido');
+  if (!(valor > 0 && Number.isFinite(valor))) throw new HttpError(400, 'Valor inválido');
+  limites({ notas: body.notas });
   const ids = (Array.isArray(body.documento_ids) ? body.documento_ids : body.documento_id ? [body.documento_id] : []).map(Number);
   const abertos = emAberto(body.paciente_id).filter(d => ids.includes(d.id));
+  const legados = abertos.filter(d => d.legado === 1);
+  if (legados.length && legados.length < abertos.length) throw new HttpError(400, 'Os documentos anteriores à faturação certificada recebem-se num recibo à parte: escolha só esses, ou só os outros.');
   return tx(() => {
     const linhas = [], pagamentos = [], meio = { metodo: body.metodo, mecanismo: body.mecanismo, notas: body.notas };
     let resto = valor;
@@ -444,16 +468,32 @@ function criarRecibo(body, user) {
       linhas.push({ descricao: `Liquidação ${d.numero} de ${d.data.split('-').reverse().join('/')}`, preco: v, ref_documento: d.numero });
       pagamentos.push({ ...meio, valor: v, documento_id: d.id });
     }
-    if (resto > 0) {
-      linhas.push({ descricao: 'Pagamento por conta', preco: resto });
-      pagamentos.push({ ...meio, valor: resto });
-    }
+    // o recibo "por conta" acabou: dinheiro sem fatura é um adiantamento (fatura-recibo), que o SAF-T aceita
+    if (resto > 0) throw new HttpError(400, abertos.length
+      ? `O valor passa em ${resto.toFixed(2).replace('.', ',')} € o que está em dívida nos documentos escolhidos. Receba só o valor em dívida; o resto regista-se em "Receber adiantamento".`
+      : 'Escolha o documento que está a ser pago. Dinheiro recebido sem fatura regista-se em "Receber adiantamento".');
+    if (legados.length) return docComLinhas(reciboLegado(body, linhas, pagamentos, user));
     return docComLinhas(FISCAL.emitir({ tipo: 'RG', paciente_id: body.paciente_id, data: body.data, notas: body.notas, ref_documento_id: abertos.length === 1 ? abertos[0].id : null,
       linhas, pagamentos, formacao: user.formacao, confirmar_relogio: body.confirmar_relogio }, user));
   });
 }
+// Pagamento de documentos anteriores à certificação: recibo interno marcado como legado (sem série, assinatura nem ATCUD; fora do SAF-T).
+// Um RG certificado não pode referir uma fatura que o SAF-T não leva.
+function reciboLegado(body, linhas, pagamentos, user) {
+  if (user.formacao) throw new HttpError(400, 'Em modo de formação não se registam pagamentos de documentos antigos');
+  const data = today(), total = r2(linhas.reduce((a, l) => a + l.preco, 0));
+  const id = insert('documentos', { tipo: 'RC', paciente_id: body.paciente_id, data, total_base: total, total_iva: 0, total, estado: 'emitido', notas: body.notas || null,
+    user_id: user.id, legado: 1, system_entry_date: `${data}T${new Date().toTimeString().slice(0, 8)}`, ref_documento_id: pagamentos.length === 1 ? pagamentos[0].documento_id : null });
+  const numero = `RC L${data.slice(0, 4)}/${id}`; // numeração interna (o id): não é uma série fiscal
+  run('UPDATE documentos SET numero=? WHERE id=?', numero, id);
+  for (const l of linhas) insert('documento_linhas', { documento_id: id, descricao: l.descricao, qtd: 1, preco: l.preco, total: l.preco, ref_documento: l.ref_documento });
+  for (const p of pagamentos) insert('pagamentos', { paciente_id: body.paciente_id, documento_id: p.documento_id, recibo_id: id, data, valor: p.valor, metodo: String(p.metodo || 'Numerário').slice(0, 40), notas: p.notas || null });
+  D.log(user.id, 'recibo de documento antigo', numero);
+  return id;
+}
 
 function anularDocumento(id, user, motivo) {
+  naoMedico(user, 'anular documentos');
   tx(() => {
     FISCAL.anular(id, motivo, user);
     run("UPDATE tratamentos SET documento_id=NULL WHERE documento_id=? AND (SELECT tipo FROM documentos WHERE id=?) <> 'NC'", id, id);
@@ -516,6 +556,8 @@ function contaCorrente(pid) {
 function guardarOrcamento(id, body, user) {
   const linhas = Array.isArray(body.linhas) ? body.linhas.filter(l => l.descricao) : [];
   if (!body.paciente_id) throw new HttpError(400, 'Escolha o paciente');
+  limites({ linhas, notas: body.notas });
+  if (body.validade != null && body.validade !== '' && !FISCAL.dataValida(body.validade)) throw new HttpError(400, 'Validade inválida: escreva uma data (AAAA-MM-DD)');
   if (id) orcamentoRascunho(id);
   return tx(() => {
     let total = 0;
@@ -523,7 +565,7 @@ function guardarOrcamento(id, body, user) {
     const o = pick(body, ['paciente_id', 'medico_id', 'data', 'validade', 'notas']); // o estado só muda por aceitar/recusar
     o.total = r2(total);
     if (!o.data) o.data = today();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(o.data) || isNaN(new Date(o.data))) throw new HttpError(400, 'Data inválida');
+    if (!FISCAL.dataValida(o.data)) throw new HttpError(400, 'Data inválida');
     if (!o.validade) o.validade = D.addDays(o.data, Number(D.getConfig().validade_orcamento_dias) || 90);
     if (id) { update('orcamentos', id, o); run('DELETE FROM orcamento_linhas WHERE orcamento_id=?', id); }
     else { id = insert('orcamentos', o); run('UPDATE orcamentos SET numero=? WHERE id=?', `Rascunho ${id}`, id); } // o número fiscal (OR …) só existe depois de emitido
@@ -721,7 +763,7 @@ async function lembretesAutomaticos() {
 }
 
 // ---------- backup ----------
-// ZIP com clinica.db (cópia VACUUM INTO) e as pastas anexos/ e fiscal/ (chave de assinatura e estado das séries: sem elas a cópia não serve)
+// ZIP com clinica.db (cópia VACUUM INTO) e as pastas anexos/ e fiscal/ (a chave de assinatura: sem ela a cópia não serve)
 async function backup(res) {
   // dentro de DATA_DIR e só legível pelo dono; nome aleatório (dois backups em simultâneo não colidem); apagada no fim
   const tmp = path.join(D.DATA_DIR, `.clinica-backup-${crypto.randomBytes(6).toString('hex')}.db`);
@@ -733,7 +775,8 @@ async function backup(res) {
       const dir = path.join(D.DATA_DIR, pasta);
       for (const rel of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
         const f = path.join(dir, rel);
-        if (fs.statSync(f).isFile() && !rel.endsWith('.tmp')) entradas.push({ nome: pasta + '/' + rel.split(path.sep).join('/'), ficheiro: f });
+        // estado.json fica de fora: é ele que, ficando no disco, denuncia a reposição de uma cópia antiga (os números não se repetem)
+        if (fs.statSync(f).isFile() && !rel.endsWith('.tmp') && !(pasta === 'fiscal' && rel === 'estado.json')) entradas.push({ nome: pasta + '/' + rel.split(path.sep).join('/'), ficheiro: f });
       }
     }
     ZIP.verificar(entradas);
@@ -933,7 +976,7 @@ async function api(req, res, url) {
   // pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite=Strict)
   if (!['GET', 'HEAD'].includes(m) && req.headers.origin) {
     let host; try { host = new URL(req.headers.origin).host; } catch { host = null; }
-    const esperado = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
+    const esperado = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
     if (host !== esperado) throw new HttpError(403, 'Origem do pedido não permitida');
   }
   // sem sessão, recusa antes de ler/analisar o corpo (não gasta CPU nem memória com pedidos anónimos)
@@ -992,6 +1035,10 @@ async function api(req, res, url) {
       if (m === 'GET') return cfgPublica();
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
+      // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
+      if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS NOT 1 LIMIT 1')) {
+        throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
+      }
       for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
       D.log(user.id, 'alterar configuração', Object.keys(body).join(','));
       return cfgPublica();
@@ -1009,6 +1056,8 @@ async function api(req, res, url) {
         entidades: all('SELECT * FROM entidades ORDER BY nome'), laboratorios: all('SELECT * FROM laboratorios ORDER BY nome'),
         armazens: all('SELECT * FROM armazens ORDER BY id'), sms_modelos: all('SELECT * FROM sms_modelos ORDER BY nome'),
         ivas: all('SELECT * FROM ivas ORDER BY regiao, taxa'), isencoes: D.ISENCOES,
+        meios_pagamento: Object.keys(FISCAL.MECANISMOS), motivos_nc: Object.entries(FISCAL.MOTIVOS_NC), // listas únicas do núcleo fiscal
+
         tipos_bloqueio: TIPOS_BLOQ, utilizadores: all('SELECT id, nome FROM users ORDER BY nome'), anexo_categorias: ANX.CATEGORIAS,
         config: cfgPublica(),
       };
@@ -1164,7 +1213,12 @@ async function api(req, res, url) {
       if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
       if (m === 'POST') return guardarMarcacao(null, body, user);
       if (m === 'PUT' && id) return guardarMarcacao(id, body, user);
-      if (m === 'DELETE' && id) { run('DELETE FROM marcacoes WHERE id=?', id); D.log(user.id, 'eliminar marcação', `id=${id}`); return { ok: true }; }
+      if (m === 'DELETE' && id) {
+        // consulta com fecho clínico, "sem cobrança" ou atos feitos: apagá-la fazia desaparecer o que está por cobrar
+        if (!isAdmin(user) && get("SELECT 1 FROM marcacoes m WHERE m.id=? AND (m.fecho_clinico IS NOT NULL OR m.sem_cobranca IS NOT NULL OR EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado'))", id)) {
+          throw new HttpError(409, 'Esta consulta já tem atos feitos ou foi fechada: não se apaga. Mude-lhe o estado (Desmarcada/Faltou) ou peça a um administrador.');
+        }
+        run('DELETE FROM marcacoes WHERE id=?', id); D.log(user.id, 'eliminar marcação', `id=${id}`); return { ok: true }; }
       break;
     }
     case 'pesquisa-vagas': { // procura horários livres para um ou dois médicos em simultâneo
@@ -1263,8 +1317,11 @@ async function api(req, res, url) {
         const para = body.para || get('SELECT email FROM pacientes WHERE id=?', d.paciente_id)?.email;
         if (!para) throw new HttpError(400, 'O paciente não tem e-mail');
         // o mesmo HTML da impressão (feito no servidor a partir da BD, nunca HTML vindo do browser); conta como uma via entregue
-        await COM.enviarEmail(cfg, { para, assunto: `${d.tipo_nome} ${d.numero} — ${cfg.clinica_nome || ''}`,
-          html: IMP.documentoHtml(id, { intro: `<div style="font-family:Arial,sans-serif;font-size:13px;max-width:210mm;margin:0 auto 12px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}</div>` }) });
+        // e vai em anexo .html: no corpo, os programas de e-mail estragam os estilos e o QR (SVG)
+        const prep = d.ambiente === 'preparacao' ? '[PREPARAÇÃO — sem validade fiscal] ' : '';
+        await COM.enviarEmail(cfg, { para, assunto: `${prep}${d.tipo_nome} ${d.numero} — ${cfg.clinica_nome || ''}`,
+          html: `<div style="font-family:Arial,sans-serif;font-size:13px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}<p>O documento ${escHtml(d.numero)} segue em anexo: abra o ficheiro para o ver ou imprimir.</p></div>`,
+          anexos: [{ nome: `${String(d.numero).replace(/[^A-Za-z0-9._-]+/g, '_')}.html`, tipo: 'text/html; charset=utf-8', conteudo: IMP.documentoHtml(id) }] });
         IMP.contar(id);
         run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal) VALUES (?,?,?,datetime('now','localtime'),'enviado',?,'email')", d.paciente_id, para, `${d.tipo_nome} ${d.numero} enviado por e-mail`, user.id);
         D.log(user.id, 'enviar documento por e-mail', d.numero);
@@ -1404,7 +1461,7 @@ async function tratar(req, res) {
   } catch (e) {
     const status = e.status || (e.code === 'ERR_INVALID_URL' ? 400 : 500);
     if (status === 500) console.error(e);
-    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : e.message, ...(e.codigo && { codigo: e.codigo }) });
+    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : e.message, ...(e.codigo && { codigo: e.codigo }), ...(status !== 500 && e.extra) });
   }
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)

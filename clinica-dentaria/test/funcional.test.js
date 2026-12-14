@@ -43,7 +43,10 @@ test('dados de base: 2 pacientes, 3 marcações hoje, FR 100 + FT 60 com recibo 
   P1 = (await ok('POST', 't/pacientes', { nome: 'Ana Lista', medico_id: M })).id;
   P2 = (await ok('POST', 't/pacientes', { nome: 'Bruno Lista' })).id;
   const marc = (p, h, extra = {}) => ok('POST', 'marcacoes', { paciente_id: p, medico_id: M, inicio: `${HOJE}T${h}`, fim: `${HOJE}T${h.replace(':00', ':30')}`, forcar: true, ...extra });
-  await marc(P1, '10:00', { estado_id: est['Concluída'] });
+  // criada já "Concluída": fica por cobrar (409 com o id) e só conclui pela cobrança
+  const c = await api('POST', 'marcacoes', { paciente_id: P1, medico_id: M, inicio: `${HOJE}T10:00`, fim: `${HOJE}T10:30`, forcar: true, estado_id: est['Concluída'] });
+  assert.equal(c.status, 409); assert.equal(c.body.codigo, 'por_cobrar');
+  await ok('POST', `consultas/${c.body.marcacao_id}/cobrar`, { sem_cobranca: 'Só veio mostrar o aparelho' });
   await marc(P2, '11:00', { estado_id: est.Faltou });
   const m3 = await marc(P1, '12:00');
   await ok('PUT', `marcacoes/${m3.id}`, { inicio: `${HOJE}T12:30`, fim: `${HOJE}T13:00`, forcar: true });

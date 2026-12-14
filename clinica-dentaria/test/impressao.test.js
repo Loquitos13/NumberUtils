@@ -45,7 +45,7 @@ const CAIXA_PREP = '<div class="aviso forte">DOCUMENTO SEM VALIDADE FISCAL — p
 const paginas = h => h.split('<section class="pg">').slice(1);
 // mexer num documento emitido só é possível sem os triggers fiscais (os testes simulam dados gravados; a aplicação nunca o faz)
 function semTriggers(fn) {
-  D.db.exec('DROP TRIGGER fiscal_doc_upd; DROP TRIGGER fiscal_lin_upd');
+  D.db.exec('DROP TRIGGER fiscal_doc_upd; DROP TRIGGER fiscal_lin_upd; DROP TRIGGER IF EXISTS fiscal_pag_upd');
   try { fn(); } finally { D.triggersFiscais(); }
 }
 const colEmitente = () => { if (!D.all('PRAGMA table_info(documentos)').some(c => c.name === 'emitente')) D.db.exec('ALTER TABLE documentos ADD COLUMN emitente TEXT'); };
@@ -189,7 +189,7 @@ test('fatura mista de 30 linhas: 2 páginas, ATCUD e cabeçalho da tabela em amb
   assert.equal(h.split(CAIXA_PREP).length - 1, 2);
 });
 
-test('e-mail: leva o HTML do servidor (o mesmo da impressão) e conta como via entregue', async () => {
+test('e-mail: leva em anexo o HTML do servidor (o mesmo da impressão) e conta como via entregue', async () => {
   const d = await doc('FR', semNif, [L(30)]);
   const original = await html(d.id);
   const enviados = []; const orig = COM.enviarEmail; COM.enviarEmail = async (cfg, m) => { enviados.push(m); };
@@ -200,9 +200,11 @@ test('e-mail: leva o HTML do servidor (o mesmo da impressão) e conta como via e
   assert.equal(m.para, 'rui@exemplo.pt');
   assert.ok(!m.html.includes('phish') && !m.html.includes('<script>'), 'HTML do cliente ignorado, mensagem escapada');
   assert.ok(m.html.includes('Olá &lt;script&gt;<br>segue o documento'));
-  assert.match(m.html, ATCUD_QR);
-  assert.ok(m.html.includes(d.numero) && m.html.includes('30,00') && m.html.includes(PREP) && m.html.includes('<div class="via">Original</div>'));
-  assert.equal(m.html.replace(/<body>[^]*?<section/, '<body>\n<section').replace(/\u00a0/g, ' '), original, 'igual à impressão, com a mensagem antes');
+  const anexo = String(m.anexos[0].conteudo); // o documento vai em anexo .html; o corpo leva só a mensagem
+  assert.match(m.anexos[0].nome, /\.html$/);
+  assert.match(anexo, ATCUD_QR);
+  assert.ok(anexo.includes(d.numero) && anexo.includes('30,00') && anexo.includes(PREP) && anexo.includes('<div class="via">Original</div>'));
+  assert.equal(anexo.replace(/\u00a0/g, ' '), original.replace(/\u00a0/g, ' '), 'igual à impressão');
   assert.ok((await html(d.id)).includes('2.ª via') && (await html(d.id, '?via=1')).includes('2.ª via'), 'depois do envio, a impressão já é 2.ª via, mesmo pedindo via=1');
 });
 
@@ -255,20 +257,20 @@ test('S4: desconto impresso com 2 casas no máximo; um abate que não é percent
 });
 
 test('L8: emitente e médico saem como ficaram gravados na emissão (documentos.emitente), não como estão hoje', async () => {
+  await ok('PUT', 'config', { clinica_nome: 'Clínica Antiga', clinica_morada: 'Rua Velha, 1', clinica_ers: 'E1' });
   const d = await doc('FT', comNif, [L(20)], { medico_id: medico });
-  await ok('PUT', 'config', { clinica_nome: 'Clínica Antiga', clinica_nif: '501442600', clinica_morada: 'Rua Velha, 1', clinica_ers: 'E1' });
-  // sem snapshot (documento anterior à coluna): dados atuais
+  // a emissão grava o emitente
   assert.ok((await html(d.id)).includes('<b>Clínica Antiga</b>Rua Velha, 1') && (await html(d.id)).includes('Médico: Dra. Alfa'));
   colEmitente(); // noutro ramo a emissão já a preenche; aqui grava-se à mão o que a emissão gravaria
   const e = await doc('FT', comNif, [...Array(30).keys()].map(i => L(10, { descricao: `Tratamento ${i + 1}` })), { medico_id: medico });
   if (!D.get('SELECT emitente FROM documentos WHERE id=?', e.id).emitente) {
-    semTriggers(() => D.run('UPDATE documentos SET emitente=? WHERE id=?', JSON.stringify({ clinica_nome: 'Clínica Antiga', clinica_nif: '501442600', clinica_morada: 'Rua Velha, 1', clinica_ers: 'E1', medico_nome: 'Dra. Alfa' }), e.id));
+    semTriggers(() => D.run('UPDATE documentos SET emitente=? WHERE id=?', JSON.stringify({ clinica_nome: 'Clínica Antiga', clinica_morada: 'Rua Velha, 1', clinica_ers: 'E1', medico_nome: 'Dra. Alfa' }), e.id));
   }
-  await ok('PUT', 'config', { clinica_nome: 'Clínica Nova', clinica_nif: '509442013', clinica_morada: 'Avenida Nova, 2', clinica_ers: '' });
+  await ok('PUT', 'config', { clinica_nome: 'Clínica Nova', clinica_morada: 'Avenida Nova, 2', clinica_ers: '' });
   await ok('PUT', 't/medicos/' + medico, { nome: 'Dra. Alfa Casada', ativo: 1 });
   try {
     const h = await html(e.id), pags = paginas(h);
-    assert.ok(h.includes('<b>Clínica Antiga</b>Rua Velha, 1<br>NIF 501442600') && h.includes('ERS n.º E1') && h.includes('Médico: Dra. Alfa<br>'), 'cabeçalho da emissão');
+    assert.ok(h.includes('<b>Clínica Antiga</b>Rua Velha, 1<br>') && h.includes('ERS n.º E1') && h.includes('Médico: Dra. Alfa<br>'), 'cabeçalho da emissão');
     assert.ok(pags[1].includes('<span>Clínica Antiga</span>'), 'cabeçalho das páginas seguintes');
     assert.ok(!h.includes('Clínica Nova') && !h.includes('Avenida Nova') && !h.includes('Casada'));
     assert.ok((await html(d.id)).includes('Clínica Nova') || !!D.get('SELECT emitente FROM documentos WHERE id=?', d.id).emitente, 'sem snapshot cai para os dados atuais');
