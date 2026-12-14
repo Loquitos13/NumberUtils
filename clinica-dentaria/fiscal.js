@@ -244,7 +244,7 @@ function abatesDe(adiantamentoId) {
     WHERE a.adiantamento_id=? AND CASE WHEN a.documento_id IS NULL
       THEN EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)
       ELSE t.documento_id=a.documento_id AND EXISTS (SELECT 1 FROM documentos f WHERE f.id=a.documento_id AND f.estado='emitido') END
-    GROUP BY a.documento_id HAVING SUM(a.valor) > 0.004`, adiantamentoId);
+    GROUP BY a.documento_id HAVING SUM(a.valor) > 0.004 ORDER BY a.documento_id`, adiantamentoId);
 }
 
 // Emite um documento numa só transação e devolve o id. e: { tipo, paciente_id, linhas: [{ descricao, qtd?, preco, desconto_pct?, iva (taxa),

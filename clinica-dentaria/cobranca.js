@@ -88,7 +88,7 @@ function estadoDe(m, feitos, de = desde()) {
 function estados(rows) {
   if (!rows.length) return rows;
   const porMarc = new Map(), de = desde();
-  for (const t of all(`${SQL_T} WHERE t.estado='realizado' AND t.marcacao_id IN (${rows.map(r => Number(r.id) || 0).join(',')})`)) {
+  for (const t of all(`${SQL_T} WHERE t.estado='realizado' AND t.marcacao_id IN (${rows.map(r => Number(r.id) || 0).join(',')}) ORDER BY t.id`)) {
     if (!porMarc.has(t.marcacao_id)) porMarc.set(t.marcacao_id, []);
     porMarc.get(t.marcacao_id).push(t);
   }
@@ -435,7 +435,7 @@ function pendentes(user) {
   const p2_ = [de], w2 = S.soMeus(user, 'm.paciente_id', ['m.fecho_clinico IS NOT NULL', 'm.sem_cobranca IS NULL', 'm.inicio >= ?',
     "NOT EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado')"], p2_);
   for (const m of all(`SELECT m.id, m.paciente_id, m.servico_id, m.inicio, p.nome paciente_nome, md.nome medico_nome, s.nome servico_nome FROM marcacoes m
-    JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id WHERE ${w2.join(' AND ')}`, ...p2_)) {
+    JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id WHERE ${w2.join(' AND ')} ORDER BY m.id`, ...p2_)) {
     grupos.set('m' + m.id, { marcacao_id: m.id, paciente_id: m.paciente_id, paciente_nome: m.paciente_nome, medico_nome: m.medico_nome, data: m.inicio.slice(0, 10),
       atos: [m.servico_nome || 'Consulta'], valor: proposta(m.servico_id, m.paciente_id)?.total || 0 });
   }

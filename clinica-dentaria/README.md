@@ -2,7 +2,7 @@
 
 Aplicação web completa para gerir uma clínica dentária: corre num computador da clínica (servidor) e é usada no browser de qualquer posto da rede local, incluindo tablets.
 
-**Sem dependências externas:** só precisa do [Node.js](https://nodejs.org) 22.13 ou superior. A base de dados (SQLite) é um único ficheiro em `data/clinica.db`.
+Só precisa do [Node.js](https://nodejs.org) 22.13 ou superior e de duas bibliotecas, instaladas com `npm install` (o `iniciar.bat` fá-lo no primeiro arranque): a base de dados é Postgres embutido ([PGlite](https://pglite.dev)), guardada na pasta `data/pg`.
 
 ## Instalar e iniciar
 
@@ -15,6 +15,7 @@ Aplicação web completa para gerir uma clínica dentária: corre num computador
 ### Linux / macOS
 ```bash
 cd clinica-dentaria
+npm install          # só da primeira vez
 npm start            # ou: node server.js
 ```
 Variáveis opcionais: `PORT=8080` (porta) e `DATA_DIR=/caminho` (pasta da base de dados).
@@ -77,7 +78,7 @@ Passo a passo com o [mkcert](https://github.com/FiloSottile/mkcert) (cria uma "a
 
 - **Faturação:** ver a secção *Faturação certificada* abaixo. Enquanto a AT não atribuir o número de certificado, os documentos emitidos pela aplicação **não têm validade fiscal** e as faturas oficiais continuam a ser emitidas num programa certificado. A aplicação não comunica com a AT por webservice: as séries registam-se à mão no Portal das Finanças e as faturas comunicam-se pelo ficheiro SAF-T mensal.
 - **SMS:** as mensagens são preparadas e registadas no histórico; sem um fornecedor de SMS configurado, podem ser copiadas ou abertas no telemóvel (link `sms:`). A integração com um gateway (ex.: o seu fornecedor atual) pode ser adicionada em `server.js` → `prepararSms`.
-- **Cópias de segurança:** em *Configuração → Cópia de segurança* descarrega um `.zip` com a base de dados (`clinica.db`), os anexos (`anexos/`: RX, fotos, documentos) e a chave de assinatura das faturas (`fiscal/chave-privada.pem`). Quem tiver o `.zip` tem os dados dos pacientes e pode assinar documentos em nome da clínica: faça a cópia diariamente e guarde-a fora do computador, num local seguro (o administrador vê um aviso vermelho se a última cópia descarregada tiver mais de 7 dias). O servidor grava também uma cópia por dia em `data/copias/` e guarda as últimas 14, mas ficam no mesmo disco e não protegem de uma avaria; as cópias guardam-se 10 anos. Para restaurar: extraia o `.zip` (no Windows, botão direito → *Extrair tudo*), pare o servidor, substitua `data/clinica.db` e a pasta `data/anexos` pelos do `.zip` e volte a iniciar. Da pasta `fiscal/` reponha só `chave-privada.pem`, e só se faltar: repor uma cópia antiga tem consequências na faturação (ver `docs/certificacao/guia.md`, ponto 10). Limite: o `.zip` não pode passar de 4 GB (nem 65535 ficheiros); acima disso, copie a pasta `data/` inteira com o servidor parado.
+- **Cópias de segurança:** em *Configuração → Cópia de segurança* descarrega um `.zip` com a base de dados (`clinica.sql`, os dados de todas as tabelas), os anexos (`anexos/`: RX, fotos, documentos) e a chave de assinatura das faturas (`fiscal/chave-privada.pem`). Quem tiver o `.zip` tem os dados dos pacientes e pode assinar documentos em nome da clínica: faça a cópia diariamente e guarde-a fora do computador, num local seguro (o administrador vê um aviso vermelho se a última cópia descarregada tiver mais de 7 dias). O servidor grava também uma cópia por dia em `data/copias/` e guarda as últimas 14, mas ficam no mesmo disco e não protegem de uma avaria; as cópias guardam-se 10 anos. Para restaurar: extraia o `.zip` (no Windows, botão direito → *Extrair tudo*), pare o servidor, apague a pasta `data/pg`, ponha em `data/` o `clinica.sql` e a pasta `anexos` do `.zip` e volte a iniciar (o arranque carrega o `clinica.sql` numa base de dados nova). Da pasta `fiscal/` reponha só `chave-privada.pem`, e só se faltar: repor uma cópia antiga tem consequências na faturação (ver `docs/certificacao/guia.md`, ponto 10). Limite: o `.zip` não pode passar de 4 GB (nem 65535 ficheiros); acima disso, copie a pasta `data/` inteira com o servidor parado.
 - **Rede e segurança:** o servidor aceita ligações da rede local (porta 3000). Não o exponha diretamente à Internet; para acesso remoto use uma VPN. Se a rede for partilhada com o Wi-Fi de convidados, ative o HTTPS (ver acima). Os dados de saúde são dados sensíveis (RGPD): mantenha o computador servidor protegido por palavra-passe e com o disco cifrado (BitLocker).
 - **Migração de dados:** para importar pacientes de outro sistema, exporte-os para CSV (separador `;` ou `,`, 1.ª linha com os cabeçalhos) e use *Configuração → Importar pacientes*: associe cada coluna a um campo da ficha, faça uma simulação para ver os erros por linha e depois importe. Linhas de pacientes que já existem (mesmo n.º de processo ou NIF) são ignoradas.
 
@@ -112,6 +113,7 @@ clinica-dentaria/
 ├── anexos.js        Ficheiros do paciente (upload, download, apagar)
 ├── importar.js      Importação de pacientes a partir de CSV
 ├── zip.js           Escritor ZIP mínimo (cópia de segurança)
+├── db-worker.js     Ponte síncrona para o Postgres (PGlite embutido)
 ├── iniciar.bat      Arranque no Windows
 ├── docs/            Especificações e documentação da certificação (docs/certificacao/)
 ├── scripts/         dicionario-dados.js (gera o dicionário de dados)

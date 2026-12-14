@@ -25,7 +25,8 @@ if (isMainThread) {
       if (fechada) throw new Error('base de dados fechada');
       Atomics.store(flag, 0, 0);
       port1.postMessage(m);
-      if (Atomics.wait(flag, 0, 0, ESPERA_MS) === 'timed-out') throw new Error('a base de dados não respondeu');
+      // em ciclo: o notify da resposta anterior pode chegar já depois de este wait ter começado (acordava sem resposta)
+      while (Atomics.load(flag, 0) === 0) if (Atomics.wait(flag, 0, 0, ESPERA_MS) === 'timed-out') throw new Error('a base de dados não respondeu');
       const r = receiveMessageOnPort(port1).message;
       if (r.erro) throw Object.assign(new Error(r.erro), { code: r.code, detail: r.detail, constraint: r.constraint });
       return r;

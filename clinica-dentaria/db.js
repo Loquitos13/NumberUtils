@@ -49,14 +49,22 @@ function pg(sql) {
   eq("SELECT a FROM logs WHERE x=? AND y='?' ORDER BY a, b DESC, f(c, d) LIMIT ?", "SELECT a FROM logs WHERE x=$1 AND y='?' ORDER BY a NULLS FIRST, b DESC NULLS LAST, f(c, d) NULLS FIRST LIMIT $2");
   eq('SELECT (SELECT x FROM users ORDER BY y DESC), z FROM logs l ORDER BY l.id DESC, id, n', 'SELECT (SELECT x FROM users ORDER BY y DESC NULLS LAST), z FROM logs l ORDER BY l.id DESC, id, n NULLS FIRST');
 }
-function all(sql, ...p) { return P.q(pg(sql), p).rows; }
-function get(sql, ...p) { return P.q(pg(sql), p).rows[0]; }
+// parâmetros como no node:sqlite: só texto, números e null (um NaN grava-se como NULL); o resto é erro de quem chama, igual em qualquer backend
+function prm(p) {
+  return p.map(v => {
+    if (v === null || typeof v === 'string') return v;
+    if (typeof v === 'number') return Number.isNaN(v) ? null : v;
+    throw new TypeError(`Valor de tipo ${typeof v} não pode ser parâmetro de SQL`);
+  });
+}
+function all(sql, ...p) { return P.q(pg(sql), prm(p)).rows; }
+function get(sql, ...p) { return P.q(pg(sql), prm(p)).rows[0]; }
 // { lastInsertRowid, changes } como no SQLite: um INSERT numa tabela com id devolve-o (RETURNING id)
 const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas'];
 function run(sql, ...p) {
   const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
   const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
-  const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), p);
+  const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), prm(p));
   return { changes: r.n, lastInsertRowid: comId && r.rows.length ? r.rows.at(-1).id : 0 };
 }
 // o que resta do "handle" do SQLite que módulos, testes e scripts usam diretamente
@@ -665,12 +673,14 @@ function exportar(ficheiro) {
   try {
     tx(() => { // dentro de uma transação: o que se lê é coerente entre tabelas
       for (const t of tabelas()) {
-        const cc = colunas(t), cols = cc.map(c => c.name), LOTE = 500;
-        for (let de = 0; ; de += LOTE) {
-          const linhas = all(`SELECT ${cols.join(',')} FROM ${t} ORDER BY 1${cols.length > 1 ? ', 2' : ''} LIMIT ${LOTE} OFFSET ${de}`);
-          // uma instrução por linha do ficheiro (as mudanças de linha dos dados vão como E'\n'): repor é correr linha a linha
+        const cc = colunas(t), cols = cc.map(c => c.name), LOTE = 500, porId = cols.includes('id');
+        // tabelas com id: lê-se aos lotes, a seguir ao último id lido (as outras são pequenas: de uma vez)
+        for (let ultimo = -1; ;) {
+          const linhas = porId ? all(`SELECT ${cols.join(',')} FROM ${t} WHERE id > ? ORDER BY id LIMIT ${LOTE}`, ultimo) : all(`SELECT ${cols.join(',')} FROM ${t} ORDER BY 1${cols.length > 1 ? ', 2' : ''}`);
+          // uma instrução por linha do ficheiro (as mudanças de linha dos dados vão como chr(10)): repor é correr linha a linha
           if (linhas.length) fs.writeSync(fd, `INSERT INTO ${t} (${cols.join(',')}) VALUES ${linhas.map(l => '(' + cols.map(c => literal(l[c])).join(',') + ')').join(',')};`.replace(/\r/g, "'||chr(13)||'").replace(/\n/g, "'||chr(10)||'") + '\n');
-          if (linhas.length < LOTE) break;
+          if (!porId || linhas.length < LOTE) break;
+          ultimo = linhas.at(-1).id;
         }
         for (const { name: c } of cc.filter(c => c.identidade)) fs.writeSync(fd, `SELECT setval(pg_get_serial_sequence('${t}','${c}'), COALESCE((SELECT MAX(${c}) FROM ${t}), 0) + 1, false);\n`);
       }

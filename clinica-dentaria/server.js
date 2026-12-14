@@ -375,8 +375,8 @@ const TIPOS_BLOQ = { ferias: 'Férias', congresso: 'Congresso/formação', ausen
 
 // intervalos ocupados (marcações ativas + bloqueios) de um médico num dia
 function ocupacaoDia(medicoId, dia) {
-  const marc = all(`SELECT inicio, fim FROM marcacoes WHERE medico_id=? AND inicio >= ? AND inicio < ? AND estado_id NOT IN (SELECT id FROM estados WHERE categoria IN ('INATIVAS','FALTAS'))`, medicoId, dia, dia + 'U');
-  const bl = all('SELECT inicio, fim FROM bloqueios WHERE (medico_id=? OR medico_id IS NULL) AND inicio <= ? AND fim >= ?', medicoId, dia + 'T23:59', dia + 'T00:00');
+  const marc = all(`SELECT inicio, fim FROM marcacoes WHERE medico_id=? AND inicio >= ? AND inicio < ? AND estado_id NOT IN (SELECT id FROM estados WHERE categoria IN ('INATIVAS','FALTAS')) ORDER BY inicio, id`, medicoId, dia, dia + 'U');
+  const bl = all('SELECT inicio, fim FROM bloqueios WHERE (medico_id=? OR medico_id IS NULL) AND inicio <= ? AND fim >= ? ORDER BY inicio, id', medicoId, dia + 'T23:59', dia + 'T00:00');
   return [...marc, ...bl];
 }
 
@@ -552,7 +552,7 @@ function docComLinhas(id) {
     LEFT JOIN users u ON u.id=d.user_id WHERE d.id=?`, id);
   if (!d) throw new HttpError(404, 'Documento não encontrado');
   d.linhas = all('SELECT * FROM documento_linhas WHERE documento_id=? ORDER BY id', id);
-  d.pagamentos = all("SELECT * FROM pagamentos WHERE recibo_id=? OR documento_id=?", id, id);
+  d.pagamentos = all("SELECT * FROM pagamentos WHERE recibo_id=? OR documento_id=? ORDER BY id", id, id);
   d.tipo_nome = TIPOS_DOC[d.tipo] || d.tipo;
   d.pago = r2(get("SELECT COALESCE(SUM(valor),0) v FROM pagamentos WHERE documento_id=? AND estado='ativo'", id).v);
   d.creditado = r2(get("SELECT COALESCE(SUM(total),0) v FROM documentos WHERE ref_documento_id=? AND tipo='NC' AND estado='emitido'", id).v);
@@ -805,7 +805,7 @@ async function lembretesAutomaticos() {
     const agoraD = new Date(); const lim = new Date(agoraD.getTime() + horas * 3600e3);
     const f = d => `${dataLocal(d)}T${horaLocal(d)}`;
     const ids = all(`SELECT m.id FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio > ? AND m.inicio <= ? AND m.lembrete_em IS NULL
-      AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS')`, f(agoraD), f(lim)).map(r => r.id);
+      AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS') ORDER BY m.inicio, m.id`, f(agoraD), f(lim)).map(r => r.id);
     for (const id of ids) {
       run("UPDATE marcacoes SET lembrete_em=agora() WHERE id=?", id);
       await enviarMensagens({ modelo_id: Number(cfg.lembrete_modelo_id), canais, marcacao_ids: [id], enviar: true }, null);
@@ -1233,7 +1233,7 @@ async function api(req, res, url) {
         const s = (q.get('q') || '').trim();
         const where = []; const params = [];
         if (s) {
-          const like = `%${s}%`;
+          const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o ILIKE a percorrer a tabela durante segundos
           where.push('(p.nome ILIKE ? OR p.nif ILIKE ? OR p.telemovel ILIKE ? OR p.telefone ILIKE ? OR p.email ILIKE ? OR CAST(p.numero AS TEXT) = ?)');
           params.push(like, like, like, like, like, s);
         }
@@ -1531,7 +1531,7 @@ async function api(req, res, url) {
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
-        aniversarios: all(`SELECT id, nome, data_nasc FROM pacientes WHERE ${wAniv.join(' AND ')}`, ...pAniv),
+        aniversarios: all(`SELECT id, nome, data_nasc FROM pacientes WHERE ${wAniv.join(' AND ')} ORDER BY id`, ...pAniv),
         faturado_hoje: ambito === 'clinica' ? r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data=?`, d).s)
           : ambito === 'medico' ? r2(get(`SELECT COALESCE(SUM(${SQL_ATO}),0) s ${SQL_ATOS} AND d.data=? AND ${SQL_MED_ATO}=?`, d, user.medico_id ?? -1).s) : undefined,
         recebido_hoje: ambito === 'clinica' ? r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND data=?", d).s) : undefined,
@@ -1582,9 +1582,11 @@ async function tratar(req, res) {
     const out = await api(req, res, url);
     if (out !== undefined && !res.headersSent) send(res, 200, out);
   } catch (e) {
-    const status = e.status || (e.code === 'ERR_INVALID_URL' ? 400 : 500);
+    // 22xxx (Postgres): um valor que não cabe no tipo da coluna, por exemplo texto num campo numérico — é um pedido errado, não um erro do servidor
+    const valor = !e.status && /^22\w{3}$/.test(e.code);
+    const status = e.status || (e.code === 'ERR_INVALID_URL' || valor ? 400 : 500);
     if (status === 500) console.error(e);
-    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : e.message, ...(e.codigo && { codigo: e.codigo }), ...(status !== 500 && e.extra) });
+    if (!res.headersSent) send(res, status, { erro: status === 500 ? 'Erro interno' : valor ? 'Valor inválido' : e.message, ...(e.codigo && { codigo: e.codigo }), ...(status !== 500 && e.extra) });
   }
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)
