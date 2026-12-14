@@ -1,7 +1,7 @@
 'use strict';
 /* Configuração: clínica, agenda, tabelas de referência, utilizadores, registos, cópias de segurança */
 const CFG_SECTIONS = [
-  ['clinica', 'Empresa / clínica'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
+  ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
   ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'],
   ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
 ];
@@ -95,13 +95,14 @@ async function crudSection(body, def) {
 route('config', async (view, [sec = 'clinica']) => {
   const admin = App.user.perfil === 'admin';
   view.innerHTML = `<div class="page-head"><h1>Configuração</h1></div>
-    <div class="subnav">${CFG_SECTIONS.map(([k, l]) => `<button class="${k === sec ? 'active' : ''}" ${k === sec ? 'aria-current="page"' : ''} data-s="${k}">${l}</button>`).join('')}</div>
+    <div class="subnav">${CFG_SECTIONS.filter(([k]) => k !== 'fiscal' || admin).map(([k, l]) => `<button class="${k === sec ? 'active' : ''}" ${k === sec ? 'aria-current="page"' : ''} data-s="${k}">${l}</button>`).join('')}</div>
     ${admin ? '' : '<div class="alert">Apenas administradores podem alterar a configuração. Está em modo de consulta.</div>'}
     <div class="card" id="cf-body"></div>`;
   $$('.subnav button', view).forEach(b => b.onclick = () => go('#/config/' + b.dataset.s));
   const body = $('#cf-body');
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
+  if (sec === 'fiscal') { if (admin) return fiscalSection(body); body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
   const c = L().config;
   const saveCfg = async (form) => { await act(() => PUT('config', readForm(form)), 'Configuração guardada'); await refreshLookups(); render(); };
 
