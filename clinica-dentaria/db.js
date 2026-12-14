@@ -78,6 +78,7 @@ const db = {
   prepare: sql => ({ all: (...p) => all(sql, ...p), get: (...p) => get(sql, ...p), run: (...p) => run(sql, ...p) }),
   close() { P.fechar(); },
   get isTransaction() { return P.tx > 0; },
+  get instrucoes() { return P.n; }, // idas à base de dados até agora (DB_CONTAR=1 mostra as de cada pedido)
 };
 
 // aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
@@ -376,12 +377,24 @@ function triggersFiscais() {
     ['fiscal_entato_upd', 'entidade_atos', 'UPDATE', '', 'Comparticipação da entidade: o registo não se altera'],
     ['fiscal_entato_del', 'entidade_atos', 'DELETE', '', 'Comparticipação da entidade: o registo não se apaga'],
   ];
-  db.exec(T.map(([nome, tabela, evento, cond, msg]) => `
-    CREATE OR REPLACE FUNCTION ${nome}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  const corpo = ([, , evento, cond, msg]) => ` BEGIN
       IF ${cond || 'TRUE'} THEN RAISE EXCEPTION '${msg}'; END IF;
-      RETURN ${evento === 'DELETE' ? 'OLD' : 'NEW'}; END $f$;
-    DROP TRIGGER IF EXISTS ${nome} ON ${tabela};
-    CREATE TRIGGER ${nome} BEFORE ${evento} ON ${tabela} FOR EACH ROW EXECUTE FUNCTION ${nome}();`).join(''));
+      RETURN ${evento === 'DELETE' ? 'OLD' : 'NEW'}; END `;
+  // Chama-se em cada arranque (repõe o que alguém tenha tirado ou trocado), mas só mexe quando é preciso: uma leitura compara o que lá está
+  // (tabela, evento, ativo, corpo da função) com o que devia estar. Criá-los sempre eram dezenas de instruções de DDL por arranque a frio, e
+  // duas instâncias a fazê-lo ao mesmo tempo num Postgres a sério dão "tuple concurrently updated".
+  const BITS = { INSERT: 7, DELETE: 11, UPDATE: 19 }; // pg_trigger.tgtype de BEFORE … FOR EACH ROW
+  const emDia = () => {
+    const ha = new Map(all("SELECT t.tgname, c.relname, t.tgtype, t.tgenabled, p.prosrc FROM pg_class c, pg_trigger t, pg_proc p WHERE t.tgrelid=c.oid AND p.oid=t.tgfoid AND NOT t.tgisinternal AND t.tgname LIKE 'fiscal%'").map(r => [r.tgname, r]));
+    return ha.size === T.length && T.every(t => { const h = ha.get(t[0]); return h && h.relname === t[1] && h.tgtype === BITS[t[2]] && h.tgenabled === 'O' && h.prosrc === corpo(t); });
+  };
+  if (emDia()) return;
+  tx(() => {
+    if (!emDia()) db.exec(T.map(t => `
+    CREATE OR REPLACE FUNCTION ${t[0]}() RETURNS trigger LANGUAGE plpgsql AS $f$${corpo(t)}$f$;
+    DROP TRIGGER IF EXISTS ${t[0]} ON ${t[1]};
+    CREATE TRIGGER ${t[0]} BEFORE ${t[2]} ON ${t[1]} FOR EACH ROW EXECUTE FUNCTION ${t[0]}();`).join(''));
+  });
 }
 // índices: sem eles cada pesquisa por paciente percorre a tabela toda
 const INDICES = `
@@ -712,8 +725,11 @@ function repor() {
 // (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
 const DDL = () => [SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
 const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc'].join('\n')).digest('hex').slice(0, 12);
-const versaoBD = (() => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } })(); // sem tabela config: base vazia
-if (versaoBD !== VERSAO) {
+const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } }; // sem tabela config: base vazia
+// Numa transação: ou fica tudo ou nada, e duas instâncias que arranquem ao mesmo tempo sobre uma base por criar (Vercel) não se atropelam —
+// a segunda espera na fila das transações e, quando entra, já encontra a versão certa.
+if (versaoBD() !== VERSAO) tx(() => {
+  if (versaoBD() === VERSAO) return;
   const existe = (t, c) => !!get("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?", t, c);
   // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
   const anamneseNova = !existe('anamnese_perguntas', 'id');
@@ -772,7 +788,7 @@ if (versaoBD !== VERSAO) {
   }
 
   run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
-}
+});
 
 for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
   if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);

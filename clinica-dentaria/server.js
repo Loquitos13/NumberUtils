@@ -21,7 +21,7 @@ const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
 // atrás de um proxy todos os postos têm o IP do proxy: o bloqueio de login passa a usar o endereço que o proxy acrescenta ao X-Forwarded-For
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const TRUST_PROXY = process.env.TRUST_PROXY === '1' || !!process.env.VERCEL; // na Vercel há sempre o proxy dela à frente
 const PUBLIC = path.join(__dirname, 'public');
 // HTTPS opcional: HTTPS_CERT/HTTPS_KEY (caminhos) ou data/certificado.pem + data/chave.pem; sem eles, HTTP como sempre
 const CERT = process.env.HTTPS_CERT || path.join(D.DATA_DIR, 'certificado.pem');
@@ -1574,7 +1574,10 @@ function serveStatic(req, res, url) {
   });
 }
 
+// DB_CONTAR=1 (diagnóstico): cada resposta leva em X-DB-Queries quantas idas à base de dados o pedido fez (com o Neon, cada uma é uma ida à rede)
+const CONTAR = process.env.DB_CONTAR === '1';
 async function tratar(req, res) {
+  if (CONTAR) { const n0 = D.db.instrucoes, wh = res.writeHead; res.writeHead = function (...a) { res.setHeader('X-DB-Queries', D.db.instrucoes - n0); return wh.apply(res, a); }; }
   if (HTTPS) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -1637,4 +1640,5 @@ if (require.main === module) {
   }).listen(RED, '0.0.0.0', () => console.log(`  Redireciona http://…:${RED} para https\n`));
 }
 
-module.exports = { lembretesAutomaticos, server, pascoa, r2, copiaAutomatica, verificarAoFechar };
+// handler: a função (req, res) sem servidor nem listen — é o que api/index.js entrega à Vercel
+module.exports = { handler: tratar, lembretesAutomaticos, server, pascoa, r2, copiaAutomatica, verificarAoFechar };
