@@ -171,7 +171,17 @@ CREATE TABLE IF NOT EXISTS anexos (
 CREATE TABLE IF NOT EXISTS perio_exames (
   id INTEGER PRIMARY KEY, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE, data TEXT NOT NULL,
   medico_id INTEGER, dados TEXT NOT NULL, notas TEXT, criado_em TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS series_fiscais (
+  id INTEGER PRIMARY KEY, tipo_doc TEXT NOT NULL, identificador TEXT NOT NULL COLLATE NOCASE, ambiente TEXT NOT NULL DEFAULT 'preparacao',
+  tipo_serie TEXT NOT NULL DEFAULT 'N', classe TEXT NOT NULL, codigo_validacao TEXT, num_inicial INTEGER DEFAULT 1, data_prevista TEXT,
+  estado TEXT NOT NULL DEFAULT 'A', ultimo INTEGER DEFAULT 0, ultimo_hash TEXT, ultimo_system_entry TEXT,
+  criado_em TEXT DEFAULT (datetime('now','localtime')), criado_por INTEGER, UNIQUE(tipo_doc, identificador));
+CREATE TABLE IF NOT EXISTS fiscal_eventos (
+  id INTEGER PRIMARY KEY, quando TEXT DEFAULT (datetime('now','localtime')), user_id INTEGER, tipo TEXT NOT NULL, detalhe TEXT);
 `);
+// documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
+const colunasDoc = () => db.prepare('PRAGMA table_info(documentos)').all().map(c => c.name);
+const fiscalNovo = !colunasDoc().includes('legado');
 if (anamneseNova) {
   const ins = db.prepare("INSERT INTO anamnese_perguntas (texto, tipo, alerta, ordem) VALUES (?, 'sn', 1, ?)");
   ['Bifosfonatos', 'Problemas de coagulação', 'Próteses articulares', 'Epilepsia'].forEach((t, i) => ins.run(t, (i + 1) * 10));
@@ -209,6 +219,12 @@ const MIGRACOES = [
   'ALTER TABLE sms_historico ADD COLUMN marcacao_id INTEGER',
   'ALTER TABLE marcacoes ADD COLUMN lembrete_em TEXT',
   'ALTER TABLE users ADD COLUMN trocar_pw INTEGER DEFAULT 0',
+  // faturação certificada (docs/spec-faturacao-certificada.md §2)
+  ...["serie_id INTEGER", "seq INTEGER", "hash TEXT", "hash_control TEXT", "system_entry_date TEXT", "atcud TEXT", "qr TEXT", "ambiente TEXT", "legado INTEGER DEFAULT 0", "cliente_nome TEXT", "cliente_nif TEXT", "cliente_morada TEXT", "cliente_cp TEXT", "cliente_localidade TEXT", "cliente_pais TEXT", "data_prestacao TEXT", "origem TEXT", "estado_em TEXT", "estado_por INTEGER", "estado_motivo TEXT", "impressoes INTEGER DEFAULT 0", "formacao INTEGER DEFAULT 0"].map(c => 'ALTER TABLE documentos ADD COLUMN ' + c),
+  ...["produto_codigo TEXT", "unidade TEXT DEFAULT 'UN'", "iva_codigo TEXT", "desconto_valor REAL DEFAULT 0", "oferta_motivo TEXT", "ref_documento TEXT", "ref_motivo TEXT"].map(c => 'ALTER TABLE documento_linhas ADD COLUMN ' + c),
+  ...["mecanismo TEXT"].map(c => 'ALTER TABLE pagamentos ADD COLUMN ' + c),
+  ...["oferta_motivo TEXT", "oferta_por INTEGER", "oferta_em TEXT"].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
+  ...["documento_id INTEGER"].map(c => 'ALTER TABLE orcamentos ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -222,6 +238,31 @@ const CORES_ANTIGAS = { Marcada: '#38bdf8', Confirmada: '#7c3aed', 'A Confirmar'
 for (const sql of MIGRACOES) {
   try { db.exec(sql); } catch { /* coluna já existe */ }
 }
+if (fiscalNovo) db.exec('UPDATE documentos SET legado=1');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_serie_seq ON documentos(serie_id, seq) WHERE serie_id IS NOT NULL');
+
+// Imutabilidade (Portaria 363/2010, art. 3.º): um documento emitido não se altera nem se apaga, nem por SQL direto.
+// Passa só a anulação (emitido → anulado, com os campos de estado) e o contador de impressões. 'emissao' é o estado
+// transitório dentro da transação de fiscal.emitir (cabeçalho, linhas, fecho). Os legados não têm triggers.
+// Recriados em cada arranque: a lista de colunas protegidas é "todas menos as permitidas".
+function triggersFiscais() {
+  const livres = ['estado', 'estado_em', 'estado_por', 'estado_motivo', 'impressoes'];
+  const iguais = colunasDoc().filter(c => !livres.includes(c)).map(c => `NEW.${c} IS OLD.${c}`).join(' AND ');
+  const aberto = id => `(SELECT legado IS NOT 1 AND estado<>'emissao' FROM documentos WHERE id=${id})`;
+  const aborta = "BEGIN SELECT RAISE(ABORT, 'Documento emitido: não pode ser alterado nem apagado'); END";
+  db.exec(`
+    DROP TRIGGER IF EXISTS fiscal_doc_upd; DROP TRIGGER IF EXISTS fiscal_doc_del;
+    DROP TRIGGER IF EXISTS fiscal_lin_ins; DROP TRIGGER IF EXISTS fiscal_lin_upd; DROP TRIGGER IF EXISTS fiscal_lin_del;
+    CREATE TRIGGER fiscal_doc_upd BEFORE UPDATE ON documentos WHEN OLD.legado IS NOT 1 AND OLD.estado<>'emissao' AND NOT (${iguais}
+      AND COALESCE(NEW.impressoes,0) >= COALESCE(OLD.impressoes,0)
+      AND ((NEW.estado IS OLD.estado AND NEW.estado_em IS OLD.estado_em AND NEW.estado_por IS OLD.estado_por AND NEW.estado_motivo IS OLD.estado_motivo)
+        OR (OLD.estado='emitido' AND NEW.estado='anulado'))) ${aborta};
+    CREATE TRIGGER fiscal_doc_del BEFORE DELETE ON documentos WHEN OLD.legado IS NOT 1 ${aborta};
+    CREATE TRIGGER fiscal_lin_ins BEFORE INSERT ON documento_linhas WHEN ${aberto('NEW.documento_id')} ${aborta};
+    CREATE TRIGGER fiscal_lin_upd BEFORE UPDATE ON documento_linhas WHEN ${aberto('OLD.documento_id')} OR ${aberto('NEW.documento_id')} ${aborta};
+    CREATE TRIGGER fiscal_lin_del BEFORE DELETE ON documento_linhas WHEN (SELECT legado IS NOT 1 FROM documentos WHERE id=OLD.documento_id) ${aborta};`);
+}
+triggersFiscais();
 for (const [n, c] of ESTADOS_BASE) if (CORES_ANTIGAS[n]) db.prepare('UPDATE estados SET cor=? WHERE nome=? AND lower(cor)=?').run(c, n, CORES_ANTIGAS[n]);
 // índices: sem eles cada pesquisa por paciente percorre a tabela toda
 db.exec(`
@@ -287,10 +328,15 @@ function all(sql, ...p) { return db.prepare(sql).all(...p); }
 function get(sql, ...p) { return db.prepare(sql).get(...p); }
 function run(sql, ...p) { return db.prepare(sql).run(...p); }
 
+// aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
+const aposCommit = [];
 function tx(fn) {
   db.exec('BEGIN');
-  try { const r = fn(); db.exec('COMMIT'); return r; }
-  catch (e) { db.exec('ROLLBACK'); throw e; }
+  let r;
+  try { r = fn(); db.exec('COMMIT'); }
+  catch (e) { aposCommit.length = 0; db.exec('ROLLBACK'); throw e; }
+  for (const f of aposCommit.splice(0)) f();
+  return r;
 }
 
 function seed() {
@@ -566,4 +612,4 @@ function log(userId, acao, detalhe) {
   try { run('INSERT INTO logs (user_id, acao, detalhe) VALUES (?,?,?)', userId || null, acao, detalhe || ''); } catch { /* ignore */ }
 }
 
-module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, all, get, run, tx, hashPassword, checkPassword, getConfig, log, addDays, validarNif };
+module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, all, get, run, tx, aposCommit, triggersFiscais, hashPassword, checkPassword, getConfig, log, addDays, validarNif };

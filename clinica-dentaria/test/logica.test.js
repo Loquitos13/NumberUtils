@@ -43,22 +43,22 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 // ---------- numeração ----------
 test('numeração por série e ano, sem buracos quando a emissão falha, e mudança de ano', async () => {
   const p = await paciente('Numeração');
-  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT ${ANO}/1`);
-  assert.equal((await okDoc('FR', p, [L(10)])).numero, `FR ${ANO}/1`); // série própria
+  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT P${ANO}/1`);
+  assert.equal((await okDoc('FR', p, [L(10)])).numero, `FR P${ANO}/1`); // série própria
   // taxa a 0% sem motivo de isenção: a emissão falha dentro da transação
   const semMotivo = await ok('POST', 't/ivas', { taxa: 0, descricao: 'Zero sem motivo', regiao: 'PT-XX', codigo: 'ZZ' });
   assert.equal((await doc('FT', p, [L(10, { iva_id: semMotivo.id })])).status, 400);
   assert.equal((await doc('FS', p, [L(150)])).status, 400); // acima do limite
-  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT ${ANO}/2`);
-  assert.equal((await okDoc('FS', p, [L(10)])).numero, `FS ${ANO}/1`);
+  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT P${ANO}/2`);
+  assert.equal((await okDoc('FS', p, [L(10)])).numero, `FS P${ANO}/1`);
   const ft3 = await okDoc('FT', p, [L(10)]);
   await ok('POST', `documentos/${ft3.id}/anular`, { motivo: 'erro' });
-  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT ${ANO}/4`); // número anulado não é reutilizado
+  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT P${ANO}/4`); // número anulado não é reutilizado
   // documentos com data do ano anterior abrem a série desse ano
-  assert.equal((await okDoc('FT', p, [L(10)], { data: `${ANO - 1}-12-31` })).numero, `FT ${ANO - 1}/1`);
+  assert.equal((await okDoc('FT', p, [L(10)], { data: `${ANO - 1}-12-31` })).numero, `FT P${ANO - 1}/1`);
   assert.equal((await doc('FT', p, [L(10)], { data: `${ANO - 1}-12-30` })).status, 400); // anterior ao último da série
-  assert.equal((await okDoc('FT', p, [L(10)], { data: `${ANO - 1}-12-31` })).numero, `FT ${ANO - 1}/2`);
-  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT ${ANO}/5`);
+  assert.equal((await okDoc('FT', p, [L(10)], { data: `${ANO - 1}-12-31` })).numero, `FT P${ANO - 1}/2`);
+  assert.equal((await okDoc('FT', p, [L(10)])).numero, `FT P${ANO}/5`);
   assert.equal((await doc('FT', p, [L(10)], { data: '2026-02-30x' })).status, 400);
 });
 
@@ -218,7 +218,7 @@ test('orçamento aceite: liga o tratamento planeado e cria os restantes, sem dup
     { descricao: 'Coroa', qtd: 2, preco: 450, desconto_pct: 10 },
   ] });
   assert.equal(o.total, 900); // 90 + 2 × 405
-  assert.match(o.numero, new RegExp(`^OR ${ANO}/\\d+$`));
+  assert.match(o.numero, /^Rascunho \d+$/); // o número OR da série só é atribuído ao emitir (test/fiscal.test.js)
   const ac = await ok('POST', `orcamentos/${o.id}/aceitar`);
   assert.equal(ac.estado, 'aceite');
   const trats = (await ok('GET', `pacientes/${p}/tratamentos`)).map(x => [x.descricao, x.preco, x.desconto_pct, x.estado, x.orcamento_id]).sort();

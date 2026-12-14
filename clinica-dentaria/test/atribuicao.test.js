@@ -221,7 +221,7 @@ test('a agenda continua visível ao médico (escalonamento), mas a marcação de
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
-  'stocks', 'estatisticas', 'logs', 'backup', 'agenda' /* escalonamento: visível ao médico por decisão do dono */];
+  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal' /* só administradores */, 'agenda' /* escalonamento: visível ao médico por decisão do dono */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));

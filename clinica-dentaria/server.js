@@ -13,6 +13,7 @@ const ANX = require('./anexos');
 const PERIO = require('./perio');
 const IMPORTAR = require('./importar');
 const ZIP = require('./zip');
+const FISCAL = require('./fiscal');
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -28,7 +29,7 @@ const HTTPS = !!(process.env.HTTPS_CERT && process.env.HTTPS_KEY) || (fs.existsS
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 // arredonda ao cêntimo, meio cêntimo para longe do zero (também em NC/saldos negativos);
 // toPrecision(15) limpa o erro binário (0.575*100 = 57.4999… → 57.5) sem depender da magnitude
-const r2 = n => { const v = Number(n) || 0; return Math.sign(v) * Math.round(Number((Math.abs(v) * 100).toPrecision(15))) / 100 || 0; };
+const r2 = FISCAL.r2;
 const hhmm = t => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; // minutos → 'hh:mm'
 const minutos = h => { const [a, b] = String(h).split(':').map(Number); return a * 60 + (b || 0); }; // 'hh:mm' → minutos
 // data e hora locais (não UTC): 'aaaa-mm-dd' e 'hh:mm'
@@ -75,9 +76,11 @@ function parseCookies(req) {
 function currentUser(req) {
   const t = parseCookies(req).sid;
   if (!t) return null;
-  return get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw FROM sessions s JOIN users u ON u.id = s.user_id
-              WHERE s.token = ? AND u.ativo = 1 AND s.criado_em > datetime('now','localtime','-12 hours')`, t) || null;
+  const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw FROM sessions s JOIN users u ON u.id = s.user_id
+              WHERE s.token = ? AND u.ativo = 1 AND s.criado_em > datetime('now','localtime','-12 hours')`, t);
+  return u ? { ...u, formacao: EM_FORMACAO.has(t) ? 1 : 0 } : null;
 }
+const EM_FORMACAO = new Set(); // sessões em modo de formação (só o admin liga; desliga-se ao reiniciar o servidor)
 const isAdmin = u => u && u.perfil === 'admin';
 function requireAdmin(u) { if (!isAdmin(u)) throw new HttpError(403, 'Apenas administradores podem efetuar esta operação'); }
 
@@ -250,11 +253,13 @@ function crud(method, table, id, query, body, user) {
       if (o.medico_id && Number(o.medico_id) !== get('SELECT medico_id FROM pacientes WHERE id=?', id).medico_id) medicoNoPaciente(id, o.medico_id, 'Médico assistente', user, 'o atribuir');
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
+    FISCAL.dadosMestres(table, id, o);
     update(table, id, o);
     D.log(user.id, `editar ${table}`, `id=${id}`);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
   if (method === 'DELETE') {
+    FISCAL.dadosMestres(table, id, null);
     try { run(`DELETE FROM ${table} WHERE id=?`, id); }
     catch (e) { throw new HttpError(409, 'Não é possível eliminar: o registo está a ser utilizado. Pode desativá-lo.'); }
     D.log(user.id, `eliminar ${table}`, `id=${id}`);
@@ -356,20 +361,10 @@ function ocupacaoDia(medicoId, dia) {
 }
 
 // ---------- documentos (faturação) ----------
-// tipos de documento (SAF-T PT): faturação FT/FS/FR/ND/NC, recibos RC, documentos de conferência PF
-const TIPOS_DOC = { FT: 'Fatura', FS: 'Fatura simplificada', FR: 'Fatura-recibo', ND: 'Nota de débito', NC: 'Nota de crédito', RC: 'Recibo', PF: 'Fatura pró-forma' };
+// tipos de documento (SAF-T PT): a emissão, a numeração e a anulação são do núcleo fiscal (fiscal.js); RC = recibos anteriores (legado)
+const TIPOS_DOC = { ...FISCAL.TIPOS, RC: 'Recibo' };
 const DEBITO = ['FT', 'FS', 'FR', 'ND'];
 const SQL_DEB = "('FT','FS','FR','ND')", SQL_FAT = "('FT','FS','FR','ND','NC')";
-const LIMITE_FS = 100; // art. 40.º CIVA: prestações de serviços a não sujeitos passivos
-
-function proximoNumero(tipo, data) {
-  const ano = Number(String(data).slice(0, 4));
-  let s = get('SELECT * FROM series WHERE tipo=? AND ano=?', tipo, ano);
-  if (!s) { run('INSERT INTO series (tipo, ano, prefixo, ultimo) VALUES (?,?,?,0)', tipo, ano, `${tipo} ${ano}/`); s = get('SELECT * FROM series WHERE tipo=? AND ano=?', tipo, ano); }
-  const n = s.ultimo + 1;
-  run('UPDATE series SET ultimo=? WHERE id=?', n, s.id);
-  return `${s.prefixo}${n}`;
-}
 
 function resolveIva(l) {
   let v = l.iva_id ? get('SELECT * FROM ivas WHERE id=?', l.iva_id) : null;
@@ -386,71 +381,46 @@ function calcLinha(l) {
   const preco = Number(l.preco) || 0, desc = Number(l.desconto_pct) || 0;
   const v = resolveIva(l); const iva = Number(v.taxa) || 0;
   const base = r2(qtd * preco * (1 - desc / 100));
-  return { base, iva: r2(base * iva / 100), qtd, preco, desc, ivaPct: iva, ivaId: v.id,
+  return { base, iva: r2(base * iva / 100), qtd, preco, desc, ivaPct: iva, ivaId: v.id, regiao: v.regiao,
+    ivaCod: iva === 0 ? 'ISE' : ['RED', 'INT', 'NOR'].includes(v.codigo) ? v.codigo : 'NOR',
     isCod: iva === 0 ? v.isencao_cod : null, isMot: iva === 0 ? v.isencao_motivo : null };
+}
+// linha do pedido (ou de um orçamento) → linha para FISCAL.emitir, com o IVA resolvido pela tabela
+function linhaFiscal(l) {
+  const c = calcLinha(l);
+  return { descricao: l.descricao, dente: l.dente, servico_id: l.servico_id, tratamento_id: l.tratamento_id, qtd: c.qtd, preco: c.preco, desconto_pct: c.desc,
+    iva: c.ivaPct, iva_id: c.ivaId, iva_codigo: c.ivaCod, regiao: c.regiao, isencao_cod: c.isCod, isencao_motivo: c.isMot, total: r2(c.base + c.iva) };
 }
 
 function criarDocumento(body, user) {
   const tipo = body.tipo;
   if (!['FT', 'FS', 'FR', 'ND', 'NC', 'PF'].includes(tipo)) throw new HttpError(400, 'Tipo de documento inválido');
-  if ((tipo === 'NC' || tipo === 'ND') && !body.ref_documento_id) throw new HttpError(400, `A ${TIPOS_DOC[tipo]} tem de referir o documento de origem`);
-  if (body.ref_documento_id) {
-    const ref = get('SELECT * FROM documentos WHERE id=?', body.ref_documento_id);
-    if (!ref || ref.estado !== 'emitido' || !DEBITO.includes(ref.tipo)) throw new HttpError(400, 'Documento de origem inválido ou anulado');
-    if (Number(ref.paciente_id) !== Number(body.paciente_id)) throw new HttpError(400, 'O documento de origem é de outro paciente');
-  }
-  if (!body.paciente_id) throw new HttpError(400, 'Escolha o paciente');
-  const linhas = Array.isArray(body.linhas) ? body.linhas.filter(l => l.descricao) : [];
-  if (!linhas.length) throw new HttpError(400, 'O documento não tem linhas');
-  const data = body.data || today();
-  validarDataDoc(tipo, data);
-  if (DEBITO.includes(tipo)) for (const l of linhas) if (l.tratamento_id) {
+  const linhas = Array.isArray(body.linhas) ? body.linhas.filter(l => l && l.descricao) : [];
+  const ligar = DEBITO.includes(tipo) && !user.formacao; // os documentos de formação não mexem nos tratamentos
+  if (ligar) for (const l of linhas) if (l.tratamento_id) {
     const t = get(`SELECT t.paciente_id, d.numero FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
     if (!t || Number(t.paciente_id) !== Number(body.paciente_id)) throw new HttpError(400, 'Tratamento não pertence a este paciente');
     if (t.numero) throw new HttpError(409, `"${l.descricao}" já está faturado (${t.numero}). Atualize a página.`);
   }
   return tx(() => {
-    let tb = 0, ti = 0;
-    const calc = linhas.map(l => { const c = calcLinha(l); tb += c.base; ti += c.iva; return { l, c }; });
-    tb = r2(tb); ti = r2(ti); const total = r2(tb + ti);
-    if (tipo === 'FS' && total > LIMITE_FS) throw new HttpError(400, `A fatura simplificada só pode ser usada até ${LIMITE_FS} € em prestações de serviços (art. 40.º do CIVA). Use fatura-recibo.`);
-    if (!(total > 0)) throw new HttpError(400, 'O total do documento deve ser superior a zero');
-    if (tipo === 'NC') {
-      const ref = get('SELECT total FROM documentos WHERE id=?', body.ref_documento_id);
-      const resta = r2(ref.total - get("SELECT COALESCE(SUM(total),0) v FROM documentos WHERE ref_documento_id=? AND tipo='NC' AND estado='emitido'", body.ref_documento_id).v);
-      if (total > resta + 0.004) throw new HttpError(400, `A nota de crédito não pode exceder o valor por creditar do documento de origem (${resta.toFixed(2)} €)`);
-    }
-    const numero = proximoNumero(tipo, data);
-    const docId = insert('documentos', {
-      tipo, numero, paciente_id: body.paciente_id, entidade_id: body.entidade_id || null, medico_id: body.medico_id || null,
-      data, total_base: tb, total_iva: ti, total, notas: body.notas || null, user_id: user.id, ref_documento_id: body.ref_documento_id || null,
-    });
-    for (const { c } of calc) if (c.ivaPct === 0 && !c.isCod) throw new HttpError(400, 'Linha com IVA a 0% sem motivo de isenção. Configure-o na tabela de IVA.');
-    for (const { l, c } of calc) {
-      insert('documento_linhas', { documento_id: docId, iva_id: c.ivaId, isencao_cod: c.isCod, isencao_motivo: c.isMot, servico_id: l.servico_id || null, tratamento_id: l.tratamento_id || null,
-        descricao: l.descricao, dente: l.dente || null, qtd: c.qtd, preco: c.preco, desconto_pct: c.desc, iva: c.ivaPct, total: r2(c.base + c.iva) });
-      if (l.tratamento_id && DEBITO.includes(tipo)) run("UPDATE tratamentos SET documento_id=?, estado=CASE WHEN estado='planeado' THEN 'realizado' ELSE estado END, data=COALESCE(data, ?) WHERE id=?", docId, data, l.tratamento_id);
-    }
-    if (tipo === 'FR' || (tipo === 'FS' && body.pago_ato !== false && body.pago_ato !== 0)) {
-      insert('pagamentos', { paciente_id: body.paciente_id, documento_id: docId, recibo_id: docId, data, valor: total, metodo: body.metodo || 'Numerário' });
-    }
-    D.log(user.id, `emitir ${tipo}`, numero);
+    const ls = linhas.map(linhaFiscal);
+    // FR (e FS paga no ato) sem pagamentos discriminados: um só, pelo total, no meio indicado
+    const noAto = tipo === 'FR' || (tipo === 'FS' && body.pago_ato !== false && body.pago_ato !== 0);
+    const pagamentos = Array.isArray(body.pagamentos) ? body.pagamentos
+      : noAto ? [{ metodo: body.metodo, mecanismo: body.mecanismo, valor: r2(ls.reduce((a, l) => a + l.total, 0)) }].filter(p => p.valor > 0) : [];
+    const docId = FISCAL.emitir({ tipo, paciente_id: body.paciente_id, entidade_id: body.entidade_id, faturar_entidade: body.faturar_entidade, nif: body.nif, medico_id: body.medico_id,
+      data: body.data, data_prestacao: body.data_prestacao, notas: body.notas, origem: body.origem, ref_documento_id: body.ref_documento_id, ref_motivo: body.ref_motivo,
+      linhas: ls, pagamentos, formacao: user.formacao, confirmar_relogio: body.confirmar_relogio }, user);
+    const data = body.data || today();
+    if (ligar) for (const l of linhas) if (l.tratamento_id) run("UPDATE tratamentos SET documento_id=?, estado=CASE WHEN estado='planeado' THEN 'realizado' ELSE estado END, data=COALESCE(data, ?) WHERE id=?", docId, data, l.tratamento_id);
     return docComLinhas(docId);
   });
-}
-
-// cada série segue a ordem cronológica: nem datas futuras nem anteriores ao último documento da série
-function validarDataDoc(tipo, data) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data))) throw new HttpError(400, 'Data inválida');
-  if (data > today()) throw new HttpError(400, 'A data do documento não pode ser futura');
-  const ult = get('SELECT MAX(data) d FROM documentos WHERE tipo=? AND substr(data,1,4)=?', tipo, data.slice(0, 4)).d;
-  if (ult && data < ult) throw new HttpError(400, `A data não pode ser anterior à do último documento desta série (${ult.split('-').reverse().join('/')})`);
 }
 
 function emAberto(pid) {
   return all(`SELECT d.id, d.tipo, d.numero, d.data, d.total, COALESCE((SELECT SUM(valor) FROM pagamentos WHERE documento_id=d.id AND estado='ativo'),0) pago,
     COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) creditado
-    FROM documentos d WHERE d.paciente_id=? AND d.estado='emitido' AND d.tipo IN ${SQL_DEB} ORDER BY d.data, d.id`, pid)
+    FROM documentos d WHERE d.paciente_id=? AND d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_DEB} ORDER BY d.data, d.id`, pid)
     .map(d => ({ ...d, em_divida: r2(d.total - d.pago - d.creditado) })).filter(d => d.em_divida > 0.004);
 }
 
@@ -458,43 +428,32 @@ function criarRecibo(body, user) {
   const valor = r2(body.valor);
   if (!body.paciente_id) throw new HttpError(400, 'Escolha o paciente');
   if (!(valor > 0)) throw new HttpError(400, 'Valor inválido');
-  const data = body.data || today();
-  validarDataDoc('RC', data);
   const ids = (Array.isArray(body.documento_ids) ? body.documento_ids : body.documento_id ? [body.documento_id] : []).map(Number);
   const abertos = emAberto(body.paciente_id).filter(d => ids.includes(d.id));
   return tx(() => {
-    const numero = proximoNumero('RC', data);
-    const docId = insert('documentos', { tipo: 'RC', numero, paciente_id: body.paciente_id, data, total_base: valor, total_iva: 0, total: valor,
-      notas: body.notas || null, user_id: user.id, ref_documento_id: abertos.length === 1 ? abertos[0].id : null });
+    const linhas = [], pagamentos = [], meio = { metodo: body.metodo, mecanismo: body.mecanismo, notas: body.notas };
     let resto = valor;
     for (const d of abertos) {
       if (resto <= 0) break;
       const v = r2(Math.min(resto, d.em_divida)); resto = r2(resto - v);
-      insert('documento_linhas', { documento_id: docId, descricao: `Liquidação ${d.numero} de ${d.data.split('-').reverse().join('/')}`, qtd: 1, preco: v, total: v });
-      insert('pagamentos', { paciente_id: body.paciente_id, documento_id: d.id, recibo_id: docId, data, valor: v, metodo: body.metodo || 'Numerário', notas: body.notas || null });
+      linhas.push({ descricao: `Liquidação ${d.numero} de ${d.data.split('-').reverse().join('/')}`, preco: v, ref_documento: d.numero });
+      pagamentos.push({ ...meio, valor: v, documento_id: d.id });
     }
     if (resto > 0) {
-      insert('documento_linhas', { documento_id: docId, descricao: 'Pagamento por conta', qtd: 1, preco: resto, total: resto });
-      insert('pagamentos', { paciente_id: body.paciente_id, documento_id: null, recibo_id: docId, data, valor: resto, metodo: body.metodo || 'Numerário', notas: body.notas || null });
+      linhas.push({ descricao: 'Pagamento por conta', preco: resto });
+      pagamentos.push({ ...meio, valor: resto });
     }
-    D.log(user.id, 'emitir RC', numero);
-    return docComLinhas(docId);
+    return docComLinhas(FISCAL.emitir({ tipo: 'RG', paciente_id: body.paciente_id, data: body.data, notas: body.notas, ref_documento_id: abertos.length === 1 ? abertos[0].id : null,
+      linhas, pagamentos, formacao: user.formacao, confirmar_relogio: body.confirmar_relogio }, user));
   });
 }
 
 function anularDocumento(id, user, motivo) {
-  const d = get('SELECT * FROM documentos WHERE id=?', id);
-  if (!d) throw new HttpError(404, 'Documento não encontrado');
-  if (d.estado === 'anulado') throw new HttpError(400, 'Documento já anulado');
-  const dep = get("SELECT numero FROM documentos WHERE ref_documento_id=? AND estado='emitido' AND tipo<>'RC'", id)
-    || get("SELECT d.numero FROM pagamentos pg JOIN documentos d ON d.id=pg.recibo_id WHERE pg.documento_id=? AND pg.recibo_id<>? AND pg.estado='ativo'", id, id);
-  if (dep) throw new HttpError(409, `Anule primeiro o documento ${dep.numero}, que depende deste`);
   tx(() => {
-    run("UPDATE documentos SET estado='anulado', notas=COALESCE(notas,'') || ? WHERE id=?", `\nAnulado: ${motivo || ''}`, id);
-    run("UPDATE pagamentos SET estado='anulado' WHERE recibo_id=?", id);
-    if (d.tipo !== 'NC') run('UPDATE tratamentos SET documento_id=NULL WHERE documento_id=?', id);
+    FISCAL.anular(id, motivo, user);
+    run("UPDATE tratamentos SET documento_id=NULL WHERE documento_id=? AND (SELECT tipo FROM documentos WHERE id=?) <> 'NC'", id, id);
+    run("UPDATE orcamentos SET estado='anulado' WHERE documento_id=?", id);
   });
-  D.log(user.id, 'anular documento', d.numero);
   return docComLinhas(id);
 }
 
@@ -530,8 +489,8 @@ function docComLinhas(id) {
 }
 
 function saldoPaciente(pid) {
-  const deb = get(`SELECT COALESCE(SUM(total),0) s FROM documentos WHERE paciente_id=? AND estado='emitido' AND tipo IN ${SQL_DEB}`, pid).s;
-  const nc = get("SELECT COALESCE(SUM(total),0) s FROM documentos WHERE paciente_id=? AND estado='emitido' AND tipo='NC'", pid).s;
+  const deb = get(`SELECT COALESCE(SUM(total),0) s FROM documentos WHERE paciente_id=? AND estado='emitido' AND formacao=0 AND tipo IN ${SQL_DEB}`, pid).s;
+  const nc = get("SELECT COALESCE(SUM(total),0) s FROM documentos WHERE paciente_id=? AND estado='emitido' AND formacao=0 AND tipo='NC'", pid).s;
   const pag = get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE paciente_id=? AND estado='ativo'", pid).s;
   return { faturado: r2(deb), creditos: r2(nc), pago: r2(pag), saldo: r2(deb - nc - pag) };
 }
@@ -541,18 +500,18 @@ function saldosPacientes(user) {
   const params = [], where = soMeus(user, 'p.id', [], params);
   return all(`SELECT p.id, p.numero, p.nome, p.telemovel, COALESCE(d.deb,0) deb, COALESCE(d.nc,0) nc, COALESCE(g.pag,0) pag FROM pacientes p
     LEFT JOIN (SELECT paciente_id, SUM(CASE WHEN tipo IN ${SQL_DEB} THEN total ELSE 0 END) deb, SUM(CASE WHEN tipo='NC' THEN total ELSE 0 END) nc
-      FROM documentos WHERE estado='emitido' GROUP BY paciente_id) d ON d.paciente_id=p.id
+      FROM documentos WHERE estado='emitido' AND formacao=0 GROUP BY paciente_id) d ON d.paciente_id=p.id
     LEFT JOIN (SELECT paciente_id, SUM(valor) pag FROM pagamentos WHERE estado='ativo' GROUP BY paciente_id) g ON g.paciente_id=p.id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.nome`, ...params).map(({ deb, nc, pag, ...p }) => ({ ...p, faturado: r2(deb), creditos: r2(nc), pago: r2(pag), saldo: r2(deb - nc - pag) }));
 }
 
 function contaCorrente(pid) {
   const mov = [];
-  for (const d of all("SELECT * FROM documentos WHERE paciente_id=? ORDER BY data, id", pid)) {
+  for (const d of all("SELECT * FROM documentos WHERE paciente_id=? AND formacao=0 ORDER BY data, id", pid)) {
     const ativo = d.estado === 'emitido';
     if (DEBITO.includes(d.tipo)) mov.push({ data: d.data, documento_id: d.id, numero: d.numero, tipo: d.tipo, descricao: TIPOS_DOC[d.tipo], debito: d.total, credito: 0, anulado: !ativo });
     if (d.tipo === 'NC') mov.push({ data: d.data, documento_id: d.id, numero: d.numero, tipo: d.tipo, descricao: 'Nota de Crédito', debito: 0, credito: d.total, anulado: !ativo });
-    if (d.tipo === 'FR' || d.tipo === 'RC' || d.tipo === 'FS') {
+    if (['FR', 'RC', 'RG', 'FS'].includes(d.tipo)) {
       const p = get('SELECT COALESCE(SUM(valor),0) v, MAX(metodo) metodo FROM pagamentos WHERE recibo_id=?', d.id);
       if (p.v > 0) mov.push({ data: d.data, documento_id: d.id, numero: d.numero, tipo: d.tipo, descricao: `Pagamento (${p.metodo || '-'})`, debito: 0, credito: p.v, anulado: !ativo });
     }
@@ -566,7 +525,7 @@ function contaCorrente(pid) {
 function guardarOrcamento(id, body, user) {
   const linhas = Array.isArray(body.linhas) ? body.linhas.filter(l => l.descricao) : [];
   if (!body.paciente_id) throw new HttpError(400, 'Escolha o paciente');
-  if (id) orcamentoAberto(id);
+  if (id) orcamentoRascunho(id);
   return tx(() => {
     let total = 0;
     for (const l of linhas) { const c = calcLinha(l); total += c.base + c.iva; }
@@ -576,7 +535,7 @@ function guardarOrcamento(id, body, user) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(o.data) || isNaN(new Date(o.data))) throw new HttpError(400, 'Data inválida');
     if (!o.validade) o.validade = D.addDays(o.data, Number(D.getConfig().validade_orcamento_dias) || 90);
     if (id) { update('orcamentos', id, o); run('DELETE FROM orcamento_linhas WHERE orcamento_id=?', id); }
-    else { o.numero = proximoNumero('OR', o.data); id = insert('orcamentos', o); }
+    else { id = insert('orcamentos', o); run('UPDATE orcamentos SET numero=? WHERE id=?', `Rascunho ${id}`, id); } // o número fiscal (OR …) só existe depois de emitido
     for (const l of linhas) {
       const c = calcLinha(l);
       insert('orcamento_linhas', { orcamento_id: id, servico_id: l.servico_id || null, tratamento_id: l.tratamento_id || null, descricao: l.descricao, dente: l.dente || null,
@@ -600,6 +559,22 @@ function orcamentoAberto(id) {
   const o = orcamentoCompleto(id);
   if (o.estado !== 'aberto') throw new HttpError(409, `O orçamento já está ${o.estado}`);
   return o;
+}
+// emitido (assinado como OR) é imutável: alterar = anular e criar outro
+function orcamentoRascunho(id) {
+  const o = orcamentoAberto(id);
+  if (o.documento_id) throw new HttpError(409, `O orçamento ${o.numero} já foi emitido e não se altera. Anule-o e crie outro.`);
+  return o;
+}
+function emitirOrcamento(id, body, user) {
+  const o = orcamentoRascunho(id);
+  return tx(() => {
+    const docId = FISCAL.emitir({ tipo: 'OR', paciente_id: o.paciente_id, medico_id: o.medico_id, notas: o.notas, linhas: o.linhas.map(linhaFiscal),
+      formacao: user.formacao, confirmar_relogio: body.confirmar_relogio }, user);
+    const d = get('SELECT numero, data FROM documentos WHERE id=?', docId);
+    run('UPDATE orcamentos SET documento_id=?, numero=?, data=? WHERE id=?', docId, d.numero, d.data, id); // a data do documento é a da emissão
+    return orcamentoCompleto(id);
+  });
 }
 function aceitarOrcamento(id, user) {
   const o = orcamentoAberto(id);
@@ -658,10 +633,10 @@ function estatisticas(q) {
   const fatMedico = all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(CASE WHEN d.tipo='NC' THEN -l.total ELSE l.total END),2) total
     FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id LEFT JOIN tratamentos t ON t.id=l.tratamento_id
     LEFT JOIN medicos md ON md.id=COALESCE(t.medico_id, d.medico_id)
-    WHERE d.estado='emitido' AND d.tipo IN ${SQL_FAT} AND d.data BETWEEN ? AND ? GROUP BY md.id ORDER BY total DESC`, de, ate);
+    WHERE d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_FAT} AND d.data BETWEEN ? AND ? GROUP BY md.id ORDER BY total DESC`, de, ate);
   for (const f of fatMedico) f.comissao = r2(f.total * (f.comissao_pct || 0) / 100);
   const fatMes = all(`SELECT substr(data,1,7) mes, ROUND(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),2) total FROM documentos
-    WHERE estado='emitido' AND tipo IN ${SQL_FAT} AND data BETWEEN ? AND ? GROUP BY mes ORDER BY mes`, de, ate);
+    WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data BETWEEN ? AND ? GROUP BY mes ORDER BY mes`, de, ate);
   const recebMetodo = all(`SELECT COALESCE(metodo,'-') metodo, ROUND(SUM(valor),2) total FROM pagamentos WHERE estado='ativo' AND data BETWEEN ? AND ? GROUP BY metodo ORDER BY total DESC`, de, ate);
   const topServicos = all(`SELECT COALESCE(s.nome, t.descricao) nome, COUNT(*) n, ROUND(SUM(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)),2) valor FROM tratamentos t LEFT JOIN servicos s ON s.id=t.servico_id
     WHERE t.estado='realizado' AND t.data BETWEEN ? AND ? GROUP BY COALESCE(s.nome, t.descricao) ORDER BY n DESC LIMIT 10`, de, ate);
@@ -755,18 +730,20 @@ async function lembretesAutomaticos() {
 }
 
 // ---------- backup ----------
-// ZIP com clinica.db (cópia VACUUM INTO) e a pasta anexos/
+// ZIP com clinica.db (cópia VACUUM INTO) e as pastas anexos/ e fiscal/ (chave de assinatura e estado das séries: sem elas a cópia não serve)
 async function backup(res) {
   // dentro de DATA_DIR e só legível pelo dono; nome aleatório (dois backups em simultâneo não colidem); apagada no fim
   const tmp = path.join(D.DATA_DIR, `.clinica-backup-${crypto.randomBytes(6).toString('hex')}.db`);
   try {
     D.db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
     fs.chmodSync(tmp, 0o600);
-    const anx = path.join(D.DATA_DIR, 'anexos');
     const entradas = [{ nome: 'clinica.db', ficheiro: tmp }];
-    for (const rel of fs.existsSync(anx) ? fs.readdirSync(anx, { recursive: true }) : []) {
-      const f = path.join(anx, rel);
-      if (fs.statSync(f).isFile()) entradas.push({ nome: 'anexos/' + rel.split(path.sep).join('/'), ficheiro: f });
+    for (const pasta of ['anexos', 'fiscal']) {
+      const dir = path.join(D.DATA_DIR, pasta);
+      for (const rel of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []) {
+        const f = path.join(dir, rel);
+        if (fs.statSync(f).isFile() && !rel.endsWith('.tmp')) entradas.push({ nome: pasta + '/' + rel.split(path.sep).join('/'), ficheiro: f });
+      }
     }
     ZIP.verificar(entradas);
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
@@ -879,7 +856,7 @@ function listagem(tipo, q, user) {
         { k: 'medico_nome', h: 'Médico' }, { k: 'user_nome', h: 'Utilizador' }, { k: 'metodo', h: 'Meio de pagamento' }, { k: 'valor', h: 'Valor', t: M }], rows };
     }
     case 'comissoes': {
-      const where = ["d.estado='emitido'", `d.tipo IN ${SQL_FAT}`, 'd.data BETWEEN ? AND ?']; const params = [de, ate];
+      const where = ["d.estado='emitido'", 'd.formacao=0', `d.tipo IN ${SQL_FAT}`, 'd.data BETWEEN ? AND ?']; const params = [de, ate];
       if (f('medico_id')) { where.push('COALESCE(t.medico_id, d.medico_id) = ?'); params.push(Number(f('medico_id'))); }
       soMeus(user, 'd.paciente_id', where, params);
       const rows = all(`SELECT d.data, d.numero, p.nome paciente_nome, l.descricao, COALESCE(md.nome,'(sem médico)') medico_nome, COALESCE(md.comissao_pct,0) pct,
@@ -915,14 +892,14 @@ function listagem(tipo, q, user) {
         { k: 'validade', h: 'Validade', t: D_ }, { k: 'estado', h: 'Estado' }, { k: 'total', h: 'Total', t: M }], rows };
     }
     case 'movimentos': {
-      const where = ['d.data BETWEEN ? AND ?']; const params = [de, ate];
+      const where = ['d.data BETWEEN ? AND ?', 'd.formacao=0']; const params = [de, ate];
       filtro(where, params, 'd.medico_id', 'medico_id'); filtro(where, params, 'd.user_id', 'user_id'); filtro(where, params, 'd.paciente_id', 'paciente_id'); soMeus(user, 'd.paciente_id', where, params);
       const docs = all(`SELECT d.*, p.nome paciente_nome, md.nome medico_nome, u.nome user_nome FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id
         LEFT JOIN medicos md ON md.id=d.medico_id LEFT JOIN users u ON u.id=d.user_id WHERE ${where.join(' AND ')} ORDER BY d.data DESC, d.id DESC`, ...params);
       const rows = [];
       for (const d of docs) {
         const base = { data: d.data, numero: d.numero, paciente_nome: d.paciente_nome, medico_nome: d.medico_nome, user_nome: d.user_nome, estado: d.estado };
-        if (d.tipo === 'FR' || d.tipo === 'RC' || d.tipo === 'FS') {
+        if (['FR', 'RC', 'RG', 'FS'].includes(d.tipo)) {
           const pg = get('SELECT COALESCE(SUM(valor),0) v, MAX(metodo) mp FROM pagamentos WHERE recibo_id=?', d.id);
           if (pg.v > 0) rows.push({ ...base, dc: 'C', descricao: 'Pagamento', mp: pg.mp, credito: pg.v, debito: 0 });
         }
@@ -1006,7 +983,7 @@ async function api(req, res, url) {
   if (restrito(user)) for (const pid of pacientesDoPedido(parts, id, q, body)) exigirPaciente(user, pid);
 
   switch (r0) {
-    case 'logout': run('DELETE FROM sessions WHERE token=?', parseCookies(req).sid); return { ok: true };
+    case 'logout': EM_FORMACAO.delete(parseCookies(req).sid); run('DELETE FROM sessions WHERE token=?', parseCookies(req).sid); return { ok: true };
     case 'me': return user;
     case 'password': {
       const u = get('SELECT * FROM users WHERE id=?', user.id);
@@ -1022,6 +999,7 @@ async function api(req, res, url) {
     case 'config':
       if (m === 'GET') return cfgPublica();
       requireAdmin(user);
+      if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
       for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
       D.log(user.id, 'alterar configuração', Object.keys(body).join(','));
       return cfgPublica();
@@ -1253,17 +1231,26 @@ async function api(req, res, url) {
       }
       if (m === 'GET' && id) return orcamentoCompleto(id);
       if (m === 'POST' && id && r2_ === 'aceitar') return aceitarOrcamento(id, user);
+      if (m === 'POST' && id && r2_ === 'emitir') return emitirOrcamento(id, body, user);
+      if (m === 'POST' && id && r2_ === 'anular') {
+        const o = orcamentoCompleto(id);
+        if (!o.documento_id) throw new HttpError(409, 'Este orçamento ainda é um rascunho: pode editá-lo ou eliminá-lo');
+        anularDocumento(o.documento_id, user, body.motivo);
+        return orcamentoCompleto(id);
+      }
       if (m === 'POST' && id && r2_ === 'recusar') { orcamentoAberto(id); run("UPDATE orcamentos SET estado='recusado' WHERE id=?", id); return orcamentoCompleto(id); }
       if (m === 'POST') return guardarOrcamento(null, body, user);
       if (m === 'PUT' && id) return guardarOrcamento(id, body, user);
-      if (m === 'DELETE' && id) { run('UPDATE tratamentos SET orcamento_id=NULL WHERE orcamento_id=?', id); run('DELETE FROM orcamentos WHERE id=?', id); return { ok: true }; }
+      if (m === 'DELETE' && id) {
+        if (get('SELECT documento_id FROM orcamentos WHERE id=?', id)?.documento_id) throw new HttpError(409, 'Um orçamento emitido não se elimina: anule-o');
+        run('UPDATE tratamentos SET orcamento_id=NULL WHERE orcamento_id=?', id); run('DELETE FROM orcamentos WHERE id=?', id); return { ok: true }; }
       break;
     }
     case 'documentos': {
       if (m === 'GET' && !id) {
         const where = []; const params = [];
         if (q.get('paciente_id')) { where.push('d.paciente_id=?'); params.push(q.get('paciente_id')); }
-        if (q.get('tipo')) { where.push('d.tipo=?'); params.push(q.get('tipo')); }
+        if (q.get('tipo')) { where.push('d.tipo=?'); params.push(q.get('tipo')); } else where.push("d.tipo<>'OR'"); // os orçamentos têm o seu ecrã
         if (q.get('de')) { where.push('d.data>=?'); params.push(q.get('de')); }
         if (q.get('ate')) { where.push('d.data<=?'); params.push(q.get('ate')); }
         soMeus(user, 'd.paciente_id', where, params);
@@ -1369,7 +1356,7 @@ async function api(req, res, url) {
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
         aniversarios: all(`SELECT id, nome, data_nasc FROM pacientes WHERE ${wAniv.join(' AND ')}`, ...pAniv),
-        faturado_hoje: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND tipo IN ${SQL_FAT} AND data=?`, d).s),
+        faturado_hoje: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data=?`, d).s),
         recebido_hoje: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND data=?", d).s),
         orcamentos_abertos: conta('orcamentos', ["estado='aberto'"]),
         feriado: feriadosAno(new Date().getFullYear()).find(f => f.data === d) || null,
@@ -1378,6 +1365,14 @@ async function api(req, res, url) {
     case 'anexos': if (m === 'GET' && id && r2_ === 'ficheiro') { ANX.servir(res, id); return undefined; } break;
     case 'logs': requireAdmin(user);
       return all('SELECT l.*, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 1000');
+    case 'fiscal': // faturação certificada: só administradores
+      requireAdmin(user);
+      if (m === 'POST' && r1 === 'formacao') { // modo de formação: só nesta sessão
+        EM_FORMACAO[body.ativo ? 'add' : 'delete'](parseCookies(req).sid);
+        D.log(user.id, 'modo de formação', body.ativo ? 'ligado' : 'desligado');
+        return { formacao: !!body.ativo };
+      }
+      return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
     case 'backup': requireAdmin(user); D.log(user.id, await backup(res) ? 'backup' : 'backup falhou', ''); return undefined;
   }
   throw new HttpError(404, 'Rota não encontrada');
@@ -1413,6 +1408,8 @@ async function tratar(req, res) {
   }
 }
 // um caminho que falte em HTTPS_CERT/HTTPS_KEY faz o arranque falhar (melhor do que cair em HTTP sem aviso)
+// chave, triggers, reposição de cópias e verificação rápida de integridade
+if (FISCAL.arranque().bloqueada) console.error('\n  ATENÇÃO: a verificação de integridade da faturação falhou. A emissão está bloqueada (Configuração › Faturação certificada).\n');
 const server = HTTPS ? https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, tratar) : http.createServer(tratar);
 
 // rede local: cabeçalhos em 20 s (slowloris); 120 s para o pedido inteiro (anexos de 20 MB em Wi-Fi lento)
