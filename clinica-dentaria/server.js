@@ -148,7 +148,7 @@ const TABLES = {
   estados: { cols: ['nome', 'cor', 'categoria', 'ordem', 'ativo'], admin: true, order: 'ordem, id' },
   razoes_visita: { cols: ['abreviatura', 'descricao', 'ativo'], admin: true, order: 'abreviatura' },
   feriados: { cols: ['nome', 'data', 'fixo', 'ativo'], admin: true, order: 'data' },
-  entidades: { cols: ['nome', 'nif', 'desconto_pct', 'ativo'], admin: true, order: 'nome' },
+  entidades: { cols: ['nome', 'nif', 'desconto_pct', 'comparticipacao_pct', 'morada', 'cod_postal', 'localidade', 'ativo'], admin: true, order: 'nome' },
   servicos: { cols: ['codigo', 'nome', 'especialidade_id', 'preco', 'iva', 'iva_id', 'simbolo', 'atalho', 'duracao_min', 'por_dente', 'ativo'], admin: true, order: 'codigo, nome' },
   laboratorios: { cols: ['nome', 'contacto', 'telefone', 'email', 'ativo'], admin: false, order: 'nome' },
   armazens: { cols: ['nome', 'ativo'], admin: true, order: 'id' },
@@ -219,6 +219,10 @@ function crud(method, table, id, query, body, user) {
   if (method === 'PUT' && table === 'tratamentos' && 'estado' in body && body.estado !== 'realizado' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)) requireAdmin(user);
   if (method === 'DELETE' && (table === 'proteses' || (table === 'tratamentos' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)))) requireAdmin(user);
   if (table === 'anexos') { const r = ANX.antesCrud(method, id, body, user); if (r) return r; } // normaliza o body antes do pick
+  // comparticipação de 100 % daria ao paciente uma fatura de total 0, que o núcleo fiscal só aceita em ofertas e abates de adiantamento
+  if (table === 'entidades' && body.comparticipacao_pct != null && body.comparticipacao_pct !== '' && !(Number(body.comparticipacao_pct) >= 0 && Number(body.comparticipacao_pct) < 100)) {
+    throw new HttpError(400, 'Comparticipação inválida: uma percentagem de 0 a 99,99 (0 = a entidade não paga parte do preço)');
+  }
   if (method === 'POST') {
     const o = pick(body, def.cols);
     if (table === 'pacientes') {
@@ -381,6 +385,25 @@ function ocupacaoDia(medicoId, dia) {
 const TIPOS_DOC = { ...FISCAL.TIPOS, RC: 'Recibo' };
 const DEBITO = ['FT', 'FS', 'FR', 'ND'];
 const SQL_DEB = "('FT','FS','FR','ND')", SQL_FAT = "('FT','FS','FR','ND','NC')";
+// Base das comissões (listagem e estatísticas; decisão a validar pela clínica, guia §11): a comissão é do médico que FEZ o ato e conta sobre o
+// valor do ato (preço menos descontos comerciais) na data da fatura do ato, seja quem for que o pague. Por isso soma-se à linha o que nela foi
+// abatido de adiantamentos e a parte da entidade (terceiro pagador); e ficam de fora a fatura-recibo de adiantamento (senão contava a dobrar),
+// a nota de crédito que a devolve e a fatura à entidade. Caso antigo: ato coberto por inteiro por um adiantamento, sem fatura final — conta
+// na data do ato, pelo valor abatido. As notas de crédito descontam.
+const SQL_ADIANT = `EXISTS (SELECT 1 FROM documento_linhas x WHERE x.documento_id=ID AND x.produto_codigo='${FISCAL.ADIANT}')`;
+const SQL_COMISSAO = `SELECT d.data, d.numero, d.paciente_id, l.descricao, COALESCE(t.medico_id, d.medico_id) medico_id, l.id ordem,
+    CASE WHEN d.tipo='NC' THEN -l.total ELSE l.total
+      + COALESCE((SELECT SUM(a.valor) FROM adiantamento_abates a WHERE a.documento_id=d.id AND a.tratamento_id=l.tratamento_id),0)
+      + COALESCE((SELECT SUM(r.valor) FROM entidade_atos r WHERE r.documento_id=d.id AND r.tratamento_id=l.tratamento_id AND r.fatura_id IS NULL),0) END valor
+  FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id LEFT JOIN tratamentos t ON t.id=l.tratamento_id
+  WHERE d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_FAT} AND COALESCE(l.produto_codigo,'')<>'${FISCAL.ADIANT}'
+    AND NOT (d.tipo='NC' AND ${SQL_ADIANT.replace('ID', 'd.ref_documento_id')}) AND NOT EXISTS (SELECT 1 FROM entidade_atos r WHERE r.fatura_id=d.id)
+    AND NOT (d.tipo='NC' AND EXISTS (SELECT 1 FROM entidade_atos r WHERE r.fatura_id=d.ref_documento_id))
+  UNION ALL
+  SELECT t.data, d.numero, t.paciente_id, t.descricao, t.medico_id, a.id, a.valor FROM adiantamento_abates a JOIN tratamentos t ON t.id=a.tratamento_id
+    JOIN documentos d ON d.id=a.adiantamento_id AND d.estado='emitido' AND d.formacao=0
+  WHERE a.documento_id IS NULL AND ${SQL_ADIANT.replace('ID', 't.documento_id')}
+    AND EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)`;
 
 // Taxa de IVA de uma linha: tem de existir ativa na tabela de IVA (a taxa não é do cliente). Com serviço manda o IVA do serviço
 // (doServico=false nas notas de crédito/débito, que repetem a taxa do documento de origem).
@@ -663,10 +686,8 @@ function estatisticas(q) {
   const porMedico = all(`SELECT md.nome, md.cor, COUNT(*) n,
     SUM(CASE WHEN e.categoria='REALIZADAS' THEN 1 ELSE 0 END) realizadas, SUM(CASE WHEN e.categoria='FALTAS' THEN 1 ELSE 0 END) faltas
     FROM marcacoes m JOIN medicos md ON md.id=m.medico_id LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ? GROUP BY md.id ORDER BY n DESC`, de, ateFim);
-  const fatMedico = all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(CASE WHEN d.tipo='NC' THEN -l.total ELSE l.total END),2) total
-    FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id LEFT JOIN tratamentos t ON t.id=l.tratamento_id
-    LEFT JOIN medicos md ON md.id=COALESCE(t.medico_id, d.medico_id)
-    WHERE d.estado='emitido' AND d.formacao=0 AND d.tipo IN ${SQL_FAT} AND d.data BETWEEN ? AND ? GROUP BY md.id ORDER BY total DESC`, de, ate);
+  const fatMedico = all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(c.valor),2) total
+    FROM (${SQL_COMISSAO}) c LEFT JOIN medicos md ON md.id=c.medico_id WHERE c.data BETWEEN ? AND ? GROUP BY md.id ORDER BY total DESC`, de, ate);
   for (const f of fatMedico) f.comissao = r2(f.total * (f.comissao_pct || 0) / 100);
   const fatMes = all(`SELECT substr(data,1,7) mes, ROUND(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),2) total FROM documentos
     WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND data BETWEEN ? AND ? GROUP BY mes ORDER BY mes`, de, ate);
@@ -808,7 +829,7 @@ function listagem(tipo, q, user) {
   const agCols = [{ k: 'inicio', h: 'Data/hora', t: DT }, { k: 'paciente_nome', h: 'Paciente' }, { k: 'telemovel', h: 'Telemóvel' },
     { k: 'medico_nome', h: 'Médico' }, { k: 'servico_nome', h: 'Serviço' }, { k: 'gabinete_nome', h: 'Gabinete' }, { k: 'estado_nome', h: 'Estado' }];
   switch (tipo) {
-    case 'ofertas': case 'por-cobrar': return COBRANCA.listagem(tipo, q, user); // relatório mensal de ofertas; atos feitos sem fatura
+    case 'ofertas': case 'por-cobrar': case 'faturar-entidade': return COBRANCA.listagem(tipo, q, user); // relatório mensal de ofertas; atos feitos sem fatura; comparticipações por faturar
     case 'agenda': {
       ateUmAno();
       const por = f('por') || 'medico';
@@ -891,15 +912,14 @@ function listagem(tipo, q, user) {
         { k: 'medico_nome', h: 'Médico' }, { k: 'user_nome', h: 'Utilizador' }, { k: 'metodo', h: 'Meio de pagamento' }, { k: 'valor', h: 'Valor', t: M }], rows };
     }
     case 'comissoes': {
-      const where = ["d.estado='emitido'", 'd.formacao=0', `d.tipo IN ${SQL_FAT}`, 'd.data BETWEEN ? AND ?']; const params = [de, ate];
-      if (f('medico_id')) { where.push('COALESCE(t.medico_id, d.medico_id) = ?'); params.push(Number(f('medico_id'))); }
-      soMeus(user, 'd.paciente_id', where, params);
-      const rows = all(`SELECT d.data, d.numero, p.nome paciente_nome, l.descricao, COALESCE(md.nome,'(sem médico)') medico_nome, COALESCE(md.comissao_pct,0) pct,
-        ROUND(CASE WHEN d.tipo='NC' THEN -l.total ELSE l.total END, 2) valor FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id
-        LEFT JOIN pacientes p ON p.id=d.paciente_id LEFT JOIN tratamentos t ON t.id=l.tratamento_id LEFT JOIN medicos md ON md.id=COALESCE(t.medico_id, d.medico_id)
-        WHERE ${where.join(' AND ')} ORDER BY medico_nome, d.data`, ...params).map(r => ({ ...r, comissao: r2(r.valor * r.pct / 100) }));
+      const where = ['c.data BETWEEN ? AND ?']; const params = [de, ate];
+      if (f('medico_id')) { where.push('c.medico_id = ?'); params.push(Number(f('medico_id'))); }
+      soMeus(user, 'c.paciente_id', where, params);
+      const rows = all(`SELECT c.data, c.numero, p.nome paciente_nome, c.descricao, COALESCE(md.nome,'(sem médico)') medico_nome, COALESCE(md.comissao_pct,0) pct, ROUND(c.valor, 2) valor
+        FROM (${SQL_COMISSAO}) c LEFT JOIN pacientes p ON p.id=c.paciente_id LEFT JOIN medicos md ON md.id=c.medico_id
+        WHERE ${where.join(' AND ')} ORDER BY medico_nome, c.data, c.ordem`, ...params).map(r => ({ ...r, comissao: r2(r.valor * r.pct / 100) }));
       return { titulo: 'Comissões dos médicos', grupo: 'medico_nome', cols: [{ k: 'data', h: 'Data', t: D_ }, { k: 'numero', h: 'Documento' }, { k: 'paciente_nome', h: 'Paciente' },
-        { k: 'descricao', h: 'Descrição' }, { k: 'valor', h: 'Faturado', t: M }, { k: 'pct', h: '%', t: N }, { k: 'comissao', h: 'Comissão', t: M }], rows };
+        { k: 'descricao', h: 'Descrição' }, { k: 'valor', h: 'Valor do ato', t: M }, { k: 'pct', h: '%', t: N }, { k: 'comissao', h: 'Comissão', t: M }], rows };
     }
     case 'pendentes': {
       const rows = saldosPacientes(user).filter(p => p.saldo > 0.004); // sem médico nas linhas: o médico vê só os seus pacientes
@@ -1169,6 +1189,7 @@ async function api(req, res, url) {
       }
       if (id && r2_ === 'contacorrente') return contaCorrente(id);
       if (id && r2_ === 'adiantamento' && m === 'POST') return COBRANCA.adiantamento(id, body, user);
+      if (id && (r2_ === 'cobranca' || r2_ === 'cobrar')) return COBRANCA.api(m, parts, body, user, q); // atos feitos fora de uma marcação, por dia
       break;
     }
     case 'anamnese': {
@@ -1265,7 +1286,7 @@ async function api(req, res, url) {
         WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
     }
     case 'listagens': return listagem(r1, q, user);
-    case 'consultas': case 'cobranca': return COBRANCA.api(m, parts, body, user);
+    case 'consultas': case 'cobranca': case 'entidades': return COBRANCA.api(m, parts, body, user); // entidades/:id/faturar
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
     case 'orcamentos': {

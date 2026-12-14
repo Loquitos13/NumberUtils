@@ -39,7 +39,8 @@ const dataValida = v => { const dt = new Date(String(v) + 'T12:00:00Z'); return 
 const limpo = v => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 // tetos partilhados com os rascunhos de orçamento do server.js; devolve o texto do problema (ou null)
 function foraDosLimites({ linhas, notas, origem }) {
-  if (origem != null && String(origem).length > 60) return 'Documento de origem inválido';
+  // um número de documento, ou vários separados por "; " (fatura que abate vários adiantamentos)
+  if (origem != null && (String(origem).length > 600 || String(origem).split('; ').some(n => n.length > 60))) return 'Documento de origem inválido';
   if (Array.isArray(linhas) && linhas.length > MAX_LINHAS) return `Um documento leva no máximo ${MAX_LINHAS} linhas: divida-o em dois`;
   if (notas != null && String(notas).length > MAX_NOTAS) return `As notas têm no máximo ${MAX_NOTAS} caracteres`;
   for (const l of Array.isArray(linhas) ? linhas : []) {
@@ -222,7 +223,7 @@ function adquirente(e) {
     const nif = String(ent.nif || '').replace(/\s/g, '');
     if (!nif || nif === '999999990') throw erro(400, `Para faturar à entidade "${ent.nome}" é obrigatório o NIF dela (preencha-o na tabela de entidades)`);
     D.validarNif(nif);
-    return { cliente_nome: ent.nome, cliente_nif: nif, cliente_pais: 'PT' };
+    return { cliente_nome: ent.nome, cliente_nif: nif, cliente_morada: ent.morada, cliente_cp: ent.cod_postal, cliente_localidade: ent.localidade, cliente_pais: 'PT' };
   }
   const p = get('SELECT nome, nif, morada, cod_postal, localidade FROM pacientes WHERE id=?', e.paciente_id);
   if (!p) throw erro(400, 'Escolha o paciente');
@@ -233,7 +234,8 @@ function adquirente(e) {
 }
 
 const EMITENTE = ['clinica_nome', 'clinica_nif', 'clinica_morada', 'clinica_cp', 'clinica_telefone', 'clinica_email', 'clinica_ers', 'clinica_capital', 'clinica_crc'];
-// Abates de uma fatura-recibo de adiantamento, por fatura que a abateu: [{ valor, numero }] (numero vazio: ato coberto por inteiro).
+// Abates de uma fatura-recibo de adiantamento, por fatura que a abateu: [{ valor, numero }] (numero vazio: ato coberto por inteiro
+// numa versão anterior, que não emitia fatura final; hoje há sempre fatura, ainda que de total 0).
 // A tabela é de cobranca.js e só leva inserções (desfazer um abate = linha simétrica, negativa): soma-se `valor`. A condição é a de
 // saldosAdiantamento: o abate conta enquanto o ato estiver ligado à fatura (não anulada) que o abateu; coberto por inteiro
 // (documento_id NULL), enquanto o ato estiver ligado a um dos adiantamentos que o cobriram.
@@ -260,10 +262,12 @@ function emitir(e, user) {
     if (!e.ref_documento_id) throw erro(400, `A ${TIPOS[tipo]} tem de referir o documento de origem`);
     origem = get('SELECT * FROM documentos WHERE id=?', e.ref_documento_id);
     if (!origem || origem.estado !== 'emitido' || !DEBITO.includes(origem.tipo)) throw erro(400, 'Documento de origem inválido ou anulado');
-    if (Number(origem.paciente_id) !== Number(e.paciente_id)) throw erro(400, 'O documento de origem é de outro paciente');
+    // corrige uma fatura emitida à entidade (sem paciente): o adquirente é a mesma entidade
+    if (!origem.paciente_id) e = { ...e, paciente_id: null, faturar_entidade: true, entidade_id: origem.entidade_id };
+    else if (Number(origem.paciente_id) !== Number(e.paciente_id)) throw erro(400, 'O documento de origem é de outro paciente');
     if ((origem.formacao || 0) !== formacao) throw erro(400, 'Documentos de formação só se referem a documentos de formação');
   }
-  if (!e.paciente_id) throw erro(400, 'Escolha o paciente');
+  if (!e.paciente_id && !e.faturar_entidade) throw erro(400, 'Escolha o paciente'); // a fatura periódica a uma entidade junta atos de vários pacientes
   // motivo da NC (R4, Ofício-Circulado 25120/2026): altera valor ou imposto; erros formais corrigem-se anulando
   const refMotivo = tipo === 'NC' ? e.ref_motivo || 'outro' : null;
   if (refMotivo === 'erro') throw erro(400, 'Uma nota de crédito não serve para corrigir erros nos dados (NIF, nome, descrição): anule o documento e emita um novo com os dados certos.');
@@ -317,8 +321,11 @@ function emitir(e, user) {
   if (!(total <= MAX_TOTAL)) throw erro(400, 'O total do documento não pode passar de 10 000 000 €: confirme as quantidades e os preços');
   const limFS = Math.min(Number(c.fiscal_fs_limite) || 100, 100);
   if (tipo === 'FS' && total > limFS) throw erro(400, `A fatura simplificada só pode ser usada até ${limFS} € em prestações de serviços (art. 40.º do CIVA). Use fatura-recibo.`);
-  // total zero só numa fatura em que tudo é oferta (desconto de 100 % com motivo)
-  if (!(total > 0) && !(fiscal && linhas.every(l => l.oferta_motivo))) throw erro(400, 'O total do documento deve ser superior a zero');
+  // total zero só numa fatura em que tudo é oferta (desconto de 100 % com motivo) ou que abate adiantamentos do mesmo paciente
+  // (R4: a fatura final referencia e abate os adiantamentos); a referência (`origem`) é conferida aqui, não se confia em quem chama
+  const abateAdiantamento = () => DEBITO.includes(tipo) && String(e.origem || '').split('; ').some(n => get(`SELECT 1 FROM documentos d JOIN documento_linhas l ON l.documento_id=d.id
+    AND l.produto_codigo='${ADIANT}' WHERE d.numero=? AND d.paciente_id=? AND d.tipo='FR' AND d.estado='emitido'`, n, e.paciente_id));
+  if (!(total > 0) && !(fiscal && (linhas.every(l => l.oferta_motivo) || abateAdiantamento()))) throw erro(400, 'O total do documento deve ser superior a zero');
 
   const pags = (Array.isArray(e.pagamentos) ? e.pagamentos : []).map(p => {
     const valor = r2(p.valor);

@@ -223,6 +223,10 @@ Entidades e seguros (terceiros pagadores). Para faturar a uma entidade o NIF del
 | `nif` | TEXT |  |  | NIF da entidade. |
 | `desconto_pct` | REAL |  | `0` | Desconto de tabela aplicado aos pacientes da entidade, em percentagem. |
 | `ativo` | INTEGER |  | `1` | 1 = disponível. |
+| `comparticipacao_pct` | REAL |  | `0` | Parte do valor do ato paga pela entidade (terceiro pagador), em percentagem; 0 = não comparticipa. O paciente é faturado pelo resto e a parte da entidade fica em `entidade_atos`. |
+| `morada` | TEXT |  |  | Morada da entidade; copiada para `documentos.cliente_morada` na fatura à entidade. |
+| `cod_postal` | TEXT |  |  | Código postal da entidade (→ `documentos.cliente_cp`). |
+| `localidade` | TEXT |  |  | Localidade da entidade (→ `documentos.cliente_localidade`). |
 
 ### tratamentos
 
@@ -347,9 +351,23 @@ Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
 |---|---|---|---|---|
 | `id` (chave) | INTEGER | sim |  | Identificador interno. |
 | `adiantamento_id` | INTEGER | sim |  | Fatura-recibo de adiantamento abatida (→ documentos.id). |
-| `documento_id` | INTEGER |  |  | Fatura onde o abate saiu como desconto (→ documentos.id); vazio = o adiantamento cobriu o ato inteiro. |
+| `documento_id` | INTEGER |  |  | Fatura onde o abate saiu como desconto (→ documentos.id), incluindo a fatura final de total 0 quando o adiantamento cobre o ato inteiro; vazio só em registos de versões anteriores, que não emitiam essa fatura. |
 | `tratamento_id` | INTEGER | sim |  | Ato a que o abate foi aplicado (→ tratamentos.id). |
 | `valor` | REAL | sim |  | Valor abatido, em euros. |
+
+### entidade_atos
+
+Terceiros pagadores: a parte de cada ato que cabe à entidade do paciente. Só leva inserções (triggers `fiscal_entato_upd`, `fiscal_entato_del`): o registo com `fatura_id` vazio é o "a faturar à entidade"; faturar insere outro registo com a fatura. Um registo conta enquanto o ato estiver ligado à fatura do paciente que o gerou e ela não estiver anulada.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `id` (chave) | INTEGER | sim |  | Identificador interno. |
+| `entidade_id` | INTEGER | sim |  | Entidade que comparticipa (→ entidades.id). |
+| `tratamento_id` | INTEGER | sim |  | Ato comparticipado (→ tratamentos.id). |
+| `documento_id` | INTEGER |  |  | Fatura do paciente que gerou o registo (→ documentos.id). |
+| `fatura_id` | INTEGER |  |  | Fatura emitida à entidade com este ato (→ documentos.id); vazio = por faturar. |
+| `valor` | REAL | sim |  | Parte da entidade, em euros, com IVA. |
+| `criado_em` | TEXT |  | `datetime('now','localtime')` | Data e hora do registo. |
 
 ## Triggers (imutabilidade dos documentos emitidos)
 
@@ -359,6 +377,8 @@ Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
 | `fiscal_abate_upd` | adiantamento_abates | Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico). |
 | `fiscal_doc_del` | documentos | DELETE de um documento que não seja legado. |
 | `fiscal_doc_upd` | documentos | UPDATE de um documento emitido que altere qualquer coluna além de `estado` (só emitido → anulado, com `estado_em`, `estado_por`, `estado_motivo`) e `impressoes` (só para aumentar). |
+| `fiscal_entato_del` | entidade_atos | Qualquer DELETE num registo de comparticipação de entidade. |
+| `fiscal_entato_upd` | entidade_atos | Qualquer UPDATE num registo de comparticipação de entidade. |
 | `fiscal_ev_del` | fiscal_eventos | Qualquer DELETE no registo de eventos fiscais. |
 | `fiscal_ev_upd` | fiscal_eventos | Qualquer UPDATE no registo de eventos fiscais. |
 | `fiscal_lin_del` | documento_linhas | DELETE de uma linha de um documento que não seja legado. |

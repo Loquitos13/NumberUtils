@@ -36,6 +36,7 @@ function diasUteis(de, ate, feriados = new Set()) {
 
 // atos com o serviço, o desconto da entidade do paciente e o documento ativo (anulados e formação não contam)
 const SQL_T = `SELECT t.*, s.nome sv_nome, s.preco sv_preco, s.iva sv_iva, s.iva_id sv_iva_id, md.nome medico_nome, p.nome paciente_nome, e.desconto_pct ent_desc,
+  e.id ent_id, e.comparticipacao_pct ent_comp,
   d.id doc_id, d.numero doc_numero, d.tipo doc_tipo, d.total doc_total,
   COALESCE((SELECT SUM(valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0) doc_pago,
   COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) doc_nc
@@ -45,21 +46,33 @@ const porCobrar = t => !t.doc_id && !t.oferta_motivo;
 const pendente = (t, de = desde()) => porCobrar(t) && (!t.data || t.data >= de); // os atos anteriores a cobranca_desde cobram-se se se quiser, mas não ficam pendentes
 const emDivida = t => t.doc_id ? r2(t.doc_total - t.doc_pago - t.doc_nc) : 0;
 
+// Terceiro pagador (R4, regra 17: copagamento + comparticipação = valor do ato): a entidade paga `comp` % do valor do ato (preço menos o
+// desconto comercial `desc` %) e o paciente o resto. A linha do paciente mantém o preço de tabela e leva um só desconto que junta os dois;
+// `comparticipacao` é a parte da entidade em euros (o que a linha do paciente deixou de levar), a faturar-lhe depois. Sem comparticipação
+// (0, por omissão) a linha sai como sempre saiu.
+function linhaRepartida(l, desc, comp) {
+  comp = Math.min(Math.max(Number(comp) || 0, 0), 100);
+  if (!comp) return S.linhaFiscal({ ...l, desconto_pct: desc });
+  const doPaciente = S.linhaFiscal({ ...l, desconto_pct: Number((100 - (100 - desc) * (100 - comp) / 100).toFixed(6)) });
+  return { ...doPaciente, comparticipacao: r2(S.linhaFiscal({ ...l, desconto_pct: desc }).total - doPaciente.total) };
+}
 // Linha de cobrança de um ato: preço do ato (o da tabela à data em que foi registado; sem preço → tabela de hoje),
-// desconto do ato ou, não havendo, o da entidade do paciente; IVA/isenção do serviço.
+// desconto do ato ou, não havendo, o da entidade do paciente; comparticipação da entidade; IVA/isenção do serviço.
 function linhaDe(t) {
   const doServico = t.servico_id && !t.iva_id && !(t.iva > 0);
-  return { ...S.linhaFiscal({ descricao: t.descricao || t.sv_nome, dente: t.dente, servico_id: t.servico_id, tratamento_id: t.id, qtd: 1,
-    preco: t.preco > 0 ? t.preco : t.sv_preco || 0, desconto_pct: t.desconto_pct > 0 ? t.desconto_pct : t.ent_desc || 0,
-    iva: doServico ? t.sv_iva : t.iva, iva_id: doServico ? t.sv_iva_id : t.iva_id }), oferta_motivo: t.oferta_motivo || null, data: t.data };
+  const o = t.oferta_motivo ? ofertaDecompor(t.oferta_motivo) : null;
+  return { ...linhaRepartida({ descricao: t.descricao || t.sv_nome, dente: t.dente, servico_id: t.servico_id, tratamento_id: t.id, qtd: 1,
+    preco: t.preco > 0 ? t.preco : t.sv_preco || 0, iva: doServico ? t.sv_iva : t.iva, iva_id: doServico ? t.sv_iva_id : t.iva_id },
+  t.desconto_pct > 0 ? t.desconto_pct : t.ent_desc || 0, t.ent_comp),
+  oferta_motivo: t.oferta_motivo || null, oferta_chave: o?.chave || null, oferta_texto: o?.texto || null, data: t.data };
 }
 // consulta sem atos: o serviço da marcação ao preço de tabela
 function proposta(servicoId, pid) {
   const s = get('SELECT * FROM servicos WHERE id=?', servicoId);
   if (!s) return null;
-  const ent = get('SELECT e.desconto_pct FROM pacientes p JOIN entidades e ON e.id=p.entidade_id WHERE p.id=?', pid);
-  return { ...S.linhaFiscal({ descricao: s.nome, servico_id: s.id, qtd: 1, preco: s.preco, desconto_pct: ent?.desconto_pct || 0, iva: s.iva, iva_id: s.iva_id }),
-    tratamento_id: null, oferta_motivo: null, proposta: true };
+  const ent = get('SELECT e.desconto_pct, e.comparticipacao_pct FROM pacientes p JOIN entidades e ON e.id=p.entidade_id WHERE p.id=?', pid);
+  return { ...linhaRepartida({ descricao: s.nome, servico_id: s.id, qtd: 1, preco: s.preco, iva: s.iva, iva_id: s.iva_id }, ent?.desconto_pct || 0, ent?.comparticipacao_pct),
+    tratamento_id: null, oferta_motivo: null, oferta_chave: null, oferta_texto: null, proposta: true };
 }
 
 // estado da cobrança de uma marcação a partir dos atos feitos nela
@@ -70,7 +83,8 @@ function estadoDe(m, feitos, de = desde()) {
   if (feitos.every(t => t.oferta_motivo)) return 'oferta';
   return feitos.some(t => emDivida(t) > 0.004) ? 'parcial' : 'cobrada';
 }
-// junta a cada marcação { cobranca: { estado, valor } } (valor: o que falta cobrar) — agenda, Início, consulta
+// junta a cada marcação { cobranca: { estado, valor, a_pagar } } (valor: o que falta cobrar; a_pagar: depois de abatidos os adiantamentos do
+// paciente) — agenda, Início, consulta. Duas consultas à base para a lista toda (atos; saldos de adiantamento), nunca uma por marcação.
 function estados(rows) {
   if (!rows.length) return rows;
   const porMarc = new Map(), de = desde();
@@ -78,31 +92,59 @@ function estados(rows) {
     if (!porMarc.has(t.marcacao_id)) porMarc.set(t.marcacao_id, []);
     porMarc.get(t.marcacao_id).push(t);
   }
+  const porAbater = [];
   for (const m of rows) {
     const feitos = porMarc.get(m.id) || [], estado = estadoDe(m, feitos, de);
-    const valor = estado !== 'por_cobrar' ? 0 : feitos.length ? feitos.filter(porCobrar).reduce((a, t) => a + linhaDe(t).total, 0) : proposta(m.servico_id, m.paciente_id)?.total || 0;
-    m.cobranca = { estado, valor: r2(valor) };
+    const linhas = estado !== 'por_cobrar' ? [] : feitos.length ? feitos.filter(porCobrar).map(linhaDe) : [proposta(m.servico_id, m.paciente_id)].filter(Boolean);
+    const valor = r2(linhas.reduce((a, l) => a + l.total, 0));
+    m.cobranca = { estado, valor, a_pagar: valor };
+    if (valor > 0) porAbater.push([m, linhas]);
+  }
+  if (!porAbater.length) return rows;
+  // saldo por paciente e taxa de IVA (o abate é por taxa); só contas, sem recalcular linhas fiscais: é o rótulo de um botão.
+  // Cada consulta vê o saldo inteiro do paciente (o que se pagaria cobrando-a agora); duas do mesmo paciente não o repartem entre si.
+  const saldo = new Map();
+  for (const a of saldosAdiantamento(porAbater.map(([m]) => m.paciente_id))) saldo.set(`${a.paciente_id}|${a.iva}`, (saldo.get(`${a.paciente_id}|${a.iva}`) || 0) + a.saldo);
+  if (saldo.size) for (const [m, linhas] of porAbater) {
+    const porTaxa = new Map();
+    for (const l of linhas) porTaxa.set(l.iva, (porTaxa.get(l.iva) || 0) + l.total);
+    let abate = 0;
+    for (const [iva, v] of porTaxa) abate += Math.min(v, saldo.get(`${m.paciente_id}|${iva}`) || 0);
+    m.cobranca.a_pagar = r2(m.cobranca.valor - abate);
   }
   return rows;
 }
 
 // ---------- adiantamentos ----------
-// saldo por abater de cada fatura-recibo de adiantamento do paciente. Um abate conta enquanto o ato estiver ligado à fatura (não anulada) que o abateu;
-// num ato coberto por inteiro (documento_id NULL) o ato fica ligado a UM dos adiantamentos que o cobriram e contam os abates de todos eles.
+// saldo por abater de cada fatura-recibo de adiantamento do paciente (ou dos pacientes: aceita uma lista). Um abate conta enquanto o ato estiver
+// ligado à fatura (não anulada) que o abateu. Caso antigo (versões que não emitiam fatura final quando o adiantamento cobria o ato inteiro):
+// abate com documento_id NULL e o ato ligado a UM dos adiantamentos que o cobriram; contam os abates de todos eles e continuam válidos.
 // A tabela só leva inserções: desfazer um abate é inserir o simétrico (ver cobrar).
-function saldosAdiantamento(pid) {
-  return all(`SELECT d.id, d.numero, l.iva, d.total
+// instrução preparada por n.º de pacientes (até 50: o dia da agenda); listas maiores (agenda de um ano) vão com os ids, que são números, no texto
+const stSaldos = new Map();
+const sqlSaldos = lista => `SELECT d.id, d.numero, d.paciente_id, l.iva, d.total
       - COALESCE((SELECT SUM(a.valor) FROM adiantamento_abates a JOIN tratamentos t ON t.id=a.tratamento_id WHERE a.adiantamento_id=d.id AND CASE WHEN a.documento_id IS NULL
           THEN EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)
           ELSE t.documento_id=a.documento_id AND EXISTS (SELECT 1 FROM documentos f WHERE f.id=a.documento_id AND f.estado='emitido') END),0)
       - COALESCE((SELECT SUM(n.total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) saldo
     FROM documentos d JOIN documento_linhas l ON l.documento_id=d.id AND l.produto_codigo='${ADIANT}'
-    WHERE d.paciente_id=? AND d.tipo='FR' AND d.estado='emitido' AND d.formacao=0 ORDER BY d.id`, pid).map(a => ({ ...a, saldo: r2(a.saldo) })).filter(a => a.saldo > 0.004);
+    WHERE d.paciente_id IN (${lista}) AND d.tipo='FR' AND d.estado='emitido' AND d.formacao=0 ORDER BY d.id`;
+function saldosAdiantamento(pid) {
+  const pids = [...new Set([].concat(pid).map(Number).filter(Number.isFinite))];
+  if (!pids.length) return [];
+  let rows;
+  if (pids.length > 50) rows = all(sqlSaldos(pids.join(',')));
+  else {
+    if (!stSaldos.has(pids.length)) stSaldos.set(pids.length, D.db.prepare(sqlSaldos(pids.map(() => '?').join(','))));
+    rows = stSaldos.get(pids.length).all(...pids);
+  }
+  return rows.map(a => ({ ...a, saldo: r2(a.saldo) })).filter(a => a.saldo > 0.004);
 }
 // Abate os adiantamentos às linhas a pagar com a mesma taxa de IVA, sem linhas negativas (R4, regra 8): a linha mantém o preço
-// e leva um desconto pelo valor abatido. Uma linha coberta por inteiro não vai a nova fatura: fica titulada pelo adiantamento.
+// e leva um desconto pelo valor abatido. Uma linha coberta por inteiro vai à fatura final com desconto de 100 % (total 0): o ato fica
+// titulado por essa fatura, que referencia o adiantamento (R4: "a fatura final referencia e abate os adiantamentos").
 function abater(linhas, saldos) {
-  const faturar = [], cobertas = [], abates = [];
+  const faturar = [], abates = [];
   for (const l of linhas) {
     let resta = l.total;
     const meus = [];
@@ -113,7 +155,7 @@ function abater(linhas, saldos) {
     }
     abates.push(...meus);
     if (!meus.length) { faturar.push(l); continue; }
-    if (resta <= 0.004) { cobertas.push(l); continue; }
+    if (resta <= 0.004) { faturar.push({ ...l, ...S.linhaFiscal({ ...l, desconto_pct: 100 }) }); continue; }
     // a percentagem com 2 casas quando chega para o total bater ao cêntimo; senão a exata (o núcleo grava o desconto_valor e a impressão mostra-o em €)
     const exata = (1 - resta / (l.qtd * l.preco * (1 + l.iva / 100))) * 100;
     let nl;
@@ -122,7 +164,7 @@ function abater(linhas, saldos) {
     if (dif) { const u = meus.at(-1); u.valor = r2(u.valor - dif); u.adiantamento.saldo = r2(u.adiantamento.saldo + dif); }
     faturar.push(nl);
   }
-  return { faturar, cobertas, abates, abate: r2(abates.reduce((a, x) => a + x.valor, 0)) };
+  return { faturar, abates, abate: r2(abates.reduce((a, x) => a + x.valor, 0)) };
 }
 
 // médico do adiantamento: o do pedido; senão o da consulta prevista (a indicada, ou a próxima marcada com o tratamento previsto); senão o único atribuído ao paciente
@@ -173,25 +215,39 @@ function marcacao(mid) {
   if (!m) throw erro(404, 'Marcação não encontrada');
   return m;
 }
-// GET /api/consultas/:id/cobranca
-function ver(mid) {
-  const m = marcacao(mid);
-  const paciente = get(`SELECT p.id, p.nome, p.numero, p.nif, p.email, p.entidade_id, e.nome entidade_nome, e.desconto_pct entidade_desconto FROM pacientes p
-    LEFT JOIN entidades e ON e.id=p.entidade_id WHERE p.id=?`, m.paciente_id);
+// O que se cobra de uma vez: uma consulta ({ mid }) ou, para os atos registados na ficha fora de uma marcação, um paciente num dia ({ pid, data }).
+// O segundo caso faz de conta que é uma consulta sem marcação: mesma resposta, mesma janela "Cobrar", mesmas regras.
+function semMarcacao(pid, data) {
+  if (!get('SELECT 1 FROM pacientes WHERE id=?', pid)) throw erro(404, 'Paciente não encontrado');
+  if (!FISCAL.dataValida(data)) throw erro(400, 'Indique o dia dos atos a cobrar (AAAA-MM-DD)');
+  return { id: null, paciente_id: pid, inicio: data, medico_id: null, medico_nome: null, servico_id: null, servico_nome: null, sem_cobranca: null };
+}
+// GET /api/consultas/:id/cobranca e /api/pacientes/:id/cobranca?data=
+function ver(alvo) {
+  const mid = alvo.mid || null, m = mid ? marcacao(mid) : semMarcacao(alvo.pid, alvo.data);
+  const paciente = get(`SELECT p.id, p.nome, p.numero, p.nif, p.email, p.entidade_id, e.nome entidade_nome, e.desconto_pct entidade_desconto, e.comparticipacao_pct entidade_comparticipacao
+    FROM pacientes p LEFT JOIN entidades e ON e.id=p.entidade_id WHERE p.id=?`, m.paciente_id);
   const feitos = all(`${SQL_T} WHERE t.estado='realizado' AND t.paciente_id=? ORDER BY t.id`, m.paciente_id);
-  const nesta = feitos.filter(t => t.marcacao_id === mid);
+  const nesta = feitos.filter(t => mid ? t.marcacao_id === mid : !t.marcacao_id && t.data === alvo.data);
+  if (!mid) { // sem marcação, o médico do documento é o dos atos (se for só um)
+    const meds = [...new Set(nesta.filter(t => !t.doc_id).map(t => t.medico_id))];
+    if (meds.length === 1 && meds[0]) Object.assign(m, { medico_id: meds[0], medico_nome: nesta.find(t => t.medico_id === meds[0]).medico_nome });
+  }
   // por cobrar nesta consulta (as ofertas ainda sem documento aparecem marcadas: podem ser desfeitas)
   let linhas = nesta.filter(t => !t.doc_id).map(linhaDe);
   if (!nesta.length && !m.sem_cobranca && m.servico_id) linhas = [proposta(m.servico_id, m.paciente_id)].filter(Boolean);
-  const total = r2(linhas.filter(l => !l.oferta_motivo).reduce((a, l) => a + l.total, 0));
-  const { abate } = abater(linhas.filter(l => !l.oferta_motivo), saldosAdiantamento(m.paciente_id));
+  const pagas = linhas.filter(l => !l.oferta_motivo);
+  const total = r2(pagas.reduce((a, l) => a + l.total, 0));
+  const adiantamentos = saldosAdiantamento(m.paciente_id); // por abater: [{ numero, iva, saldo }]
+  const { abate } = abater(pagas, adiantamentos.map(a => ({ ...a })));
   const docs = new Map();
   for (const t of nesta) if (t.doc_id) docs.set(t.doc_id, { id: t.doc_id, numero: t.doc_numero, tipo: t.doc_tipo, total: t.doc_total, em_divida: emDivida(t) });
   const cfg = D.getConfig();
   return { marcacao: m, paciente, estado: estadoDe(m, nesta), n_atos: nesta.length, linhas, total, abate, a_pagar: r2(total - abate),
-    adiantamentos: saldosAdiantamento(m.paciente_id), // por abater: [{ numero, iva, saldo }]
+    comparticipacao: r2(pagas.reduce((a, l) => a + (l.comparticipacao || 0), 0)), // parte da entidade (a faturar-lhe depois): não entra no total do paciente
+    adiantamentos,
     // atos do paciente feitos noutras alturas e ainda por faturar: a janela deixa juntá-los
-    outros: feitos.filter(t => t.marcacao_id !== mid && porCobrar(t)).map(linhaDe),
+    outros: feitos.filter(t => !nesta.includes(t) && porCobrar(t)).map(linhaDe),
     documentos: [...docs.values()], sem_cobranca: m.sem_cobranca || null, oferta_modo: cfg.oferta_modo || 'registo' };
 }
 
@@ -211,15 +267,17 @@ function concluir(mid, user) {
   return m.cobranca.estado;
 }
 
-// POST /api/consultas/:id/cobrar { linhas?: [{ tratamento_id | servico_id, oferta_motivo?, oferta_texto? }], nif?, pagamentos?: [{ mecanismo | metodo, valor }],
-//   parcial?, sem_cobranca? } — sem `linhas`: tudo o que está por cobrar na consulta (ou o serviço da marcação, se não houver atos).
-// Devolve { estado, documentos }.
-function cobrar(mid, b, user) {
+// POST /api/consultas/:id/cobrar e /api/pacientes/:id/cobrar?data= { linhas?: [{ tratamento_id | servico_id, oferta_motivo?, oferta_texto? }], nif?,
+//   pagamentos?: [{ mecanismo | metodo, valor }], parcial?, sem_cobranca? } — sem `linhas`: tudo o que está por cobrar na consulta (ou o serviço
+//   da marcação, se não houver atos). Devolve { estado, documentos }.
+function cobrar(alvo, b, user) {
   return D.tx(() => {
-    const c = ver(mid), m = c.marcacao, pid = m.paciente_id;
+    const c = ver(alvo), m = c.marcacao, mid = m.id, pid = m.paciente_id;
+    const onde = mid ? `marcacao=${mid}` : `paciente=${pid} dia=${alvo.data}`;
     const temAtos = c.n_atos > 0;
     if (b.sem_cobranca != null) {
       const motivo = String(b.sem_cobranca).trim().slice(0, 200);
+      if (!mid) throw erro(400, 'O "sem cobrança" é só para consultas marcadas sem atos: estes atos cobram-se ou marcam-se como oferta');
       if (!motivo) throw erro(400, 'Indique o motivo de não haver cobrança');
       if (temAtos) throw erro(400, 'Esta consulta tem atos feitos: cobre-os ou marque-os como oferta (o "sem cobrança" é só para consultas sem atos)');
       run('UPDATE marcacoes SET sem_cobranca=? WHERE id=?', motivo, mid);
@@ -228,8 +286,8 @@ function cobrar(mid, b, user) {
     }
     const pedidas = Array.isArray(b.linhas) ? b.linhas : c.linhas.filter(l => !l.oferta_motivo).map(l => ({ tratamento_id: l.tratamento_id, servico_id: l.servico_id }));
     if (!pedidas.length) {
-      if (['cobrada', 'parcial', 'oferta', 'sem_cobranca'].includes(c.estado)) throw erro(409, 'Esta consulta já está cobrada. Atualize a página.');
-      throw erro(400, 'Não há atos para cobrar: registe o ato na consulta ou indique o motivo de não haver cobrança');
+      if (['cobrada', 'parcial', 'oferta', 'sem_cobranca'].includes(c.estado)) throw erro(409, mid ? 'Esta consulta já está cobrada. Atualize a página.' : 'Estes atos já estão cobrados. Atualize a página.');
+      throw erro(400, mid ? 'Não há atos para cobrar: registe o ato na consulta ou indique o motivo de não haver cobrança' : 'Não há atos por cobrar nesse dia fora de uma marcação. Atualize a página.');
     }
     const candidatas = new Map([...c.linhas, ...c.outros].filter(l => l.tratamento_id).map(l => [l.tratamento_id, l]));
     const dataAto = m.inicio.slice(0, 10) <= hoje() ? m.inicio.slice(0, 10) : hoje();
@@ -244,19 +302,19 @@ function cobrar(mid, b, user) {
           throw erro(400, 'O ato não pertence a este paciente ou ainda não foi feito');
         }
         candidatas.delete(l.tratamento_id); // o mesmo ato não entra duas vezes
-      } else if (ped?.servico_id) {
+      } else if (ped?.servico_id && mid) {
         // o serviço proposto passa a ato feito nesta consulta (só quando a consulta não tem atos: um 2.º pedido não o duplica)
         if (temAtos) throw erro(409, 'Esta consulta já tem atos registados ou cobrados. Atualize a página.');
         l = proposta(ped.servico_id, pid);
         if (!l) throw erro(400, 'Serviço inválido');
         if (!user.formacao) l.tratamento_id = Number(run(`INSERT INTO tratamentos (paciente_id, medico_id, servico_id, descricao, estado, data, preco, desconto_pct, iva, iva_id, marcacao_id)
-          VALUES (?,?,?,?,'realizado',?,?,?,?,?,?)`, pid, m.medico_id, l.servico_id, l.descricao, dataAto, l.preco, l.desconto_pct, l.iva, l.iva_id, mid).lastInsertRowid);
-      } else throw erro(400, 'Linha inválida: indique o ato ou o serviço');
+          VALUES (?,?,?,?,'realizado',?,?,?,?,?,?)`, pid, m.medico_id, l.servico_id, l.descricao, dataAto, l.preco, c.paciente.entidade_desconto || 0, l.iva, l.iva_id, mid).lastInsertRowid);
+      } else throw erro(400, 'Linha inválida: indique o ato');
       return { ...l, oferta_motivo: oferta };
     });
     const cfg = D.getConfig();
     const ofertas = linhas.filter(l => l.oferta_motivo);
-    const { faturar, cobertas, abates } = abater(linhas.filter(l => !l.oferta_motivo), saldosAdiantamento(pid));
+    const { faturar, abates } = abater(linhas.filter(l => !l.oferta_motivo), saldosAdiantamento(pid));
     const total = r2(faturar.reduce((a, l) => a + l.total, 0));
     const pags = (Array.isArray(b.pagamentos) ? b.pagamentos : []).filter(p => p && Number(p.valor));
     const recebido = r2(pags.reduce((a, p) => a + r2(p.valor), 0));
@@ -272,15 +330,21 @@ function cobrar(mid, b, user) {
     const cod = cfg.oferta_isencao === 'M07' ? 'M07' : 'M99';
     const naFatura = faturar.length || cfg.oferta_modo === 'fatura' ? ofertas.map(l => ({ ...l, desconto_pct: 100, iva: 0, iva_id: null, iva_codigo: 'ISE', regiao: null,
       isencao_cod: cod, isencao_motivo: D.ISENCOES.find(i => i[0] === cod)[1], total: 0 })) : [];
+    // a parte da entidade (terceiro pagador) de cada ato faturado ao paciente; os atos oferecidos não se faturam à entidade
+    const comp = faturar.filter(l => l.comparticipacao > 0);
     const docs = [];
     if (faturar.length || naFatura.length) {
-      const pago = faturar.length && Math.abs(recebido - total) <= 0.004;
-      const usados = [...new Set(abates.filter(a => faturar.some(l => l.tratamento_id === a.tratamento_id)).map(a => a.adiantamento))];
+      // fatura-recibo só quando há dinheiro recebido neste ato; coberta por inteiro pelo adiantamento (total 0) sai fatura, sem pagamentos
+      const pago = total > 0 && Math.abs(recebido - total) <= 0.004;
+      const usados = [...new Set(abates.map(a => a.adiantamento))];
+      const notas = [
+        usados.length && `${usados.length > 1 ? 'Adiantamentos abatidos' : 'Abatido o adiantamento'}: ${usados.map(a => `${a.numero} (${dec(abates.filter(x => x.adiantamento === a).reduce((s, x) => s + x.valor, 0))} €)`).join('; ')}`,
+        comp.length && `Comparticipação ${c.paciente.entidade_nome} ${String(Number(c.paciente.entidade_comparticipacao)).replace('.', ',')} %: ${dec(comp.reduce((s, l) => s + l.comparticipacao, 0))} €, a faturar à entidade`,
+      ].filter(Boolean).join('. ') || null;
       const base = { paciente_id: pid, nif: b.nif, entidade_id: c.paciente.entidade_id, medico_id: m.medico_id, formacao: user.formacao, confirmar_relogio: b.confirmar_relogio };
       const ft = FISCAL.emitir({ ...base, tipo: pago ? 'FR' : 'FT', data_prestacao: dataAto, linhas: [...faturar, ...naFatura], pagamentos: pago ? pags : [],
-        // referência estruturada: `origem` só leva um documento (o 1.º adiantamento); havendo mais, ficam todos, com o valor de cada um, nas notas
-        origem: usados[0]?.numero || null,
-        notas: usados.length ? `${usados.length > 1 ? 'Adiantamentos abatidos' : 'Abatido o adiantamento'}: ${usados.map(a => `${a.numero} (${dec(abates.filter(x => x.adiantamento === a && faturar.some(l => l.tratamento_id === x.tratamento_id)).reduce((s, x) => s + x.valor, 0))} €)`).join('; ')}` : null }, user);
+        // referência estruturada a todos os adiantamentos abatidos: os números separados por "; " (no SAF-T, um OrderReferences por número); os valores ficam nas notas
+        origem: usados.map(a => a.numero).join('; ') || null, notas }, user);
       docs.push(ft);
       if (!pago && recebido > 0) { // parcial: fatura + recibo pelo valor recebido
         const numero = get('SELECT numero FROM documentos WHERE id=?', ft).numero;
@@ -289,25 +353,57 @@ function cobrar(mid, b, user) {
       }
     }
     if (!user.formacao) { // os documentos de formação não mexem nos atos
-      const porAto = new Map(abates.map(a => [a.tratamento_id, a.adiantamento.id]));
-      for (const l of [...faturar, ...cobertas, ...ofertas]) {
+      for (const l of [...faturar, ...ofertas]) {
         const of = l.oferta_motivo;
-        const docId = cobertas.includes(l) ? porAto.get(l.tratamento_id) : faturar.includes(l) || naFatura.length ? docs[0] : null;
-        run(`UPDATE tratamentos SET documento_id=?, oferta_motivo=?, oferta_por=?, oferta_em=${of ? "strftime('%Y-%m-%d %H:%M','now','localtime')" : 'NULL'} WHERE id=?`, docId, of, of ? user.id : null, l.tratamento_id);
+        run(`UPDATE tratamentos SET documento_id=?, oferta_motivo=?, oferta_por=?, oferta_em=${of ? "strftime('%Y-%m-%d %H:%M','now','localtime')" : 'NULL'} WHERE id=?`,
+          faturar.includes(l) || naFatura.length ? docs[0] : null, of, of ? user.id : null, l.tratamento_id);
         // abates de uma cobrança anterior entretanto desfeita: a tabela só leva inserções, por isso anulam-se com o simétrico
         run(`INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) SELECT adiantamento_id, documento_id, tratamento_id, -SUM(valor)
           FROM adiantamento_abates WHERE tratamento_id=? GROUP BY adiantamento_id, documento_id HAVING ABS(SUM(valor)) > 0.004`, l.tratamento_id);
       }
-      for (const a of abates) {
-        run('INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) VALUES (?,?,?,?)', a.adiantamento.id, cobertas.some(l => l.tratamento_id === a.tratamento_id) ? null : docs[0], a.tratamento_id, a.valor);
-      }
-      if (ofertas.length) D.log(user.id, 'oferta', `marcacao=${mid} ${ofertas.map(l => `${l.descricao} (${l.oferta_motivo})`).join('; ')}`.slice(0, 300));
-      if (cobertas.length) D.log(user.id, 'ato coberto por adiantamento', `marcacao=${mid} ${cobertas.map(l => l.descricao).join('; ')}`.slice(0, 300));
+      for (const a of abates) run('INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) VALUES (?,?,?,?)', a.adiantamento.id, docs[0], a.tratamento_id, a.valor);
+      for (const l of comp) run('INSERT INTO entidade_atos (entidade_id, tratamento_id, documento_id, valor) VALUES (?,?,?,?)', c.paciente.entidade_id, l.tratamento_id, docs[0], l.comparticipacao);
+      if (ofertas.length) D.log(user.id, 'oferta', `${onde} ${ofertas.map(l => `${l.descricao} (${l.oferta_motivo})`).join('; ')}`.slice(0, 300));
       // o NIF pedido ao balcão fica na ficha que não o tinha (R1: depois de haver documentos só se preenche se estava vazio)
       const nif = String(b.nif ?? '').replace(/\s/g, '');
       if (nif && nif !== '999999990') { D.validarNif(nif); run("UPDATE pacientes SET nif=? WHERE id=? AND COALESCE(nif,'')=''", nif, pid); }
     }
-    return { estado: concluir(mid, user), documentos: docs.map(S.docComLinhas) };
+    return { estado: mid ? concluir(mid, user) : ver(alvo).estado, documentos: docs.map(S.docComLinhas) };
+  });
+}
+
+// ---------- terceiros pagadores: a parte da entidade, faturada de uma vez ----------
+// Atos com comparticipação ainda por faturar à entidade: o registo vale enquanto o ato estiver ligado à fatura do paciente que o gerou (não
+// anulada) e não houver fatura à entidade, não anulada, com esse ato. Paciente só pelo n.º de processo (privacidade; guia, pergunta 24).
+function porFaturarEntidade(eid, de, ate) {
+  return all(`SELECT r.id, r.tratamento_id, r.valor, t.data, t.descricao, t.dente, t.servico_id, t.iva, t.iva_id, s.iva sv_iva, s.iva_id sv_iva_id, p.numero paciente_numero,
+      d.numero documento, e.nome entidade_nome FROM entidade_atos r JOIN tratamentos t ON t.id=r.tratamento_id AND t.documento_id=r.documento_id
+    JOIN documentos d ON d.id=r.documento_id AND d.estado='emitido' JOIN pacientes p ON p.id=t.paciente_id JOIN entidades e ON e.id=r.entidade_id LEFT JOIN servicos s ON s.id=t.servico_id
+    WHERE r.fatura_id IS NULL AND r.valor > 0 ${eid ? 'AND r.entidade_id=?' : ''} AND COALESCE(t.data, d.data) BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM entidade_atos x JOIN documentos f ON f.id=x.fatura_id AND f.estado='emitido' WHERE x.tratamento_id=r.tratamento_id AND x.entidade_id=r.entidade_id)
+    ORDER BY e.nome, t.data, r.id`, ...[eid, de, ate].filter(v => v != null));
+}
+const soRececao = user => { if (!['admin', 'rececao'].includes(user.perfil)) throw erro(403, 'Só a receção e os administradores faturam às entidades.'); };
+// POST /api/entidades/:id/faturar { de, ate } → UMA fatura (FT) em nome da entidade, com uma linha por ato do período
+function faturarEntidade(eid, b, user) {
+  soRececao(user);
+  const ent = get('SELECT * FROM entidades WHERE id=?', eid);
+  if (!ent) throw erro(404, 'Entidade não encontrada');
+  if (!FISCAL.dataValida(b.de) || !FISCAL.dataValida(b.ate) || b.de > b.ate) throw erro(400, 'Indique o período a faturar (de, até)');
+  if (user.formacao) throw erro(409, 'A fatura à entidade não se emite em modo de formação (marcaria os atos como faturados).');
+  return D.tx(() => {
+    const atos = porFaturarEntidade(eid, b.de, b.ate);
+    if (!atos.length) throw erro(409, `Não há atos por faturar a ${ent.nome} nesse período. Gere a listagem outra vez.`);
+    const linhas = atos.map(a => {
+      const doServico = a.servico_id && !a.iva_id && !(a.iva > 0), iva = Number(doServico ? a.sv_iva : a.iva) || 0;
+      // o valor registado tem o IVA incluído: a linha leva a base (com IVA pode diferir 1 cêntimo; os atos de saúde são isentos)
+      return { ...S.linhaFiscal({ descricao: `${a.descricao} · processo n.º ${a.paciente_numero ?? '—'} · ${a.data.split('-').reverse().join('/')}`.slice(0, 200), servico_id: a.servico_id, qtd: 1,
+        preco: r2(a.valor / (1 + iva / 100)), iva, iva_id: doServico ? a.sv_iva_id : a.iva_id }), tratamento_id: a.tratamento_id };
+    });
+    const ft = FISCAL.emitir({ tipo: 'FT', faturar_entidade: true, entidade_id: eid, linhas, data_prestacao: atos.at(-1).data <= hoje() ? atos.at(-1).data : hoje(),
+      notas: `Comparticipação dos atos de ${b.de.split('-').reverse().join('/')} a ${b.ate.split('-').reverse().join('/')} (${atos.length} ato${atos.length > 1 ? 's' : ''})`, confirmar_relogio: b.confirmar_relogio }, user);
+    for (const a of atos) run('INSERT INTO entidade_atos (entidade_id, tratamento_id, documento_id, fatura_id, valor) SELECT entidade_id, tratamento_id, documento_id, ?, valor FROM entidade_atos WHERE id=?', ft, a.id);
+    return S.docComLinhas(ft);
   });
 }
 
@@ -359,6 +455,12 @@ function listagem(tipo, q, user) {
     rows: pendentes(user).map(p => ({ ...p, prazo: p.atraso ? 'Em atraso (5.º dia útil)' : 'Dentro do prazo' })) };
   }
   const de = q.get('de') || hoje().slice(0, 8) + '01', ate = q.get('ate') || hoje();
+  if (tipo === 'faturar-entidade') { // "a faturar à entidade": escolhe-se a entidade e o período; o botão "Emitir fatura à entidade" está no ecrã da listagem
+    soRececao(user);
+    const eid = Number(q.get('entidade_id')) || null;
+    return { titulo: 'A faturar a entidades', grupo: 'entidade_nome', entidade_id: eid, cols: [{ k: 'data', h: 'Data', t: D_ }, { k: 'paciente_numero', h: 'N.º de processo' }, { k: 'descricao', h: 'Ato' },
+      { k: 'dente', h: 'Dente' }, { k: 'documento', h: 'Fatura do paciente' }, { k: 'valor', h: 'Comparticipação', t: M }], rows: porFaturarEntidade(eid, de, ate) };
+  }
   const params = [de, ate], where = S.soMeus(user, 't.paciente_id', ['t.oferta_motivo IS NOT NULL', 'substr(t.oferta_em,1,10) BETWEEN ? AND ?'], params);
   if (q.get('medico_id')) { where.push('t.medico_id = ?'); params.push(Number(q.get('medico_id'))); }
   const rows = all(`SELECT t.id tratamento_id, substr(t.oferta_em,1,10) data, t.oferta_motivo, t.descricao, t.dente, CASE WHEN t.preco > 0 THEN t.preco ELSE COALESCE(s.preco,0) END valor,
@@ -370,11 +472,14 @@ function listagem(tipo, q, user) {
     { k: 'dente', h: 'Dente' }, { k: 'nota', h: 'Nota' }, { k: 'user_nome', h: 'Registada por' }, { k: 'documento', h: 'Documento' }, { k: 'valor', h: 'Valor de tabela', t: M }], rows };
 }
 
-// router: /api/consultas/:id/cobranca | cobrar e /api/cobranca/pendentes
-function api(m, [r0, r1, r2_], body, user) {
+// router: /api/consultas/:id/cobranca | cobrar, /api/pacientes/:id/cobranca | cobrar ?data= (atos fora de uma marcação),
+// /api/entidades/:id/faturar e /api/cobranca/pendentes
+function api(m, [r0, r1, r2_], body, user, q) {
   const id = /^\d+$/.test(r1 || '') ? Number(r1) : null;
-  if (r0 === 'consultas' && id && m === 'GET' && r2_ === 'cobranca') { const { marcacao: mk, ...c } = ver(id); return { ...c, marcacao: { id: mk.id, inicio: mk.inicio, medico_id: mk.medico_id, medico_nome: mk.medico_nome, servico_nome: mk.servico_nome } }; }
-  if (r0 === 'consultas' && id && m === 'POST' && r2_ === 'cobrar') return cobrar(id, body, user);
+  const alvo = r0 === 'consultas' ? { mid: id } : r0 === 'pacientes' ? { pid: id, data: q?.get('data') || '' } : null;
+  if (alvo && id && m === 'GET' && r2_ === 'cobranca') { const { marcacao: mk, ...c } = ver(alvo); return { ...c, marcacao: { id: mk.id, inicio: mk.inicio, medico_id: mk.medico_id, medico_nome: mk.medico_nome, servico_nome: mk.servico_nome } }; }
+  if (alvo && id && m === 'POST' && r2_ === 'cobrar') return cobrar(alvo, body, user);
+  if (r0 === 'entidades' && id && m === 'POST' && r2_ === 'faturar') return faturarEntidade(id, body, user);
   if (r0 === 'cobranca' && m === 'GET' && r1 === 'pendentes') return pendentes(user);
   throw erro(404, 'Rota não encontrada');
 }

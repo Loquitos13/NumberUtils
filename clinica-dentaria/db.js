@@ -183,6 +183,11 @@ CREATE TABLE IF NOT EXISTS fiscal_eventos (
 -- cobrança: quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato (documento_id NULL: o adiantamento cobriu o ato inteiro)
 CREATE TABLE IF NOT EXISTS adiantamento_abates (
   id INTEGER PRIMARY KEY, adiantamento_id INTEGER NOT NULL, documento_id INTEGER, tratamento_id INTEGER NOT NULL, valor REAL NOT NULL);
+-- terceiros pagadores: a parte de cada ato que cabe à entidade. fatura_id NULL: "a faturar à entidade" (nasce com a fatura do paciente, documento_id);
+-- fatura_id preenchido: o ato saiu nessa fatura à entidade. Só leva inserções (cobranca.js).
+CREATE TABLE IF NOT EXISTS entidade_atos (
+  id INTEGER PRIMARY KEY, entidade_id INTEGER NOT NULL, tratamento_id INTEGER NOT NULL, documento_id INTEGER, fatura_id INTEGER, valor REAL NOT NULL,
+  criado_em TEXT DEFAULT (datetime('now','localtime')));
 `);
 // documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
 const colunasDoc = () => db.prepare('PRAGMA table_info(documentos)').all().map(c => c.name);
@@ -236,6 +241,8 @@ const MIGRACOES = [
   // snapshots da emissão: emitente (JSON com os dados da clínica e o nome do médico) e região do IVA de cada linha
   'ALTER TABLE documentos ADD COLUMN emitente TEXT',
   'ALTER TABLE documento_linhas ADD COLUMN regiao TEXT',
+  // terceiros pagadores: parte do preço paga pela entidade (0 = só o desconto comercial de sempre) e a morada para a fatura à entidade
+  ...["comparticipacao_pct REAL DEFAULT 0", "morada TEXT", "cod_postal TEXT", "localidade TEXT"].map(c => 'ALTER TABLE entidades ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -281,6 +288,7 @@ function triggersFiscais() {
     DROP TRIGGER IF EXISTS fiscal_pag_upd; DROP TRIGGER IF EXISTS fiscal_pag_del; DROP TRIGGER IF EXISTS fiscal_serie_upd;
     DROP TRIGGER IF EXISTS fiscal_ev_upd; DROP TRIGGER IF EXISTS fiscal_ev_del;
     DROP TRIGGER IF EXISTS fiscal_abate_upd; DROP TRIGGER IF EXISTS fiscal_abate_del;
+    DROP TRIGGER IF EXISTS fiscal_entato_upd; DROP TRIGGER IF EXISTS fiscal_entato_del;
     CREATE TRIGGER fiscal_pag_upd BEFORE UPDATE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')}
       AND NOT (${colsPag} AND (NEW.estado IS OLD.estado OR (OLD.estado='ativo' AND NEW.estado='anulado'))) ${msg('Pagamento registado: só pode ser anulado com o documento')};
     CREATE TRIGGER fiscal_pag_del BEFORE DELETE ON pagamentos WHEN ${pagFiscal('OLD.recibo_id')} ${msg('Pagamento registado: não pode ser apagado')};
@@ -290,7 +298,9 @@ function triggersFiscais() {
     CREATE TRIGGER fiscal_ev_upd BEFORE UPDATE ON fiscal_eventos ${msg('O registo fiscal não se altera')};
     CREATE TRIGGER fiscal_ev_del BEFORE DELETE ON fiscal_eventos ${msg('O registo fiscal não se apaga')};
     CREATE TRIGGER fiscal_abate_upd BEFORE UPDATE ON adiantamento_abates ${msg('Abate de adiantamento: não se altera (insere-se o simétrico)')};
-    CREATE TRIGGER fiscal_abate_del BEFORE DELETE ON adiantamento_abates ${msg('Abate de adiantamento: não se apaga (insere-se o simétrico)')};`);
+    CREATE TRIGGER fiscal_abate_del BEFORE DELETE ON adiantamento_abates ${msg('Abate de adiantamento: não se apaga (insere-se o simétrico)')};
+    CREATE TRIGGER fiscal_entato_upd BEFORE UPDATE ON entidade_atos ${msg('Comparticipação da entidade: o registo não se altera')};
+    CREATE TRIGGER fiscal_entato_del BEFORE DELETE ON entidade_atos ${msg('Comparticipação da entidade: o registo não se apaga')};`);
 }
 triggersFiscais();
 for (const [n, c] of ESTADOS_BASE) if (CORES_ANTIGAS[n]) db.prepare('UPDATE estados SET cor=? WHERE nome=? AND lower(cor)=?').run(c, n, CORES_ANTIGAS[n]);
@@ -305,6 +315,10 @@ CREATE INDEX IF NOT EXISTS idx_trat_pac ON tratamentos(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_trat_doc ON tratamentos(documento_id);
 CREATE INDEX IF NOT EXISTS idx_trat_marc ON tratamentos(marcacao_id);
 CREATE INDEX IF NOT EXISTS idx_doc_origem ON documentos(origem);
+CREATE INDEX IF NOT EXISTS idx_abate_adiant ON adiantamento_abates(adiantamento_id);
+CREATE INDEX IF NOT EXISTS idx_abate_trat ON adiantamento_abates(tratamento_id);
+CREATE INDEX IF NOT EXISTS idx_entato_trat ON entidade_atos(tratamento_id);
+CREATE INDEX IF NOT EXISTS idx_entato_ent ON entidade_atos(entidade_id);
 CREATE INDEX IF NOT EXISTS idx_marc_pac ON marcacoes(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_notas_pac ON notas_clinicas(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_cond_pac ON dentes_condicoes(paciente_id);

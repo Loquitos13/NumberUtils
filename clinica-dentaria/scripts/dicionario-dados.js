@@ -204,6 +204,10 @@ const T = {
     nome: 'Nome da entidade; copiado para `documentos.cliente_nome` quando o documento lhe é faturado.',
     nif: 'NIF da entidade.',
     desconto_pct: 'Desconto de tabela aplicado aos pacientes da entidade, em percentagem.',
+    comparticipacao_pct: 'Parte do valor do ato paga pela entidade (terceiro pagador), em percentagem; 0 = não comparticipa. O paciente é faturado pelo resto e a parte da entidade fica em `entidade_atos`.',
+    morada: 'Morada da entidade; copiada para `documentos.cliente_morada` na fatura à entidade.',
+    cod_postal: 'Código postal da entidade (→ `documentos.cliente_cp`).',
+    localidade: 'Localidade da entidade (→ `documentos.cliente_localidade`).',
     ativo: '1 = disponível.',
   }],
   orcamentos: ['Orçamentos em rascunho (editáveis). "Emitir" cria o documento OR assinado em `documentos`; daí em diante o orçamento não se altera.', {
@@ -254,10 +258,19 @@ const T = {
     oferta_por: 'Utilizador que registou a oferta (→ users.id).',
     oferta_em: 'Data e hora do registo da oferta.',
   }],
+  entidade_atos: ['Terceiros pagadores: a parte de cada ato que cabe à entidade do paciente. Só leva inserções (triggers `fiscal_entato_upd`, `fiscal_entato_del`): o registo com `fatura_id` vazio é o "a faturar à entidade"; faturar insere outro registo com a fatura. Um registo conta enquanto o ato estiver ligado à fatura do paciente que o gerou e ela não estiver anulada.', {
+    id: 'Identificador interno.',
+    entidade_id: 'Entidade que comparticipa (→ entidades.id).',
+    tratamento_id: 'Ato comparticipado (→ tratamentos.id).',
+    documento_id: 'Fatura do paciente que gerou o registo (→ documentos.id).',
+    fatura_id: 'Fatura emitida à entidade com este ato (→ documentos.id); vazio = por faturar.',
+    valor: 'Parte da entidade, em euros, com IVA.',
+    criado_em: 'Data e hora do registo.',
+  }],
   adiantamento_abates: ['Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.', {
     id: 'Identificador interno.',
     adiantamento_id: 'Fatura-recibo de adiantamento abatida (→ documentos.id).',
-    documento_id: 'Fatura onde o abate saiu como desconto (→ documentos.id); vazio = o adiantamento cobriu o ato inteiro.',
+    documento_id: 'Fatura onde o abate saiu como desconto (→ documentos.id), incluindo a fatura final de total 0 quando o adiantamento cobre o ato inteiro; vazio só em registos de versões anteriores, que não emitiam essa fatura.',
     tratamento_id: 'Ato a que o abate foi aplicado (→ tratamentos.id).',
     valor: 'Valor abatido, em euros.',
   }],
@@ -307,7 +320,8 @@ function gerar() {
     fiscal_pag_upd: 'UPDATE de um pagamento de um documento não legado que não seja a passagem de `estado` de ativo a anulado.', fiscal_pag_del: 'DELETE de um pagamento de um documento não legado.',
     fiscal_serie_upd: 'UPDATE de uma série que faça recuar `ultimo`, ou que mude `codigo_validacao` depois do primeiro documento da série.',
     fiscal_ev_upd: 'Qualquer UPDATE no registo de eventos fiscais.', fiscal_ev_del: 'Qualquer DELETE no registo de eventos fiscais.',
-    fiscal_abate_upd: 'Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico).', fiscal_abate_del: 'Qualquer DELETE num abate de adiantamento.' };
+    fiscal_abate_upd: 'Qualquer UPDATE num abate de adiantamento (desfaz-se inserindo o simétrico).', fiscal_abate_del: 'Qualquer DELETE num abate de adiantamento.',
+    fiscal_entato_upd: 'Qualquer UPDATE num registo de comparticipação de entidade.', fiscal_entato_del: 'Qualquer DELETE num registo de comparticipação de entidade.' };
   for (const g of D.all("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' ORDER BY name")) {
     if (!QUANDO[g.name]) porDescrever.push(`trigger ${g.name}`);
     o.push(`| \`${g.name}\` | ${g.tbl_name} | ${QUANDO[g.name] || `**${POR_DESCREVER}**`} |`);
