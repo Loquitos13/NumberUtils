@@ -33,7 +33,7 @@ route('inicio', async (view) => {
         <div class="card"><h3>Aniversários hoje</h3>${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('') || '<div class="muted">Nenhum</div>'}
           <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>
         <div class="card"><h3>Atalhos</h3><div class="row">
-          <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="receberAdiantamento()">Adiantamento</button>
+          <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="receberAdiantamento()">Receber adiantamento</button>
           <button onclick="editOrcamento(null, {})">Novo orçamento</button><button onclick="lembretesAmanha()">Lembretes amanhã</button></div></div>
       </div></div>`;
   bindEstadoRapido(view, render);

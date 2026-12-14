@@ -195,7 +195,7 @@ const T = {
     detalhe: 'Pormenor, por exemplo o número do documento.',
     data: 'Data e hora (hora local do servidor).',
   }],
-  config: ['Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emitente), `fiscal_cert_numero`, `fiscal_ambiente`, `fiscal_chave_versao`, `fiscal_produtor_nif`, `fiscal_produtor_nome`, `fiscal_mbway`, `fiscal_fs_limite`, `oferta_modo`, `oferta_isencao`, `fiscal_reposicoes` (contador de reposições de cópias), `fiscal_bloqueio`, `fiscal_integridade` (resultado da última verificação) e `fiscal_integridade_aceites`.', {
+  config: ['Configuração em pares chave/valor. Chaves fiscais: `clinica_*` (dados do emitente), `fiscal_cert_numero`, `fiscal_ambiente`, `fiscal_chave_versao`, `fiscal_produtor_nif`, `fiscal_produtor_nome`, `fiscal_mbway`, `fiscal_fs_limite`, `oferta_modo`, `oferta_isencao`, `fiscal_reposicoes` (contador de reposições de cópias), `fiscal_bloqueio`, `fiscal_integridade` (resultado da última verificação), `fiscal_integridade_aceites` e `cobranca_desde` (data em que a cobrança por consulta começou: os atos anteriores não contam como por cobrar).', {
     chave: 'Nome da definição.',
     valor: 'Valor, em texto.',
   }],

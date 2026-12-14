@@ -222,8 +222,10 @@ route('config', async (view, [sec = 'clinica']) => {
   }
   if (sec === 'backup') {
     body.innerHTML = `<h2 class="h-card">Cópia de segurança</h2><p>Descarrega um ficheiro <strong>.zip</strong> com a base de dados (pacientes, agenda, faturação, stocks e configuração) e os ficheiros dos pacientes (RX, fotos, documentos).
-      Guarde-o num disco externo ou na nuvem. Recomenda-se uma cópia diária.</p>
+      Recomenda-se uma cópia diária.</p>
+      <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail.</div>
       <p><a class="btn primary" href="/api/backup" ${admin ? '' : 'onclick="return false" aria-disabled="true" style="opacity:.5"'}>Descarregar cópia de segurança</a></p>
-      <p class="muted small">Para restaurar: extraia o .zip, pare o servidor, substitua <code>data/clinica.db</code> e a pasta <code>data/anexos</code> pelos do .zip e volte a iniciar.</p>`;
+      <p class="muted small">Para restaurar: extraia o .zip, pare o servidor, substitua <code>data/clinica.db</code> e a pasta <code>data/anexos</code> pelos do .zip e volte a iniciar.
+        Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p>`;
   }
 });

@@ -68,6 +68,14 @@ Os layouts são do produtor (R1 3.2.9): o HTML dos documentos passa a ser gerado
 - Alertas: atos feitos sem fatura (no Início e numa listagem), a vermelho a partir do 5.º dia útil. Relatório mensal de ofertas por motivo, médico e paciente.
 - Terceiros pagadores: a linha pode ser repartida entre paciente e entidade (percentagem da entidade na ficha/entidade): gera a fatura do paciente pelo copagamento e acumula a parte da entidade para uma fatura periódica à entidade (com NIF obrigatório). Se isto não couber nesta fase, deixar o modelo preparado e documentar.
 
+### Decisões tomadas na implementação
+Onde este texto e a aplicação divergem, vale o que está aqui.
+- **Fatura sem pagamento.** Uma consulta cuja fatura (FT) foi emitida sem pagamento, ou só com parte dele, pode passar a "Concluída": o ato está documentado e a dívida fica visível (estado "Em dívida", saldo do paciente, Faturação › Saldos de pacientes). "Cobrada" não é condição para concluir; o que não pode é haver atos sem documento, sem oferta e sem "sem cobrança".
+- **Adiantamento.** A fatura final abate o adiantamento como desconto na linha do ato (sem linha negativa nem linha de regularização) e indica nas observações a fatura-recibo de adiantamento. Um ato coberto por inteiro pelo adiantamento não gera documento novo. As duas opções estão por confirmar com o contabilista (`docs/certificacao/guia.md`, perguntas 18 a 20).
+- **Recibos.** Um recibo liquida sempre faturas e nunca passa do que elas têm em dívida: o servidor responde 400 e aponta para "Receber adiantamento". O pagamento de um documento anterior à certificação fica num recibo interno marcado como legado (sem assinatura nem ATCUD, fora do SAF-T).
+- **Terceiros pagadores.** Fora de âmbito nesta versão. `entidades.desconto_pct` é um desconto comercial sobre o preço de tabela, não um copagamento, e não há fatura automática à entidade; existe só a fatura manual a uma entidade com NIF (guia, pergunta 7).
+- **Quem corrige documentos.** O médico não anula documentos nem emite notas de crédito ou de débito (403); a receção e o administrador sim.
+
 ## 8. Ecrãs (prático, poucos botões)
 - **Consulta / Início / Agenda**: botão principal **"Cobrar"** (ou "Cobrar 85 €") abre uma só janela: linhas com preço, cada uma com "Oferta" (pede motivo); NIF (pré-preenchido, "Consumidor final" se vazio); meios de pagamento com atalhos (Numerário, Multibanco, MB WAY, Transferência) e total em falta/troco; **Emitir e imprimir**. Depois: "Imprimir", "Enviar por e-mail", "Feito". Teclado: Enter emite, Esc cancela.
 - **Faturação › Documentos**: lista com número novo, estado, QR/ATCUD no detalhe; "2.ª via", "Nota de crédito" (com motivo), "Anular" (com motivo; explica quando usar NC vs. anular).

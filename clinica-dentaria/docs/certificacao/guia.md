@@ -19,32 +19,37 @@ O certificado é pedido pelo produtor do programa, isto é, a pessoa ou empresa 
 
 ## 2. O que a aplicação já faz, em modo de preparação
 
-Enquanto a AT não atribuir um número de certificado, a aplicação trabalha em **preparação**. Tudo funciona como vai funcionar depois (numeração, assinatura, QR, SAF-T), com três diferenças:
+Enquanto a AT não atribuir um número de certificado, a aplicação trabalha em **preparação**. Tudo funciona como vai funcionar depois (numeração, assinatura, QR, SAF-T), com estas diferenças:
 
-- os documentos saem com a frase em destaque "Documento sem validade fiscal — programa em processo de certificação pela AT";
+- no topo da aplicação, todos os utilizadores veem a faixa amarela "Faturação em preparação — os documentos não têm validade fiscal";
+- cada documento leva, em destaque no cabeçalho de todas as páginas, o aviso de que não tem validade fiscal, e no rodapé a frase "Documento sem validade fiscal — programa em processo de certificação pela AT";
 - as séries chamam-se `P` seguido do ano (por exemplo `FR P2026/1`) e o ATCUD é `0`;
 - o SAF-T leva o número de certificado 0.
 
 **Os documentos emitidos em preparação não são faturas.** Até entrar em produção, as faturas com validade fiscal continuam a ser emitidas no programa certificado que a clínica já usa (ou no Portal das Finanças).
 
-Os documentos que existiam antes desta versão ficam como estavam, só para consulta. Não entram no SAF-T.
+Os documentos que existiam antes desta versão ficam como estavam, só para consulta. Não entram no SAF-T e imprimem-se com a marca "Documento anterior à faturação certificada".
+
+**Faturas antigas ainda por pagar.** Se um paciente vier pagar uma dessas faturas antigas, use **Receber pagamento** como nas outras. A aplicação regista o pagamento num recibo interno, também marcado como anterior à faturação certificada: não é assinado, não tem ATCUD e não vai no SAF-T, porque a fatura que ele paga também lá não está. A dívida do paciente fica saldada. Pergunte ao contabilista se esse recebimento tem de ser comunicado de outra maneira (pergunta 21).
 
 ## 3. Testar
 
 Antes de pedir a certificação, experimente o circuito completo. Em preparação nada disto tem efeitos fiscais.
 
-1. Numa consulta, carregue em **Cobrar**, escolha o meio de pagamento e emita. Sai uma fatura-recibo.
-2. Experimente os outros casos: pagamento parcial (sai fatura e recibo), uma oferta, uma nota de crédito, uma anulação, um orçamento emitido.
-3. Imprima um documento. Veja se tem o nome, o NIF e a morada da clínica certos, o ATCUD por cima do código QR e o motivo de isenção ("Isento artigo 9.º do CIVA") nas linhas sem IVA. Imprima outra vez: deve sair marcado como 2.ª via.
-4. Em **Faturação › SAF-T**, escolha o mês, carregue em **Verificar** e corrija o que a lista apontar (quase sempre são dados da clínica em falta). Depois **Exportar** e guarde o ficheiro. Envie-o ao contabilista para ele o abrir no programa dele.
+1. No **Início**, na **Agenda** ou dentro da consulta, carregue em **Cobrar** (o botão mostra o valor a pagar), escolha o meio de pagamento e carregue em **Emitir e imprimir**. Sai uma fatura-recibo.
+2. Experimente os outros casos na mesma janela: pagamento parcial (sai fatura e recibo, e o resto fica em dívida), nenhum pagamento (sai só a fatura; a consulta fica concluída e aparece como "Em dívida") e uma oferta (o interruptor **Oferta** em cada ato, com o motivo).
+3. Receba um adiantamento: **Início › Receber adiantamento**. Sai uma fatura-recibo de adiantamento, e a cobrança seguinte desse paciente abate-a sozinha. Um recibo nunca passa do que as faturas escolhidas têm em dívida: para dinheiro a mais, a janela **Receber pagamento** tem a ligação **Receber adiantamento**.
+4. Abra um documento em **Faturação › Documentos** e experimente **Nota de crédito** (devolve valor) e **Anular** (para erros no NIF, no nome ou na descrição; depois emite-se um documento novo). Um médico não vê estes dois botões: quem anula documentos e emite notas de crédito é a receção ou o administrador. Emita também um orçamento.
+5. Imprima um documento. Veja se tem o nome, o NIF e a morada da clínica certos, o ATCUD por cima do código QR e o motivo de isenção ("Isento artigo 9.º do CIVA") nas linhas sem IVA. Imprima outra vez: deve sair marcado como 2.ª via.
+6. Em **Faturação › SAF-T**, escolha o mês, carregue em **Verificar** e corrija o que a lista apontar (quase sempre são dados da clínica em falta). Depois **Exportar SAF-T** e guarde o ficheiro. Envie-o ao contabilista para ele o abrir no programa dele.
 
 ### Modo de formação
 
-Serve para ensinar um colega novo sem sujar as contas. Só o administrador o liga, em **Configuração › Faturação certificada**, e fica ligado só na sessão dele, até sair ou até o servidor reiniciar.
+Serve para ensinar um colega novo sem sujar as contas. Só o administrador o liga, em **Configuração › Faturação certificada › Modo de formação** ("Estou a dar formação"), e fica ligado só na sessão dele, até sair ou até o servidor reiniciar. Enquanto está ligado, o topo da aplicação mostra a faixa vermelha "Modo de formação ligado — os documentos são de treino", com o botão **Desligar**.
 
-Com o modo ligado, os documentos saem numa série própria (`F` seguido do ano), com a frase "Documento emitido para fins de Formação" e os dados do produtor no lugar dos do cliente. Não contam para os saldos, para a caixa, para as estatísticas nem para o SAF-T.
+Com o modo ligado, os documentos saem numa série própria (`F` seguido do ano), com a frase "Documento emitido para fins de Formação". No cabeçalho, no lugar do emitente (a clínica), aparecem o nome e o NIF do produtor do programa; o cliente continua a ser o paciente escolhido. Não contam para os saldos, para a caixa, para as estatísticas nem para o SAF-T.
 
-Depois de entrar em produção, o modo de formação só funciona se existir uma série de formação comunicada à AT e com código de validação, como as outras (ponto 6).
+Depois de entrar em produção, o modo de formação só funciona se existir uma série de formação comunicada à AT e com código de validação, como as outras. Cria-se no mesmo ecrã: **Séries › Nova série**, com a opção **Série de formação** marcada (a aplicação propõe o identificador `F` seguido do ano). No Portal das Finanças, o tipo dessa série é "Formação" (ponto 6).
 
 ## 4. Pedir a certificação
 
@@ -104,9 +109,9 @@ Valores a introduzir em cada série:
 
 Os nomes dos campos no ecrã do Portal podem ser ligeiramente diferentes (a confirmar no próprio ecrã). A AT devolve logo, para cada série, um **código de validação** com pelo menos 8 caracteres.
 
-**Passo 3. Cole os códigos na aplicação.** Em **Configuração › Faturação certificada › Séries**, crie cada série com o mesmo identificador e cole o código de validação. A aplicação recusa códigos mal copiados. Um código começado por `AA` é de testes da AT e não é aceite em produção. Depois do primeiro documento da série, o código já não se pode mudar.
+**Passo 3. Cole os códigos na aplicação.** Em **Configuração › Faturação certificada › Séries**, carregue em **Nova série**, escreva o mesmo identificador, escolha os tipos de documento e carregue em **Criar**. Cada série aparece na tabela com "Falta o código": cole o código de validação na linha dela e saia do campo, que fica logo guardado (neste ecrã não há botão Guardar). Por baixo da tabela, a aplicação mostra os valores a introduzir no Portal para as séries a que falta o código. A aplicação recusa códigos mal copiados. Um código começado por `AA` é de testes da AT e não é aceite em produção. Depois do primeiro documento da série, o código já não se pode mudar.
 
-**Passo 4. Entre em produção.** No mesmo ecrã há uma lista do que falta. Quando estiver tudo verde, carregue em **Entrar em produção**. A aplicação fecha as séries de preparação e passa a emitir só nas novas. A partir daqui os documentos são faturas verdadeiras, com a frase "Processado por programa certificado n.º …/AT".
+**Passo 4. Entre em produção.** No mesmo ecrã, a lista **O que falta para entrar em produção** marca cada ponto com "Feito" ou "Falta". Quando estiver tudo feito, carregue em **Entrar em produção** e confirme. A aplicação fecha as séries de preparação e passa a emitir só nas novas. A partir daqui os documentos são faturas verdadeiras, com a frase "Processado por programa certificado n.º …/AT", e a faixa amarela do topo desaparece.
 
 **Todos os anos, em dezembro:** comunique à AT as séries do ano seguinte (identificador `2028`, e assim por diante), crie-as na aplicação e cole os códigos. Um documento com data de 2028 sai na série que tiver `2028` no identificador. Se essa série não existir, a aplicação continua a numerar na série ativa do ano anterior, sem recomeçar do 1. Numa série sem código de validação a aplicação não emite.
 
@@ -114,10 +119,10 @@ Os nomes dos campos no ecrã do Portal podem ser ligeiramente diferentes (a conf
 
 Até ao **dia 5 de cada mês**, entregue à AT o SAF-T do mês anterior:
 
-1. **Faturação › SAF-T**, escolha o mês, **Verificar**, depois **Exportar**.
+1. **Faturação › SAF-T**, escolha o mês (a aplicação propõe o mês anterior), **Verificar**, depois **Exportar SAF-T**.
 2. Envie o ficheiro no portal e-Fatura (ou mande-o ao contabilista, se for ele a tratar disso).
 
-O ecrã lembra o prazo e mostra os meses já exportados.
+O ecrã lembra o prazo e, em **Exportações feitas**, mostra o que já foi exportado.
 
 Num mês **sem faturação**, a lei manda comunicar à AT que não houve faturas. Isso faz-se no Portal das Finanças; a aplicação não o faz por si. O sítio exato no portal é a confirmar com o contabilista.
 
@@ -125,22 +130,23 @@ Num mês **sem faturação**, a lei manda comunicar à AT que não houve faturas
 
 A lei obriga a guardar as faturas, as cópias de segurança e esta documentação durante **10 anos**, com cópias num local diferente do computador da clínica.
 
-- Em **Configuração › Cópia de segurança**, descarregue o ficheiro `.zip` todos os dias. Tem a base de dados, os ficheiros dos pacientes e a pasta `fiscal`, com a chave de assinatura.
-- Guarde as cópias fora da clínica: um disco externo que vai para casa, ou um serviço de armazenamento cifrado.
-- Quem tiver uma cópia tem os dados de saúde dos pacientes e a chave de assinatura. Guarde-as como guarda as chaves da clínica.
+- Em **Configuração › Cópia de segurança**, carregue em **Descarregar cópia de segurança** todos os dias. O ficheiro `.zip` tem a base de dados, os ficheiros dos pacientes e a chave de assinatura das faturas (`fiscal/chave-privada.pem`).
+- **A cópia contém a chave de assinatura.** Quem tiver o ficheiro tem os dados de saúde dos pacientes e pode assinar documentos em nome da clínica. Guarde as cópias como guarda as chaves da clínica e não as envie por e-mail.
+- Guarde-as fora da clínica: um disco externo que vai para casa, ou um serviço de armazenamento cifrado.
+- O ficheiro `estado.json`, onde a aplicação aponta o último número de cada série, fica de fora da cópia de propósito. Assim, mesmo que alguém reponha a cópia inteira por cima da pasta `data`, o `estado.json` que está no computador continua lá e a aplicação dá pela reposição (ponto 10).
 - Se trocar de computador, leve a pasta `data` inteira.
 
 ## 9. Se a aplicação bloquear a emissão
 
-No arranque, e sempre que o administrador pedir, a aplicação confere a faturação: números seguidos, totais iguais às linhas, assinaturas válidas. Se alguma coisa não bater certo, aparece um aviso a vermelho ao administrador e **deixa de ser possível emitir documentos**. Acontece quando alguém mexeu na base de dados por fora da aplicação, quando o disco tem ficheiros estragados ou quando falta a chave de assinatura.
+No arranque, e sempre que o administrador pedir, a aplicação confere a faturação: números seguidos, totais iguais às linhas, assinaturas válidas. Se alguma coisa não bater certo, **deixa de ser possível emitir documentos** e todos os utilizadores veem no topo a faixa vermelha "Emissão bloqueada: verificação de integridade falhou". Acontece quando alguém mexeu na base de dados por fora da aplicação, quando o disco tem ficheiros estragados ou quando falta a chave de assinatura.
 
 O que fazer:
 
 1. Não tente corrigir a base de dados à mão.
-2. Abra **Configuração › Faturação certificada › Verificação de integridade** e leia a lista de problemas. Diz a série e o número do documento.
+2. Abra **Configuração › Faturação certificada**. A secção **Estado**, no cimo, tem a lista de problemas, com a série e o número de cada documento. O botão **Verificar agora** repete a verificação completa.
 3. Se a mensagem for "Chave privada de assinatura em falta", copie o ficheiro `chave-privada.pem` da pasta `fiscal` da última cópia de segurança para `data/fiscal` e reinicie.
 4. Nos outros casos, fale com quem dá assistência ao programa e com o contabilista. Guarde uma cópia de segurança do estado atual antes de mexer em mais nada.
-5. Para voltar a emitir, o administrador escreve no mesmo ecrã um **relato** do que aconteceu e do que foi feito (pelo menos 20 caracteres). O relato fica registado com a data e o nome dele. Os problemas relatados deixam de bloquear; um problema novo volta a bloquear.
+5. Para voltar a emitir, o administrador escreve na mesma secção, no campo "O que aconteceu e o que foi feito", pelo menos 20 caracteres, e carrega em **Registar e desbloquear**. O relato fica no registo fiscal com a data e o nome dele. Os problemas relatados deixam de bloquear; um problema novo volta a bloquear.
 
 Enquanto a emissão estiver bloqueada e houver pacientes para faturar, pergunte ao contabilista como faturar entretanto (por exemplo no Portal das Finanças). A aplicação não importa depois essas faturas.
 
@@ -155,7 +161,7 @@ A aplicação guarda, fora da base de dados, o último número de cada série (f
 
 Em produção, as séries novas não têm código de validação: **comunique-as à AT** (ponto 6, passo 2, com o identificador novo) e cole os códigos. Até lá não se emite nesses tipos de documento.
 
-Ao repor uma cópia no mesmo computador, substitua só `clinica.db` e a pasta `anexos`. **Não substitua o ficheiro `estado.json`**: é ele que permite detetar a reposição. Se o computador se perdeu e tudo vem da cópia, a aplicação não tem como saber o que foi emitido depois dela. Nesse caso feche as séries à mão no ecrã das séries, crie e comunique séries novas, e avise o contabilista.
+Ao repor uma cópia no mesmo computador, substitua `clinica.db` e a pasta `anexos`. Da pasta `fiscal` da cópia só precisa do `chave-privada.pem`, e só se ele faltar. **Não apague o ficheiro `data/fiscal/estado.json`**: é ele que permite detetar a reposição. A cópia não traz nenhum `estado.json`, por isso repor a cópia inteira por cima da pasta `data` não o estraga e a reposição é detetada na mesma. Se o computador se perdeu e tudo vem da cópia, não há `estado.json` e a aplicação não tem como saber o que foi emitido depois dela. Nesse caso feche as séries à mão no ecrã das séries, crie e comunique séries novas, e avise o contabilista.
 
 Os documentos perdidos têm de ser tratados com o contabilista. A aplicação não tem a função de os voltar a registar (ver "fora de âmbito" em [requisitos.md](requisitos.md)).
 
@@ -169,7 +175,7 @@ Leve esta lista. As respostas mudam a configuração da aplicação ou a maneira
 4. Como se tratam as próteses, as goteiras e os alinhadores: isentos quando fornecidos ao próprio paciente?
 5. Ofertas: a clínica quer (a) só registar a oferta na ficha, sem documento fiscal, (b) pôr a oferta como linha com desconto de 100 % numa fatura que tenha outros atos pagos, ou (c) emitir um documento só da oferta, com total 0,00 (não está confirmado que a AT o aceite)? Na linha oferecida, o motivo é M07 (isento, artigo 9.º) ou M99 (não sujeito)? E como se tratam as cortesias a sócios, pessoal e familiares? Na aplicação isto são as opções "modo das ofertas" e "código das ofertas".
 6. Ortodontia e implantes: fatura-se por fase do tratamento ou por mensalidade?
-7. Seguradoras, ADSE e outros terceiros pagadores: que documento se emite ao paciente e qual à entidade, e quando?
+7. Seguradoras, ADSE e outros terceiros pagadores: que documento se emite ao paciente e qual à entidade, e quando? Na aplicação, a percentagem da ficha da entidade (**Configuração › Entidades / seguros**) é um desconto comercial: baixa o preço que o paciente paga e mais nada. Não é um copagamento, e a aplicação não emite fatura nenhuma à entidade pela parte dela. Se a entidade paga essa parte, como se fatura: uma fatura manual à entidade (com o NIF dela) por cada ato, uma fatura periódica, ou outra forma? E a fatura do paciente deve mostrar o preço inteiro com o desconto, como hoje?
 8. Cheque-dentista: como se fatura e que meio de pagamento se indica?
 9. Vale a pena usar a fatura simplificada (até 100 €), ou fica tudo em fatura-recibo?
 10. Os produtos vendidos (escovas, pastas) precisam de uma série ou de um CAE separados dos atos de saúde?
@@ -183,3 +189,10 @@ Perguntas que este guia deixou em aberto:
 15. Onde e como se entrega a Modelo 24, e que testes pede a AT?
 16. Onde se comunica, no Portal das Finanças, um mês sem faturação?
 17. O que fazer às faturas emitidas depois de uma cópia de segurança que teve de ser reposta?
+
+Perguntas sobre a maneira como a aplicação trata os adiantamentos e os documentos antigos:
+
+18. Abate do adiantamento. Quando o paciente já pagou um adiantamento (fatura-recibo de adiantamento), a fatura final sai com o preço de tabela do ato e um desconto no valor abatido, e nas observações indica o número da fatura de adiantamento. Não usa uma linha negativa, que o SAF-T não aceita. Esta forma serve, ou o abate tem de aparecer de outra maneira?
+19. Ato pago por inteiro pelo adiantamento. Se o adiantamento cobre todo o valor do ato, a aplicação não emite fatura final: o ato fica documentado só pela fatura-recibo de adiantamento, cuja linha diz "Adiantamento por conta de tratamento" e não o nome do ato. É preciso uma fatura final de valor zero, ou outro documento, quando o ato é feito?
+20. IVA do adiantamento. A fatura-recibo de adiantamento leva a taxa ou a isenção do "tratamento previsto" escolhido ao recebê-lo (sem escolha, sai isenta como ato de saúde). Que taxa se aplica quando o tratamento previsto mistura atos isentos com atos a 23 %, por exemplo implante e branqueamento? Divide-se o adiantamento em duas faturas, uma por taxa? E se o paciente acabar por fazer um ato com outra taxa?
+21. Faturas anteriores à certificação pagas agora. O pagamento fica num recibo interno, fora do SAF-T. É preciso comunicar esse recebimento à AT ou emitir algum documento no programa onde a fatura foi feita?

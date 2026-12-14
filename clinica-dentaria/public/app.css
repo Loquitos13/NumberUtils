@@ -67,6 +67,19 @@ h1 { font-size: 1.38rem; line-height: 1.2; } h2 { font-size: 1.08rem; } h3 { fon
 #main { flex: 1; overflow: auto; display: flex; flex-direction: column; min-width: 0; }
 #topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 20; }
 #topbar .search { flex: 1; max-width: 480px; position: relative; }
+/* faixa global do estado da faturação: uma linha, presa ao topo por cima da barra */
+:root { --faixa-h: 26px; }
+#faixa { display: flex; align-items: center; justify-content: center; gap: 10px; flex-shrink: 0; height: var(--faixa-h); padding: 0 16px; position: sticky; top: 0; z-index: 21;
+  font-weight: 600; white-space: nowrap; background: var(--amber-wash); color: #5c3700; border-bottom: 1px solid #ecd4a8; }
+#faixa[hidden] { display: none; }
+#faixa.danger { background: var(--red); color: #fff; border-color: var(--red-ink); }
+#faixa-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#faixa a { color: inherit; font-weight: 500; }
+#faixa.danger :focus-visible { outline-color: #fff; }
+#faixa:not([hidden]) + #topbar { top: var(--faixa-h); }
+@media (pointer: coarse) { :root { --faixa-h: 38px; } #faixa a { display: inline-block; line-height: 32px; } }
+/* ecrã estreito ou muito ampliado: o texto quebra em vez de ficar cortado e a faixa deixa de ficar presa */
+@media (max-width: 700px) { #faixa { height: auto; min-height: var(--faixa-h); padding: 3px 16px; white-space: normal; flex-wrap: wrap; position: static; } #faixa:not([hidden]) + #topbar { top: 0; } }
 @media (max-width: 600px) { #topbar .search { flex-basis: 100%; max-width: none; } }
 #view { padding: 14px 16px 24px; flex: 1; }
 

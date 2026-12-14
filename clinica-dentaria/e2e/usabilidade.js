@@ -66,6 +66,8 @@ async function main() {
     const url = m.location()?.url || '';
     if (!logado && /\/api\/me/.test(url) && /401/.test(m.text())) return; // 401 esperado antes do login
     if (aceita400 && /status of 400/.test(m.text())) return; // 400 provocado de propósito
+    // as molduras dos documentos são sandbox sem scripts (M4): o que o browser bloqueia aí é o addInitScript deste teste, não a aplicação
+    if (/Blocked script execution in 'about:srcdoc'/.test(m.text())) return;
     if (aceita409 && /status of 409/.test(m.text())) return; // 409 esperado: concluir uma consulta por cobrar
     erros.push(`${rotaAtual}: ${m.text()}`);
   });
@@ -96,6 +98,16 @@ async function main() {
     // se hoje for feriado fixo (ex.: 1/12), desativa-o nesta base temporária: os fluxos marcam para hoje
     if (await page.evaluate(async () => { const md = isoDate().slice(5); const fs = (await GET('t/feriados')).filter(f => f.ativo && f.data === md);
       for (const f of fs) await PUT('t/feriados/' + f.id, { ativo: 0 }); return fs.length; })) { await page.reload(); await page.waitForSelector('#app:not(.hidden)'); await idle(); }
+
+    // faixa global do estado da faturação: a base de demonstração está em preparação
+    await check('Faixa global: em preparação aparece numa só linha, com role="status" e ligação para a configuração (admin)', async () => {
+      const f = await page.evaluate(() => { const e = document.querySelector('#faixa'), b = e.getBoundingClientRect(), t = document.querySelector('#topbar').getBoundingClientRect();
+        return { visivel: !e.hidden && b.height > 0, h: b.height, colada: Math.abs(t.top - b.bottom) < 1, txt: e.querySelector('[role=status]')?.textContent, href: e.querySelector('a')?.getAttribute('href') }; });
+      assert.ok(f.visivel, 'a faixa não está visível');
+      assert.equal(f.txt, 'Faturação em preparação — os documentos não têm validade fiscal');
+      assert.ok(f.h <= 30, `a faixa tem ${f.h}px: mais de uma linha`); assert.ok(f.colada, 'a barra de topo não fica logo abaixo da faixa');
+      assert.equal(f.href, '#/config/fiscal'); return `${f.h}px · "${f.txt}"`;
+    });
 
     await check('Acessibilidade: html lang="pt"', async () => {
       const lang = await page.evaluate(() => document.documentElement.lang);
@@ -642,6 +654,15 @@ async function main() {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false }); await cdp.detach();
       assert.equal(maus.length, 0, `${maus.length}/${total} alvos pequenos, ex.: ${maus.slice(0, 3).join(' | ')}`);
     });
+    await check('Faixa global: a 1024×768 cabe numa linha, não cria scroll horizontal e fica presa ao topo', async () => {
+      await page.setViewportSize({ width: 1024, height: 768 }); await nav('#/faturacao');
+      const f = await page.evaluate(() => { const m = document.querySelector('#main'), e = document.querySelector('#faixa'), s = e.querySelector('[role=status]'); m.scrollTop = 200;
+        const b = e.getBoundingClientRect(), t = document.querySelector('#topbar').getBoundingClientRect(); m.scrollTop = 0;
+        return { extra: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth), h: b.height, top: b.top, ttop: t.top, cortado: s.scrollWidth > s.clientWidth }; });
+      assert.ok(f.extra <= 1, `scroll horizontal de ${f.extra}px`); assert.ok(f.h <= 30, `${f.h}px de altura`); assert.ok(!f.cortado, 'o texto fica cortado');
+      assert.equal(f.top, 0, 'a faixa não fica presa ao topo ao deslocar'); assert.equal(f.ttop, f.h, 'a barra de topo fica por baixo da faixa');
+      return `${f.h}px, sem scroll horizontal`;
+    });
     await page.setViewportSize({ width: 1366, height: 768 });
 
     // ---------- atribuição médico↔paciente (sessões próprias: a do admin fica intacta) ----------
@@ -808,6 +829,48 @@ async function main() {
         assert.equal(st, 409, `estado ${st} (gravou a marcação com um médico sem o paciente)`);
         assert.match(txt, /não tem este paciente atribuído/, 'mensagem não visível');
         return '409 com a mensagem no ecrã';
+      });
+      // ---------- faturação: faixa para todos os perfis, quem corrige documentos e o recibo limitado à dívida ----------
+      await check('Faixa global: receção e médico também a veem (sem ligação de administrador)', async () => {
+        for (const s of [rec, ana]) {
+          const f = await s.pg.evaluate(() => { const e = document.querySelector('#faixa'); return { visivel: !e.hidden && e.getBoundingClientRect().height > 0, txt: e.querySelector('[role=status]').textContent, acoes: e.querySelectorAll('a, button').length }; });
+          assert.ok(f.visivel, 'faixa escondida'); assert.match(f.txt, /^Faturação em preparação/); assert.equal(f.acoes, 0, 'ligação de administrador visível');
+        }
+      });
+      const ft = await page.evaluate(pid => POST('documentos', { tipo: 'FT', paciente_id: pid, data: isoDate(), linhas: [{ descricao: 'Consulta de avaliação', qtd: 1, preco: 50, desconto_pct: 0, iva: 0 }] }), meu.id);
+      await check('Documento: o médico não tem "Anular" nem "Nota de crédito"; a receção tem', async () => {
+        const botoes = async pg => { await pg.evaluate(id => verDocumento(id), ft.id); await pg.waitForSelector(`${modalTopo} iframe`);
+          const b = await pg.locator(`${modalTopo} footer button`).allTextContents(); await pg.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove())); return b; };
+        const med = await botoes(ana.pg), rc = await botoes(rec.pg);
+        assert.ok(!med.includes('Anular') && !med.includes('Nota de crédito'), `médico: ${med.join(' · ')}`);
+        assert.ok(rc.includes('Anular') && rc.includes('Nota de crédito'), `receção: ${rc.join(' · ')}`);
+        assert.ok(med.includes('Receber pagamento'), 'o médico deixou de poder receber'); return `médico: ${med.join(' · ')}`;
+      });
+      await check('Receber pagamento: limitado ao que está em dívida; o excesso dá erro junto ao campo e aponta para "Receber adiantamento"', async () => {
+        await fecharModais(); await toasts(); let posts = 0;
+        const conta = r => { if (/\/api\/recibos$/.test(r.url()) && r.method() === 'POST') posts++; }; page.on('request', conta);
+        await page.evaluate(id => verDocumento(id), ft.id);
+        await page.locator(`${modalTopo} footer button`, { hasText: 'Receber pagamento' }).click();
+        const valor = page.locator(`${modalTopo} input[name=valor]`); await page.waitForSelector(`${modalTopo} #rc-mais`);
+        assert.equal(await valor.inputValue(), '50.00', 'o valor proposto não é a dívida'); assert.equal(await valor.getAttribute('max'), '50.00', 'o campo não está limitado à dívida');
+        await valor.fill('80'); await page.locator(`${modalTopo} footer button.primary`).click(); await idle();
+        assert.equal(posts, 0, 'o recibo acima da dívida foi enviado ao servidor');
+        assert.equal(await valor.getAttribute('aria-invalid'), 'true');
+        const erro = await page.locator(`${modalTopo} #${await valor.getAttribute('aria-describedby')}`).innerText();
+        assert.match(erro, /em dívida[^]*Receber adiantamento/); assert.equal((await ativo()).name, 'valor', 'o foco não ficou no campo');
+        // sem faturas escolhidas também não há recibo
+        await page.locator(`${modalTopo} [data-rcd]`).uncheck(); await page.locator(`${modalTopo} footer button.primary`).click();
+        assert.match((await esperaToast(/./)).t, /Escolha pelo menos uma fatura/); assert.equal(posts, 0);
+        // dentro da dívida emite
+        await page.locator(`${modalTopo} [data-rcd]`).check(); await valor.fill('20'); await page.locator(`${modalTopo} footer button.primary`).click();
+        await esperaToast(/Recibo .* emitido/); page.off('request', conta); assert.equal(posts, 1);
+        await page.waitForSelector(`${modalTopo} iframe`); await idle(); await fecharModais(); // o recibo emitido abre sozinho: espera por ele antes de fechar tudo
+        // a ligação para o dinheiro a mais abre o adiantamento com o paciente
+        await page.evaluate(d => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d }), ft);
+        await page.click(`${modalTopo} #rc-mais`); await page.waitForSelector(`${modalTopo} select[name=servico_id]`);
+        assert.equal(await page.locator(`${modalTopo} h2`).innerText(), 'Receber adiantamento');
+        assert.equal(await page.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id)); await fecharModais();
+        return `"${erro.slice(0, 70)}…"`;
       });
     } finally { await rec.c.close(); await ana.c.close(); }
 

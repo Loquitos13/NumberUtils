@@ -1,8 +1,6 @@
 'use strict';
 /* Faturação, recibos, conta corrente e orçamentos */
-// meios de pagamento (os nomes que o núcleo fiscal traduz para o código SAF-T)
-const METODOS = ['Numerário', 'Multibanco', 'MB WAY', 'Transferência', 'Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
-const MOTIVOS_NC = [['devolucao', 'Devolução'], ['desconto', 'Desconto posterior'], ['rescisao', 'Rescisão do contrato'], ['outro', 'Outro motivo']];
+// meios de pagamento e motivos da nota de crédito: meiosPagamento() e motivosNC() em core.js (vêm dos lookups)
 const AJUDA_NC = 'A nota de crédito devolve valor (total ou parte). Erros no NIF, no nome ou na descrição corrigem-se com “Anular” e um documento novo.';
 const TIPO_NOME = { FT: 'Fatura', FS: 'Fatura simplificada', FR: 'Fatura-recibo', ND: 'Nota de débito', NC: 'Nota de crédito', RC: 'Recibo', RG: 'Recibo', PF: 'Fatura pró-forma', OR: 'Orçamento' };
 const TIPOS_EMITIR = [['FR', 'Fatura-recibo · pago no ato'], ['FT', 'Fatura · paga depois'], ['FS', 'Fatura simplificada · até 100 €'], ['PF', 'Fatura pró-forma · sem valor fiscal']];
@@ -69,6 +67,7 @@ function linhasEditor(root, linhas, onChange) {
 // ---------- emitir fatura / fatura-recibo / nota de crédito ----------
 // meios de pagamento de um documento pago no ato: uma linha por meio; com um só meio, o valor acompanha o total
 function pagamentosEditor(root, total) {
+  const METODOS = meiosPagamento();
   let pags = [{ metodo: METODOS[0], valor: null }]; // valor null = "o total"
   const valor = p => p.valor ?? total();
   const draw = foco => {
@@ -113,7 +112,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
     <div class="s2">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     ${fld('Tipo de documento', sel('tipo', nc ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
     ${fld('Data *', inp('data', isoDate(), `type="date" required max="${isoDate()}"`))}
-    ${nc ? fld('Motivo *', sel('ref_motivo', optsArr(MOTIVOS_NC)), 's2') + `<p class="s4 small muted" style="margin:0">${esc(AJUDA_NC)}</p>`
+    ${nc ? fld('Motivo *', sel('ref_motivo', optsArr(motivosNC())), 's2') + `<p class="s4 small muted" style="margin:0">${esc(AJUDA_NC)}</p>`
     : fld('NIF do cliente', inp('nif', paciente?.nif, 'inputmode="numeric" maxlength="9" placeholder="Consumidor final"'))}
     ${fld('Médico', sel('medico_id', opts(lk.medicos, medDefault, { empty: '—', only: x => x.ativo })), nc ? 's2' : '')}
     <div class="s4" id="ed-linhas"></div>
@@ -146,24 +145,33 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
   } });
 }
 
-// ---------- recibo (liquida uma ou várias faturas) ----------
+// ---------- recibo (liquida uma ou várias faturas, nunca mais do que elas têm em dívida) ----------
+const AJUDA_ADIANT = 'Para receber dinheiro sem fatura, ou a mais do que está em dívida, use «Receber adiantamento».';
 async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } = {}) {
   const sel0 = new Set((preSel || (documento ? [documento.id] : null) || []).map(Number));
+  let max = 0; // em dívida nas faturas escolhidas
   modal({ title: 'Receber pagamento', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
     <div class="s4">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     <div class="s4" id="rc-docs"></div>
-    ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0" ${paciente ? 'autofocus' : ''}`))}
-    ${fld('Meio de pagamento', sel('metodo', optsArr(METODOS)))}${fld('Data', inp('data', isoDate(), 'type="date"'))}<div></div>
+    ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0.01" ${paciente ? 'autofocus' : ''}`))}
+    ${fld('Meio de pagamento', sel('metodo', optsArr(meiosPagamento())))}${fld('Data', inp('data', isoDate(), 'type="date"'))}<div></div>
+    <div class="s4 small muted" id="rc-max"></div>
     ${fld('Notas', inp('notas', ''), 's4')}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Emitir recibo', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (!f.paciente_id) throw new Error('Escolha o paciente');
     const ids = $$('[data-rcd]:checked', c.body).map(x => Number(x.dataset.rcd));
-    const d = await POST('recibos', { ...f, paciente_id: Number(f.paciente_id), documento_ids: ids });
+    if (!ids.length) throw new Error('Escolha pelo menos uma fatura. ' + AJUDA_ADIANT);
+    const campo = $('form', c.body).valor;
+    if (Number(f.valor) > max + 0.004) { cobErro(campo, `O valor passa o que está em dívida nas faturas escolhidas (${eur(max)}). O resto recebe-se em «Receber adiantamento».`); return false; }
+    let d;
+    try { d = await POST('recibos', { ...f, paciente_id: Number(f.paciente_id), documento_ids: ids }); }
+    catch (e) { if (e.status !== 400) throw e; cobErro(campo, e.message); return false; } // o erro do servidor fica junto ao campo
     toast(`Recibo ${d.numero} emitido`); onDone && onDone(d); verDocumento(d.id);
   } }],
   onOpen: c => {
     const form = $('form', c.body);
+    const adiant = pid => { c.close(); receberAdiantamento({ paciente: { id: pid, nome: $('[data-pac]', form).value }, onDone }); };
     const carregar = async pid => {
       const docs = await GET(`pacientes/${pid}/em-aberto`);
       const box = $('#rc-docs', c.body);
@@ -172,9 +180,15 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
         { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>` },
         { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Total', cls: 'right', f: d => eur(d.total) }, { h: 'Em dívida', cls: 'right', f: d => `<b class="danger">${eur(d.em_divida)}</b>` }])}</div>`
         : '<div class="alert info">Sem faturas em aberto. Para receber dinheiro antes do tratamento, emita uma fatura-recibo de adiantamento. <button type="button" class="sm" id="rc-adiant">Receber adiantamento</button></div>';
-      const ad = $('#rc-adiant', box); if (ad) ad.onclick = () => { c.close(); receberAdiantamento({ paciente: { id: pid, nome: $('[data-pac]', form).value }, onDone }); };
-      const soma = () => { form.valor.value = docs.filter(d => $(`[data-rcd="${d.id}"]`, box)?.checked).reduce((s, d) => s + d.em_divida, 0).toFixed(2); };
-      $$('[data-rcd]', box).forEach(x => x.onchange = soma); if (docs.length) soma();
+      const ad = $('#rc-adiant', box); if (ad) ad.onclick = () => adiant(pid);
+      // o valor proposto é o que está em dívida nas faturas escolhidas, e é também o máximo do campo
+      const soma = () => {
+        max = r2(docs.filter(d => $(`[data-rcd="${d.id}"]`, box)?.checked).reduce((s, d) => s + d.em_divida, 0));
+        form.valor.value = form.valor.max = max.toFixed(2);
+      };
+      $$('[data-rcd]', box).forEach(x => x.onchange = soma); soma();
+      $('#rc-max', c.body).innerHTML = docs.length ? 'O recibo não pode passar o que está em dívida nas faturas escolhidas. Dinheiro a mais? <button type="button" class="sm" id="rc-mais">Receber adiantamento</button>' : '';
+      const mais = $('#rc-mais', c.body); if (mais) mais.onclick = () => adiant(pid);
     };
     bindPacField(form, 'paciente_id', p => { sel0.clear(); carregar(p.id); });
     if (paciente) carregar(paciente.id);
@@ -196,12 +210,14 @@ async function imprimirDoc(url) {
   f.id = 'doc-print'; f.title = 'Impressão do documento'; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
   f.style.cssText = 'position:fixed;left:-9999px;top:0;width:210mm;height:297mm;border:0';
   f.onload = () => { const w = f.contentWindow; (w.document.fonts?.ready || Promise.resolve()).then(() => { w.focus(); w.print(); }); };
-  f.srcdoc = html; document.body.prepend(f); // no início: o último filho de <body> tem de continuar a ser o modal aberto (Esc, Tab)
+  f.setAttribute('sandbox', SANDBOX_DOC); f.srcdoc = html; document.body.prepend(f); // no início: o último filho de <body> tem de continuar a ser o modal aberto (Esc, Tab)
 }
+// o HTML do documento nunca corre scripts (M4): same-origin para a página lhe chegar, modals para poder imprimir
+const SANDBOX_DOC = 'allow-same-origin allow-modals';
 // moldura com o documento tal como vai para o papel
 function docMoldura(html, titulo) {
   const f = document.createElement('iframe');
-  f.title = titulo; f.tabIndex = 0; f.srcdoc = html; // com foco, as setas percorrem o documento
+  f.title = titulo; f.tabIndex = 0; f.setAttribute('sandbox', SANDBOX_DOC); f.srcdoc = html; // com foco, as setas percorrem o documento
   // Esc com o foco dentro da moldura também fecha a janela (o teclado não fica preso no documento)
   f.onload = () => f.contentDocument.addEventListener('keydown', e => { if (e.key === 'Escape') { f.focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); } });
   f.style.cssText = 'display:block;width:100%;height:62vh;min-height:320px;border:1px solid var(--rule);border-radius:var(--r);background:#e4e5e7';
@@ -243,9 +259,9 @@ async function verDocumento(id) {
     ${d.estado === 'anulado' && d.estado_motivo ? facto('Motivo da anulação', esc(d.estado_motivo)) : ''}</dl>`;
   body.appendChild(docMoldura(html, `Pré-visualização de ${titulo}`));
   const reabrir = () => { render(); verDocumento(id); };
-  const buttons = [];
-  if (emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
-  if (emitido && DEBITO.includes(d.tipo) && !d.legado) buttons.push({ label: 'Nota de crédito', onClick: async () => {
+  const buttons = [], corrige = App.user.perfil !== 'medico'; // o médico não anula nem emite notas de crédito (o servidor responde 403)
+  if (corrige && emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
+  if (corrige && emitido && DEBITO.includes(d.tipo) && !d.legado) buttons.push({ label: 'Nota de crédito', onClick: async () => {
     const p = await GET('t/pacientes/' + d.paciente_id);
     emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
   } });
