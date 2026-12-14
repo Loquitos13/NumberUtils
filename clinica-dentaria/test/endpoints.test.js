@@ -93,6 +93,9 @@ ep('todos', 'POST', 'sms/preparar', {}); ep('todos', 'GET', 'sms/historico'); ep
 ep('admin', 'POST', 'sms/teste', { canal: 'email', para: 'x@exemplo.pt' });
 ep('todos', 'GET', 'dashboard'); ep('todos', 'GET', `anexos/${N}/ficheiro`);
 ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
+ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});
+ep('todos', 'GET', 'config/logo'); ep('admin', 'PUT', 'config/logo', undefined, { binario: true }); ep('admin', 'DELETE', 'config/logo');
+ep('todos', 'POST', `documentos/${N}/impressao`, {}); ep('todos', 'POST', `orcamentos/${N}/impressao`, {});
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
@@ -120,6 +123,61 @@ for (const e of E) {
     assert.deepEqual(falhas, []);
   });
 }
+
+// ---------- totais de faturação por perfil ----------
+// admin e receção veem a clínica; o médico só os seus atos e as suas consultas, e nenhum total da clínica; o assistente não vê valores em euros
+test('estatísticas e painel por perfil: a faturação da clínica só chega a admin e receção', async () => {
+  const j = async (perfil, url) => { const r = await pedido('GET', '/api/' + url, { ck: ck[perfil] }); assert.equal(r.status, 200, r.texto); return { o: JSON.parse(r.texto), texto: r.texto }; };
+  const post = async (url, corpo) => { const r = await pedido('POST', '/api/' + url, { ck: ck.admin, corpo }); assert.equal(r.status, 200, r.texto); return JSON.parse(r.texto); };
+  const antes = (await j('admin', 'estatisticas')).o.kpi, antesD = (await j('admin', 'dashboard')).o;
+  const outro = (await post('t/medicos', { nome: 'Dra. Outra Pessoa', comissao_pct: 40 })).id;
+  const p2 = (await post('t/pacientes', { nome: 'Paciente Alheio' })).id;
+  const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...extra });
+  await post('documentos', { tipo: 'FR', paciente_id: 1, medico_id: MD, linhas: [L(100)] });               // ato do médico: 100
+  await post('documentos', { tipo: 'FR', paciente_id: p2, medico_id: outro, linhas: [L(251.37)] });        // ato de outro médico
+  const t = (await post('t/tratamentos', { paciente_id: 1, medico_id: MD, descricao: 'Selante', preco: 30, estado: 'realizado', data: new Date().toISOString().slice(0, 10) })).id;
+  await post('documentos', { tipo: 'FR', paciente_id: 1, medico_id: outro, linhas: [L(30, { descricao: 'Selante', tratamento_id: t })] }); // documento de outro, ato do médico: conta para quem fez o ato
+  const hoje = new Date(); const ini = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+  await post('marcacoes', { paciente_id: 1, medico_id: MD, inicio: `${ini}T09:00`, fim: `${ini}T09:30` });
+  await post('marcacoes', { paciente_id: p2, medico_id: outro, inicio: `${ini}T10:00`, fim: `${ini}T10:30` });
+  const r2 = v => Math.round(v * 100) / 100;
+
+  for (const perfil of ['admin', 'rececao']) {
+    const { o: e } = await j(perfil, 'estatisticas'), { o: d } = await j(perfil, 'dashboard');
+    assert.equal(e.ambito, 'clinica', perfil);
+    assert.deepEqual([r2(e.kpi.faturado - antes.faturado), r2(e.kpi.recebido - antes.recebido)], [381.37, 381.37], perfil);
+    assert.equal(typeof e.kpi.emDivida, 'number', perfil);
+    assert.deepEqual(e.fatMedico.map(f => [f.nome, f.total]).sort(), [['Dr. Matriz', 130], ['Dra. Outra Pessoa', 251.37]], perfil);
+    assert.equal(e.fatMedico.find(f => f.nome === 'Dra. Outra Pessoa').comissao, 100.55, perfil);
+    assert.ok(e.recebMetodo.length && e.porMedico.length === 2, perfil);
+    assert.deepEqual([r2(d.faturado_hoje - antesD.faturado_hoje), r2(d.recebido_hoje - antesD.recebido_hoje), d.ambito], [381.37, 381.37, 'clinica'], perfil);
+  }
+
+  const { o: e, texto } = await j('medico', 'estatisticas'), { o: d, texto: textoD } = await j('medico', 'dashboard');
+  assert.equal(e.ambito, 'medico');
+  assert.deepEqual([e.kpi.faturado, e.kpi.recebido, e.kpi.emDivida], [130, undefined, undefined], 'só os seus atos; nada recebido nem dívida da clínica');
+  assert.deepEqual(e.fatMedico.map(f => [f.nome, f.total]), [['Dr. Matriz', 130]]);
+  assert.deepEqual(e.fatMes.map(f => f.total), [130]);
+  assert.deepEqual(e.recebMetodo, []);
+  assert.deepEqual(e.porMedico.map(f => [f.nome, f.n]), [['Dr. Matriz', 1]]);
+  assert.deepEqual([e.kpi.marcacoes, e.kpi.novos], [1, 1], 'as suas consultas e os pacientes novos que lhe estão atribuídos');
+  assert.deepEqual(e.topServicos.map(s => s.nome), ['Selante']);
+  assert.deepEqual([d.faturado_hoje, 'recebido_hoje' in d, d.ambito], [130, false, 'medico']);
+  for (const t_ of [texto, textoD]) assert.ok(!/381[.,]37|251[.,]37|Outra Pessoa|Paciente Alheio/.test(t_.replace(/"hoje":\[.*?\],"proteses/, '')), 'nenhum número nem nome de outro médico: ' + t_.slice(0, 300));
+  // o período pedido não alarga o que o médico vê, e o médico sem médico associado não vê números de ninguém
+  assert.equal((await j('medico', 'estatisticas?de=2000-01-01&ate=2100-01-01')).o.kpi.faturado, 130);
+  D.run("UPDATE users SET medico_id=NULL WHERE login='u_medico'");
+  try {
+    const s = (await j('medico', 'estatisticas')).o;
+    assert.deepEqual([s.kpi.faturado, s.kpi.marcacoes, s.fatMedico, s.porMedico, (await j('medico', 'dashboard')).o.faturado_hoje], [0, 0, [], [], 0]);
+  } finally { D.run("UPDATE users SET medico_id=? WHERE login='u_medico'", MD); }
+
+  const { o: a } = await j('assistente', 'estatisticas'), { o: da } = await j('assistente', 'dashboard');
+  assert.equal(a.ambito, 'atividade');
+  assert.deepEqual([a.kpi.faturado, a.kpi.recebido, a.kpi.emDivida, a.fatMedico, a.fatMes, a.recebMetodo], [undefined, undefined, undefined, [], [], []]);
+  assert.ok(a.kpi.marcacoes >= 2 && a.topServicos.every(s => !('valor' in s)), 'vê a atividade, sem euros');
+  assert.deepEqual(['faturado_hoje' in da, 'recebido_hoje' in da, da.ambito], [false, false, 'atividade']);
+});
 
 test('PUT t/<tabela>/<id inexistente> responde 404', async () => {
   for (const t of ['pacientes', 'especialidades']) assert.equal((await pedido('PUT', `/api/t/${t}/${N}`, { ck: ck.admin, corpo: { nome: 'x' } })).status, 404, t);

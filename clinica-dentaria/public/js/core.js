@@ -45,6 +45,11 @@ async function api(method, url, body) {
   return data;
 }
 const GET = u => api('GET', u), POST = (u, b) => api('POST', u, b || {}), PUT = (u, b) => api('PUT', u, b || {}), DEL = u => api('DELETE', u);
+// emitir (documentos, recibos): se o servidor disser que é igual a um pedido de há segundos (409 pedido_repetido), pergunta e só então reenvia com confirmar: true
+async function POSTemitir(u, b) {
+  try { return await POST(u, b); }
+  catch (e) { if (e.codigo === 'pedido_repetido' && await confirmDlg(e.message, 'Emitir outro')) return POST(u, { ...b, confirmar: true }); throw e; }
+}
 
 async function refreshLookups() { App.L = await GET('lookups'); App.L._t = Date.now(); faixaFiscal(); return App.L; }
 const L = () => App.L;
@@ -55,14 +60,21 @@ function motivosNC() {
   return (Array.isArray(m) ? m : Object.entries(m)).map(x => Array.isArray(x) ? x : [x.chave, x.rotulo]);
 }
 
-// ---------- faixa global: estado da faturação (uma só linha; a mais grave ganha) ----------
-// preparação e bloqueio vêm na configuração dos lookups (todos os perfis); a formação é da sessão (me)
+// dias desde a última cópia de segurança descarregada (a única que sai do computador); sem nenhuma, desde a instalação
+function diasSemCopia(c, agora = new Date()) {
+  const ref = String(c.backup_descarregado_em || c.instalado_em || '').slice(0, 10);
+  return /^\d{4}-\d\d-\d\d$/.test(ref) ? Math.floor((new Date(agora.getFullYear(), agora.getMonth(), agora.getDate()) - new Date(ref + 'T00:00')) / 864e5) : 0;
+}
+// ---------- faixa global: estado da faturação e da cópia de segurança (uma só linha; a mais grave ganha) ----------
+// preparação e bloqueio vêm na configuração dos lookups (todos os perfis); a formação é da sessão (me); a cópia de segurança só aparece ao administrador
 function faixaFiscal() {
   const el = $('#faixa'), c = L()?.config || {}, u = App.user;
   if (!el || !u) return;
   const admin = u.perfil === 'admin', cfg = '<a href="#/config/fiscal">Configuração › Faturação certificada</a>';
   const [cls, txt, acao] = c.fiscal_bloqueio === '1' ? ['danger', 'Emissão bloqueada: verificação de integridade falhou' + (admin ? '' : '. Avise o administrador.'), admin ? cfg : '']
     : u.formacao ? ['danger', 'Modo de formação ligado — os documentos são de treino', '<button type="button" class="sm" id="faixa-desligar">Desligar</button>']
+    : admin && diasSemCopia(c) > 7 ? ['danger', c.backup_descarregado_em ? `A última cópia de segurança guardada fora deste computador tem ${diasSemCopia(c)} dias` : 'Ainda não guardou nenhuma cópia de segurança fora deste computador',
+      '<a href="#/config/backup">Fazer a cópia agora</a>']
     : c.fiscal_ambiente === 'preparacao' ? ['', 'Faturação em preparação — os documentos não têm validade fiscal', admin ? cfg : ''] : [];
   el.hidden = !txt; el.className = cls || '';
   // só mexe no texto quando muda: uma região role="status" volta a ser lida a cada alteração

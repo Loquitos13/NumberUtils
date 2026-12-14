@@ -41,6 +41,7 @@ h1 { font-size: 1.38rem; line-height: 1.2; } h2 { font-size: 1.08rem; } h3 { fon
 .danger { color: var(--red); } .ok { color: var(--blue); } .warn { color: var(--amber); }
 .num, td.right, .fact .v, .kv dd.num { font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
+[hidden] { display: none !important; } /* o atributo hidden ganha ao display dos botões e das imagens */
 .ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; vertical-align: -3px; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 #side :focus-visible { outline-color: #fff; }

@@ -130,7 +130,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
     if (pago && pg.soma() > total + 0.004) throw new Error(`Os pagamentos (${eur(pg.soma())}) excedem o total (${eur(total)})`);
     if (!await confirmDlg(`Emitir ${TIPO_NOME[f.tipo]} no valor de ${eur(total)}? Depois de emitido só pode ser anulado.`, 'Emitir')) return false;
     const { pg_metodo, pg_valor, ...campos } = f;
-    const d = await POST('documentos', { ...campos, paciente_id: Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
+    const d = await POSTemitir('documentos', { ...campos, paciente_id: Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
       entidade_id: paciente?.entidade_id || null, pagamentos });
     toast(`${d.tipo_nome} ${d.numero} emitido(a)`);
     onDone && onDone(d); verDocumento(d.id);
@@ -165,7 +165,7 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
     const campo = $('form', c.body).valor;
     if (Number(f.valor) > max + 0.004) { cobErro(campo, `O valor passa o que está em dívida nas faturas escolhidas (${eur(max)}). O resto recebe-se em «Receber adiantamento».`); return false; }
     let d;
-    try { d = await POST('recibos', { ...f, paciente_id: Number(f.paciente_id), documento_ids: ids }); }
+    try { d = await POSTemitir('recibos', { ...f, paciente_id: Number(f.paciente_id), documento_ids: ids }); }
     catch (e) { if (e.status !== 400) throw e; cobErro(campo, e.message); return false; } // o erro do servidor fica junto ao campo
     toast(`Recibo ${d.numero} emitido`); onDone && onDone(d); verDocumento(d.id);
   } }],
@@ -202,14 +202,20 @@ async function docHtml(url) {
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro || 'Não foi possível obter o documento');
   return r.text();
 }
-// imprime numa moldura escondida; conta como impressão (a seguinte já sai "2.ª via")
+// imprime numa moldura escondida; o POST …/impressao devolve o HTML e conta a impressão (a seguinte já sai "2.ª via"). url: 'documentos/<id>/html' ou 'orcamentos/<id>/html'
 async function imprimirDoc(url) {
-  const html = await docHtml(url + (url.includes('?') ? '&' : '?') + 'imprimir=1');
+  const r = await fetch('/api/' + url.replace(/\/html.*$/, '/impressao'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro || 'Não foi possível obter o documento');
+  const html = await r.text();
   $('#doc-print')?.remove();
   const f = document.createElement('iframe');
   f.id = 'doc-print'; f.title = 'Impressão do documento'; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
   f.style.cssText = 'position:fixed;left:-9999px;top:0;width:210mm;height:297mm;border:0';
-  f.onload = () => { const w = f.contentWindow; (w.document.fonts?.ready || Promise.resolve()).then(() => { w.focus(); w.print(); }); };
+  // w.focus() leva o foco do teclado para a moldura: depois de imprimir devolve-se a quem o tinha (senão o Enter em «Feito» perdia-se)
+  f.onload = () => { const w = f.contentWindow; (w.document.fonts?.ready || Promise.resolve()).then(() => {
+    const foco = document.activeElement; w.focus(); w.print();
+    window.focus(); if (foco?.isConnected && foco !== f) foco.focus();
+  }); };
   f.setAttribute('sandbox', SANDBOX_DOC); f.srcdoc = html; document.body.prepend(f); // no início: o último filho de <body> tem de continuar a ser o modal aberto (Esc, Tab)
 }
 // o HTML do documento nunca corre scripts (M4): same-origin para a página lhe chegar, modals para poder imprimir
@@ -326,10 +332,10 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
     const docs = await GET(`documentos?de=${de}&ate=${de}`);
     const st = await GET(`estatisticas?de=${de}&ate=${de}&sem_divida=1`);
     body.innerHTML = `<div class="card"><div class="row">${fld('Dia', `<input type="date" id="cx-d" value="${de}">`)}<div class="spacer"></div><button id="cx-print">Imprimir fecho</button></div>
-      <div class="facts"><div class="fact"><div class="l">Faturado</div><div class="v">${eur(st.kpi.faturado)}</div></div>
-      <div class="fact"><div class="l">Recebido</div><div class="v ok">${eur(st.kpi.recebido)}</div></div>
-      <div class="fact"><div class="l">Documentos</div><div class="v">${docs.length}</div></div></div>
-      <h2 class="h-card">Recebimentos por método</h2>${hbars(st.recebMetodo, { label: 'metodo', value: 'total', fmt: eur })}
+      <div class="facts">${st.kpi.faturado == null ? '' : `<div class="fact"><div class="l">${st.ambito === 'medico' ? 'Os meus atos faturados' : 'Faturado'}</div><div class="v">${eur(st.kpi.faturado)}</div></div>`}
+      ${st.kpi.recebido == null ? '' : `<div class="fact"><div class="l">Recebido</div><div class="v ok">${eur(st.kpi.recebido)}</div></div>`}
+      <div class="fact"><div class="l">${st.ambito === 'clinica' ? 'Documentos' : 'Documentos dos meus pacientes'}</div><div class="v">${docs.length}</div></div></div>
+      ${st.ambito === 'clinica' ? `<h2 class="h-card">Recebimentos por método</h2>${hbars(st.recebMetodo, { label: 'metodo', value: 'total', fmt: eur })}` : ''}
       <h2 class="h-card" style="margin-top:16px">Documentos do dia</h2>${docsTable(docs)}</div>`;
     $('#cx-d').onchange = e => { if (e.target.value) go('#/faturacao/caixa/' + e.target.value); };
     bindDocsTable(body);
@@ -436,7 +442,7 @@ async function verOrcamento(id) {
     buttons.push({ label: 'Editar', onClick: () => editOrcamento(id) });
     buttons.push({ label: 'Pró-forma', onClick: async () => {
       if (!await confirmDlg(`Emitir uma fatura pró-forma de ${eur(o.total)} com estas linhas? Não serve de fatura nem regista pagamento.`, 'Emitir pró-forma')) return false;
-      const d = await POST('documentos', { tipo: 'PF', paciente_id: o.paciente_id, medico_id: o.medico_id, notas: o.notas, linhas: linhasDoc().map(l => ({ ...l, tratamento_id: null })) });
+      const d = await POSTemitir('documentos', { tipo: 'PF', paciente_id: o.paciente_id, medico_id: o.medico_id, notas: o.notas, linhas: linhasDoc().map(l => ({ ...l, tratamento_id: null })) });
       toast(`${d.tipo_nome} ${d.numero} emitida`); verDocumento(d.id);
     } });
     buttons.push({ label: 'Emitir', cls: 'primary', onClick: async () => {

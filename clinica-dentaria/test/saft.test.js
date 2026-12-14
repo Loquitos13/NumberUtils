@@ -44,6 +44,16 @@ function xmllint(t, ficheiro) {
   return true;
 }
 
+// XSD 1.1 oficial (com as asserções que o xmllint, XSD 1.0, não corre): valida com o módulo Python xmlschema, se existir
+const XSD11 = path.join(__dirname, 'fixtures', 'saft', 'SAFTPT1.04_01.xsd');
+function xsd11(t, ficheiro) {
+  const py = `import sys\ntry:\n    import xmlschema\nexcept ImportError:\n    sys.exit(77)\nerros = list(xmlschema.XMLSchema11(sys.argv[1]).iter_errors(sys.argv[2]))\nfor e in erros[:10]:\n    print(e.reason, '@', e.path)\nsys.exit(1 if erros else 0)`;
+  const r = spawnSync('python3', ['-I', '-c', py, XSD11, ficheiro], { encoding: 'utf8' });
+  if (r.error || r.status === 77) { t.skip('AVISO: python3 com o módulo xmlschema não está instalado — validação XSD 1.1 ignorada (pip install xmlschema)'); return false; }
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(0, 3000));
+  return true;
+}
+
 let buf, xml, n = {}; // n: números dos documentos do cenário
 before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -287,6 +297,54 @@ test('rotas: só administradores, só GET, parâmetros validados (nada chega ao 
   assert.equal((await api('POST', `saft?${PERIODO}`, {})).status, 404);
   assert.equal((await api('GET', `saft/outra?${PERIODO}`)).status, 404);
   assert.throws(() => S.gerarSaft({ ano: '2026', mes: '1; DROP' }), { status: 400 });
+});
+
+test('fatura com várias origens ("A; B") leva um OrderReferences por número e marca os dois orçamentos como faturados', async t => {
+  const p = await paciente('Vários Abates');
+  const ors = [];
+  for (const v of [70, 90]) { const o = await ok('POST', 'orcamentos', { paciente_id: p, linhas: [L(v)] }); ors.push((await ok('POST', `orcamentos/${o.id}/emitir`)).numero); }
+  const ft = await doc('FT', p, [L(100), L(60)], { origem: ors.join('; ') });
+  const v = await ok('GET', `saft/verificar?${PERIODO}`);
+  assert.deepEqual(v.problemas.filter(x => x.nivel === 'erro'), []);
+  const r = await api('GET', `saft?${PERIODO}`); assert.equal(r.status, 200);
+  const x = r.body.toString('latin1'), inv = n => blocos(x, 'Invoice').find(b => b.includes(`<InvoiceNo>${n}</InvoiceNo>`));
+  const linhas = blocos(inv(ft.numero), 'Line'); assert.equal(linhas.length, 2);
+  for (const l of linhas) assert.deepEqual(blocos(l, 'OrderReferences').map(o => o.match(/<OriginatingON>(.*?)</)[1]), ors);
+  for (const o of ors) assert.match(blocos(x, 'WorkDocument').find(b => b.includes(`<DocumentNumber>${o}</DocumentNumber>`)), /<WorkStatus>F</);
+  const fx = path.join(dir, 'origens.xml'); fs.writeFileSync(fx, r.body);
+  xsd11(t, fx);
+});
+
+test('XSD 1.1 oficial (xmlschema): o mês rico do cenário e um mês sem documentos validam, asserções incluídas', async t => {
+  const rico = path.join(dir, 'rico11.xml'), vazio = path.join(dir, 'vazio11.xml');
+  fs.writeFileSync(rico, (await api('GET', `saft?${PERIODO}`)).body);
+  if (!xsd11(t, rico)) return;
+  const v = await api('GET', 'saft?ano=2001&mes=2'); assert.equal(v.status, 200);
+  fs.writeFileSync(vazio, v.body);
+  xsd11(t, vazio);
+  // o validador apanha mesmo um ficheiro errado (senão o teste acima não provava nada)
+  const mau = path.join(dir, 'mau11.xml'); fs.writeFileSync(mau, Buffer.from(v.body.toString('latin1').replace('<TaxAccountingBasis>F<', '<TaxAccountingBasis>Z<'), 'latin1'));
+  assert.throws(() => xsd11(t, mau), /TaxAccountingBasis|Z/);
+});
+
+test('marcar como enviado à AT: por mês, só admin, só meses acabados; desfaz-se; fica no registo fiscal', async () => {
+  const d = new Date(); d.setDate(0); // último dia do mês anterior
+  const ano = d.getFullYear(), mes = d.getMonth() + 1, nome = `${ano}-${String(mes).padStart(2, '0')}`;
+  assert.deepEqual(await ok('GET', 'saft/enviados'), {});
+  assert.equal((await api('POST', 'saft/enviado', { ano, mes }, ckRec)).status, 403);
+  assert.equal((await api('GET', 'saft/enviados', null, ckRec)).status, 403);
+  const r = await api('POST', 'saft/enviado', { ano: ANO, mes: MES }); assert.equal(r.status, 409); assert.match(r.body.erro, /ainda não acabou/);
+  assert.equal((await api('POST', 'saft/enviado', { ano })).status, 400);
+  assert.equal((await api('POST', 'saft/enviado', { ano: 'x', mes: 1 })).status, 400);
+  const m = await ok('POST', 'saft/enviado', { ano, mes });
+  assert.match(m[nome].em, /^\d{4}-\d\d-\d\dT\d\d:\d\d$/); assert.equal(m[nome].por, 'Administrador');
+  await ok('POST', 'saft/enviado', { ano, mes }); // repetir não duplica o evento
+  assert.deepEqual(Object.keys(await ok('GET', 'saft/enviados')), [nome]);
+  assert.deepEqual(await ok('POST', 'saft/enviado', { ano, mes, enviado: false }), {});
+  const ev = (await ok('GET', 'fiscal/eventos')).filter(e => e.detalhe === nome).map(e => e.tipo);
+  assert.deepEqual(ev, ['SAF-T desmarcado (não enviado)', 'SAF-T marcado como enviado à AT']);
+  // a lista não se altera pela configuração geral
+  assert.equal((await api('PUT', 'config', { saft_enviados: '{"2020-01":{}}' })).status, 400);
 });
 
 // Regressão (auditoria A1): a emissão e a exportação têm as mesmas regras — nada do que FISCAL.emitir aceita pode travar o SAF-T.

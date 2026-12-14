@@ -54,11 +54,14 @@ As referências aos pontos do Despacho n.º 8632/2014 só aparecem onde a pesqui
 | L | `test/login.test.js` | todos os testes do ficheiro (bloqueios de login, sessões, CSRF, último administrador) |
 | P | `test/financeiro.test.js` | utilizador novo tem de mudar a palavra-passe antes de usar a app |
 | B | `test/backup.test.js` | a cópia de segurança é um ZIP com clinica.db e os anexos |
+| B2 | `test/backup.test.js` | cópia automática: mesmo conteúdo, uma por dia, ficam as últimas 14, permissões; data da última descarregada; verificação de integridade ao fechar (SIGTERM) |
+| P1 | `test/producao.test.js` | modo de produção de ponta a ponta: ATCUD com o código real, QR com R:certificado, rodapés, todos os tipos, SAF-T com o n.º de certificado, série de formação, série do ano novo, sem regresso à preparação |
+| R1 | `test/repetidos.test.js` | pedido de emissão igual em menos de 10 s: 409 sem `confirmar: true` |
 | D | `test/dicionario.test.js` | dicionário de dados: todas as tabelas e colunas fiscais descritas e ficheiro commitado atualizado |
 | I1 | `test/impressao.test.js` | paginação: linhas por página, "a transportar" e fecho que não cabe vai para outra página |
 | I2 | `test/impressao.test.js` | fatura-recibo isenta sem NIF: consumidor final, ATCUD acima do QR, isenção por extenso, pagamento, menção de preparação |
 | I3 | `test/impressao.test.js` | cliente com NIF: sai o que ficou gravado na emissão, mesmo que a ficha mude depois |
-| I4 | `test/impressao.test.js` | Original na 1.ª impressão e 2.ª via nas seguintes; ver no ecrã não conta |
+| I4 | `test/impressao.test.js` | Original na 1.ª impressão e 2.ª via nas seguintes; só o `POST …/impressao` conta, ver no ecrã (GET) não |
 | I5 | `test/impressao.test.js` | nota de crédito: documento de origem e motivo |
 | I6 | `test/impressao.test.js` | recibo: faturas liquidadas, meio de pagamento, não serve de fatura |
 | I7 | `test/impressao.test.js` | orçamento: o rascunho não tem HTML; emitido leva a hora, a validade e a menção de que não é fatura |
@@ -68,7 +71,7 @@ As referências aos pontos do Despacho n.º 8632/2014 só aparecem onde a pesqui
 | I11 | `test/impressao.test.js` | legado: imprime marcado como anterior à faturação certificada, sem ATCUD nem QR |
 | I12 | `test/impressao.test.js` | formação: menção própria e cabeçalho com os dados do produtor |
 | I13 | `test/impressao.test.js` | produção: "XXXX-Processado por programa certificado n.º N/AT"; recibos "Emitido por programa certificado n.º N/AT" |
-| S1 | `test/saft.test.js` | o SAF-T do cenário valida no XSD (xmllint) |
+| S1 | `test/saft.test.js` | o SAF-T do cenário valida no XSD (xmllint) e, com o `xmlschema` do Python instalado, no XSD 1.1 com as asserções, num mês cheio e num mês vazio |
 | S2 | `test/saft.test.js` | Windows-1252: declaração coerente, acentos num só byte, € = 0x80, nada em UTF-8; fora do conjunto → "?" com aviso |
 | S3 | `test/saft.test.js` | Header: versão, base F, período, produtor e ProductID com uma só "/" |
 | S4 | `test/saft.test.js` | isenção ↔ taxa: linha a 0 % leva motivo e código; linha com taxa não leva nenhum |
@@ -86,6 +89,7 @@ As referências aos pontos do Despacho n.º 8632/2014 só aparecem onde a pesqui
 | S16 | `test/saft.test.js` | ano completo: de 1 de janeiro a 31 de dezembro, com os mesmos documentos |
 | S17 | `test/saft.test.js` | rotas: só administradores, só GET, parâmetros validados (nada chega ao SQL sem ser número) |
 | S18 | `test/saft.test.js` | recibo sem fatura ("por conta") não é exportável: verificar diz o que fazer |
+| S19 | `test/saft.test.js` | fatura com várias origens ("A; B"): um OrderReferences por número em cada linha; os orçamentos referidos ficam com estado F |
 | C1 | `test/cobranca.test.js` | pagamento total → fatura-recibo com um pagamento por mecanismo; a consulta fica cobrada e Concluída |
 | C2 | `test/cobranca.test.js` | pagamento parcial → FT + RG pelo valor recebido e saldo certo |
 | C3 | `test/cobranca.test.js` | nada pago → só fatura; fica em dívida |
@@ -134,7 +138,7 @@ Os testes E (ecrãs) precisam do Playwright, que não é dependência do projeto
 | 1.14 | Motivo de isenção obrigatório e impresso; "Consumidor final" sem NIF; fatura simplificada até 100 € | CIVA art. 36.º n.º 5 e art. 40.º; Despacho 8632/2014 | Linha a 0 % exige código `Mnn` e texto de 6 a 60 caracteres; sem NIF grava 999999990; FS limitada a 100 € (ou menos, por configuração) | `fiscal.js` `emitir`, `adquirente` | F13, F14, F12; impressão do motivo e de "Consumidor final": I2 | cumprido |
 | 1.15 | Controlo de acesso por utilizador; palavra-passe mudada no primeiro acesso e depois de reposta; o administrador não a vê; identificador do utilizador (SourceID) não reutilizável | Portaria 363/2010 art. 3.º; Despacho 8632/2014 | Login obrigatório; palavras-passe em scrypt com sal; `trocar_pw`; utilizadores desativam-se, não se apagam; endpoints fiscais só para administradores | `server.js` (login, `password`, `users`); `db.js` `hashPassword` | L, P, F20 | cumprido |
 | 1.16 | Dados mestres bloqueados depois de haver documentos: NIF do cliente, nome do cliente sem NIF, descrição do artigo | Despacho 8632/2014, 3.3.3 a 3.3.5 | NIF do paciente só se preenche se estava vazio ou 999999990; a designação de um serviço com documentos não muda nem se apaga. O nome de um paciente sem NIF pode ser corrigido na ficha; os documentos já emitidos guardam o nome da data | `fiscal.js` `dadosMestres` | F15 | parcial |
-| 1.17 | Cópias de segurança periódicas; registo do número de reposições; validação da base de dados no arranque e no fecho; bloqueio se a integridade estiver em causa | Despacho 8632/2014, 2.5 | Cópia ZIP pedida pelo administrador, sem agendamento automático: inclui a chave de assinatura (o ecrã avisa que tem de ser guardada em local seguro) e deixa de fora o `estado.json`, para que a reposição da cópia inteira seja detetada; contador `fiscal_reposicoes`; verificação no arranque e a pedido, não no fecho; falha bloqueia a emissão até haver relato | `server.js` `backup`; `fiscal.js` `detetarReposicao`, `verificar`, `relatar` | F21, F24; B (não cobre a pasta `fiscal/`) | parcial |
+| 1.17 | Cópias de segurança periódicas; registo do número de reposições; validação da base de dados no arranque e no fecho; bloqueio se a integridade estiver em causa | Despacho 8632/2014, 2.5 | Cópia ZIP pedida pelo administrador e cópia automática diária em `data/copias/` (últimas 14, no mesmo disco; aviso ao administrador se a última cópia descarregada tiver mais de 7 dias): inclui a chave de assinatura (o ecrã avisa que tem de ser guardada em local seguro) e deixa de fora o `estado.json`, para que a reposição da cópia inteira seja detetada; contador `fiscal_reposicoes`; verificação no arranque, a pedido e no fecho ordenado (SIGINT/SIGTERM; um fecho abrupto não é verificado); falha bloqueia a emissão até haver relato | `server.js` `backup`, `copiaAutomatica`, `verificarAoFechar`; `fiscal.js` `detetarReposicao`, `verificar`, `relatar` | F21, F24; B, B2 | parcial |
 | 1.18 | Recibos com `PaymentType` RG; origem do documento (`OrderReferences`) e documento retificado (`References`) | XSD SAF-T; Despacho 8632/2014 | Recibos novos são RG; `documentos.origem`; `documento_linhas.ref_documento` e `ref_motivo`. A exportação é de `saft.js` | `fiscal.js` `emitir`; `saft.js` | F7, F9, S10 (RG), S8 (References), S11 (WorkingDocuments) | cumprido |
 | 1.19 | Documentação técnica e dicionário de dados por versão | Portaria 363/2010; Despacho 8632/2014 | Esta pasta; o dicionário é gerado do esquema e um teste falha se ficar desatualizado | `docs/certificacao/`; `scripts/dicionario-dados.js` | D | cumprido |
 | 1.20 | Chave privada só do produtor, protegida também durante a assinatura | Portaria 363/2010 art. 3.º | Ficheiro `fiscal/chave-privada.pem` com modo 0600; nenhum endpoint a devolve. Ver limitações em `descricao-tecnica.md` §10 | `fiscal.js` `chavePrivada`, `api` | F20 | parcial |

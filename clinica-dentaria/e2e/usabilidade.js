@@ -60,7 +60,7 @@ async function main() {
   });
   const page = await ctx.newPage();
   const erros = []; let rotaAtual = 'login', logado = false, aceita400 = false, aceita409 = false;
-  page.on('pageerror', e => erros.push(`${rotaAtual}: pageerror ${e.message}`));
+  page.on('pageerror', e => erros.push(`${rotaAtual}: pageerror ${e.message}${(e.stack || '').split('\n').slice(1, 3).map(l => ' ' + l.trim().replace(base, '')).join('')}`)); // com a origem: diz logo onde foi
   page.on('console', m => {
     if (m.type() !== 'error') return;
     const url = m.location()?.url || '';
@@ -69,7 +69,7 @@ async function main() {
     // as molduras dos documentos são sandbox sem scripts (M4): o que o browser bloqueia aí é o addInitScript deste teste, não a aplicação
     if (/Blocked script execution in 'about:srcdoc'/.test(m.text())) return;
     if (aceita409 && /status of 409/.test(m.text())) return; // 409 esperado: concluir uma consulta por cobrar
-    erros.push(`${rotaAtual}: ${m.text()}`);
+    erros.push(`${rotaAtual}: ${m.text()}${url ? ` [${url.replace(base, '')}]` : ''}`); // com o endereço do pedido: diz logo qual falhou
   });
 
   let pendentes = 0;
@@ -85,7 +85,9 @@ async function main() {
   const ativo = (pg = page) => pg.evaluate(() => { const a = document.activeElement; return { tag: a?.tagName, id: a?.id, name: a?.name || '', txt: (a?.textContent || '').trim().slice(0, 40), cls: a?.className || '', inModal: !!a?.closest('.modal-bg'), act: a?.dataset?.act || '', sel: a?.dataset?.sel || '' }; });
   // carrega Tab até pred(elemento ativo) ser verdadeiro; devolve n.º de Tabs
   const tabAte = async (pred, max = 80, tecla = 'Tab') => { for (let i = 1; i <= max; i++) { await page.keyboard.press(tecla); if (pred(await ativo())) return i; } throw new Error(`não alcançável com ${tecla} em ${max} toques (foco em ${JSON.stringify(await ativo())})`); };
-  const fecharModais = () => page.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
+  // espera primeiro que a aplicação acalme: um modal que ainda vem a caminho (ex.: o documento acabado de emitir, aberto depois do toast)
+  // apareceria por cima do passo seguinte e tapava-lhe os botões
+  const fecharModais = async () => { await idle(); await page.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove())); };
   const modalTopo = '.modal-bg:last-of-type';
 
   try {
@@ -160,10 +162,11 @@ async function main() {
       await page.fill(`${modalTopo} input[name=nome]`, 'Teste NIF Errado');
       await page.fill(`${modalTopo} input[name=nif]`, '123456780');
       const resp = page.waitForResponse(r => r.url().includes('/api/t/pacientes') && r.request().method() === 'POST');
-      await page.locator(`${modalTopo} footer button.primary`).click();
-      aceita400 = true; const st = (await resp).status(); await page.waitForTimeout(100); aceita400 = false;
+      // o 400 é provocado: aceita-se desde antes do clique até o erro estar no ecrã (a mensagem da consola pode chegar antes ou bem depois da resposta)
+      aceita400 = true;
+      let st, t;
+      try { await page.locator(`${modalTopo} footer button.primary`).click(); st = (await resp).status(); t = await esperaToast(/./); await idle(); } finally { aceita400 = false; }
       assert.equal(st, 400, 'esperava 400 do servidor');
-      const t = await esperaToast(/./);
       assert.ok(t.err); assert.match(t.t, /NIF inválido/); assert.doesNotMatch(t.t, /undefined|Error|Erro \d{3}|Bad Request/);
       await page.keyboard.press('Escape'); return `"${t.t}"`;
     });
@@ -365,6 +368,8 @@ async function main() {
       assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos.length, 1); assert.equal(c.documentos[0].tipo, 'FR');
       await page.waitForFunction(() => window.__prints >= 1, null, { timeout: 5000 }).catch(() => {});
       assert.equal(await page.evaluate(() => window.__prints), 1, 'imprimiu 1 vez sem pedir');
+      // a impressão leva o foco para a moldura escondida; tem de voltar ao modal, senão o Enter seguinte perde-se
+      const foco = await ativo(); assert.ok(foco.inModal, `depois de imprimir o foco ficou fora do modal (${foco.tag}#${foco.id})`);
       await page.keyboard.press('Enter'); await idle(); // Feito
       assert.equal(await page.locator('.modal-bg').count(), 0, 'Enter em "Feito" fecha');
       assert.equal(await page.locator('.badge.est').innerText(), 'Concluída'); assert.equal(await page.locator('#cs-fat').count(), 0);
@@ -616,6 +621,75 @@ async function main() {
     await toasts();
 
     // ---------- varrimento de rotas ----------
+    // ---------- SAF-T enviado, cópias de segurança, logótipo e pedidos repetidos ----------
+    await check('SAF-T: o prazo só fica a vermelho enquanto o mês estiver por enviar; marcar como enviado e desfazer (teclado)', async () => {
+      await nav('#/inicio'); await nav('#/saft'); await page.waitForSelector('#sf-marcar'); await toasts(); // de novo: o fluxo anterior deixou outro mês escolhido
+      assert.equal(await page.locator('#sf-prazo .danger').count() + await page.locator('#sf-prazo b').count() > 0, true);
+      assert.equal(await page.innerText('#sf-marcar'), 'Marcar como enviado à AT');
+      await page.focus('#sf-marcar'); await page.keyboard.press('Enter'); await esperaToast(/marcado como enviado/); await idle();
+      assert.match(await page.innerText('#sf-prazo'), /^Enviado à AT — marcado em \d\d\/\d\d\/\d{4} \d\d:\d\d por /);
+      assert.equal(await page.locator('#sf-prazo .danger').count(), 0, 'mês enviado ainda a vermelho');
+      assert.equal((await ativo()).id, 'sf-marcar', 'o foco fica no botão (agora "Desfazer")');
+      assert.match(await page.innerText('#sf-hist'), /SAF-T marcado como enviado à AT: \d{4}-\d\d/);
+      // outro mês não herda o estado; voltar ao mesmo mostra-o
+      const mes = await page.inputValue('#sf-mes'), outro = mes === '1' ? '2' : String(Number(mes) - 1);
+      await page.selectOption('#sf-mes', outro); assert.doesNotMatch(await page.innerText('#sf-prazo'), /Enviado à AT/);
+      await page.selectOption('#sf-mes', mes); assert.match(await page.innerText('#sf-prazo'), /^Enviado à AT/);
+      await page.focus('#sf-marcar'); await page.keyboard.press('Enter'); await esperaToast(/por enviar/); await idle();
+      assert.equal(await page.innerText('#sf-marcar'), 'Marcar como enviado à AT');
+      assert.deepEqual(await page.evaluate(() => GET('saft/enviados')), {});
+      return 'marcar → azul, sem vermelho; desfazer → por enviar; fica no histórico';
+    });
+    await check('Cópia de segurança: mostra a última descarregada e as automáticas; a faixa vermelha aparece ao administrador com mais de 7 dias', async () => {
+      await nav('#/config/backup'); await page.waitForSelector('#bk-estado');
+      const t = await page.innerText('#bk-estado');
+      assert.match(t, /Ainda não descarregou nenhuma cópia/); assert.match(t, /Cópia automática diária.*ficam as últimas 14.*mesmo disco/s);
+      // faixa: com a última cópia há 8 dias fica vermelha e leva ao ecrã; com cópia de hoje desaparece (fica a da preparação)
+      const faixa = dias => page.evaluate(dias => { const c = L().config, d = new Date(); d.setDate(d.getDate() - dias); c.backup_descarregado_em = isoDate(d) + ' 10:00'; faixaFiscal();
+        return [document.querySelector('#faixa').className, document.querySelector('#faixa-txt').textContent, document.querySelector('#faixa-acao a')?.getAttribute('href')]; }, dias);
+      assert.deepEqual(await faixa(8), ['danger', 'A última cópia de segurança guardada fora deste computador tem 8 dias', '#/config/backup']);
+      assert.equal((await faixa(7))[0], '', 'aos 7 dias ainda não avisa');
+      assert.match((await faixa(0))[1], /preparação/);
+      await page.evaluate(() => refreshLookups()); await idle();
+      return 'estado no ecrã; faixa aos 8 dias';
+    });
+    await check('Logótipo dos documentos: carregar PNG, pré-visualizar, recusa do que não é PNG com mensagem, remover', async () => {
+      const zlib = require('node:zlib');
+      const bloco = (tipo, dados) => { const b = Buffer.concat([Buffer.from(tipo, 'latin1'), dados]), c = Buffer.alloc(4), n = Buffer.alloc(4); n.writeUInt32BE(dados.length); c.writeUInt32BE(zlib.crc32(b)); return Buffer.concat([n, b, c]); };
+      const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8;
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), bloco('IHDR', ihdr), bloco('IDAT', zlib.deflateSync(Buffer.from([0, 128]))), bloco('IEND', Buffer.alloc(0))]);
+      await nav('#/config'); await page.waitForSelector('#cf-logo-img:not([hidden])'); await toasts();
+      assert.match(await page.innerText('#cf-logo-nota'), /logótipo que vem com a aplicação/);
+      assert.ok(await page.isHidden('#cf-logo-rm'), '"Remover" sem logótipo próprio');
+      await page.setInputFiles('#cf-logo-f', { name: 'logo.png', mimeType: 'image/png', buffer: png }); await esperaToast(/Logótipo guardado/); await idle();
+      assert.match(await page.innerText('#cf-logo-nota'), /^Logótipo da clínica/); assert.ok(await page.isVisible('#cf-logo-rm'));
+      assert.ok(await page.evaluate(() => document.querySelector('#cf-logo-img').naturalWidth === 1), 'pré-visualização com a imagem carregada');
+      assert.ok((await page.evaluate(async () => (await fetch('/api/documentos/1/html')).text())).includes(png.toString('base64')), 'os documentos já saem com ele');
+      aceita400 = true;
+      try { await page.setInputFiles('#cf-logo-f', { name: 'foto.png', mimeType: 'image/png', buffer: Buffer.from('isto não é um PNG') }); const t = await esperaToast(/PNG/); assert.ok(t.err); await idle(); } finally { aceita400 = false; }
+      assert.match(await page.innerText('#cf-logo-nota'), /^Logótipo da clínica/, 'o ficheiro recusado não substitui o logótipo');
+      await page.click('#cf-logo-rm'); await page.click(`${modalTopo} footer button.primary`); await esperaToast(/Logótipo removido/); await idle();
+      assert.ok(await page.isHidden('#cf-logo-rm')); assert.match(await page.innerText('#cf-logo-nota'), /vem com a aplicação/);
+      return 'carregar, pré-visualizar, recusar, remover';
+    });
+    await check('Pedido repetido: o mesmo documento logo a seguir pede confirmação; "Cancelar" não emite, "Emitir outro" emite', async () => {
+      await fecharModais(); await toasts();
+      const emitir = () => page.evaluate(() => { window.__rep = POSTemitir('documentos', { tipo: 'PF', paciente_id: 2, linhas: [{ descricao: 'Pedido repetido (teste)', preco: 12.34, iva: 0 }] }).then(d => d.numero, e => 'ERRO ' + e.message); });
+      const fim = () => page.evaluate(() => window.__rep);
+      await emitir(); const n1 = await fim(); assert.match(n1, /^PF /);
+      aceita409 = true;
+      try {
+        await emitir(); await page.waitForSelector(`${modalTopo} footer button.primary`);
+        assert.match(await page.innerText(modalTopo), new RegExp(`Acabou de emitir um documento igual.*${n1.replace(/[/ ]/g, '.')}.*confirme`, 's'));
+        await page.keyboard.press('Escape'); assert.match(await fim(), /^ERRO Acabou de emitir/, 'cancelar não emite');
+        await emitir(); await page.waitForSelector(`${modalTopo} footer button.primary`);
+        assert.equal(await page.innerText(`${modalTopo} footer button.primary`), 'Emitir outro');
+        await page.click(`${modalTopo} footer button.primary`);
+        const n2 = await fim(); assert.match(n2, /^PF /); assert.notEqual(n2, n1); await idle();
+        return `${n1} → confirmação → ${n2}`;
+      } finally { aceita409 = false; }
+    });
+
     const extra = [];
     await nav('#/config'); extra.push(...(await page.$$eval('[data-s]', l => l.map(b => '#/config/' + b.dataset.s))).filter(h => h !== '#/config/clinica'));
     await nav('#/listagens'); extra.push(...(await page.$$eval('a[href^="#/listagens/"]', l => l.map(a => a.getAttribute('href')))));

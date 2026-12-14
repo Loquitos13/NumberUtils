@@ -118,7 +118,7 @@ async function main() {
   const ate = Date.now() + DUR * 1000;
   await Promise.all(cks.map(async ck => { while (Date.now() < ate) { const n = sorteio(); const [m, u, c] = ops[n](); porOp[n].push(await pedido(m, u, { ck, corpo: c })); } }));
   // 409 (conflito de horário / feriado / bloqueio) é resposta de negócio válida
-  for (const [n, r] of Object.entries(porOp)) registar(`mistura ${USERS} utiliz.: ${n}`, r, x => (x.status >= 200 && x.status < 300) || (n === 'criar marcação' && x.status === 409));
+  for (const [n, r] of Object.entries(porOp)) registar(`mistura ${USERS} utiliz.: ${n}`, r, x => (x.status >= 200 && x.status < 300) || (x.status === 409 && (n === 'criar marcação' || n === 'emitir FR'))); // FR: o mesmo paciente sorteado duas vezes em 10 s pede confirmação (pedido repetido)
   const tot = Object.values(porOp).flat(); notas.push(`mistura: ${tot.length} pedidos em ${DUR} s = ${(tot.length / DUR).toFixed(0)} pedidos/s, RSS ${rss().rss.toFixed(0)} MB`);
 
   // 2. endpoints pesados com NPAC pacientes (> LENTO_MS bloqueia o event loop: o node:sqlite é síncrono)

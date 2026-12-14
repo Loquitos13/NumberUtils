@@ -11,8 +11,17 @@ const FISCAL = require('./fiscal');
 const { ofertaDecompor } = require('./cobranca');
 const { TIPOS, r2 } = FISCAL; // o mesmo arredondamento da emissão
 
-// logótipo da clínica no cabeçalho: data/logo.png (se a clínica puser o seu) ou o que vem com a aplicação; vai embutido (a CSP do documento só aceita data:)
-const LOGO = (() => { for (const f of [path.join(D.DATA_DIR, 'logo.png'), path.join(__dirname, 'public', 'img', 'logo.png')]) { try { return 'data:image/png;base64,' + fs.readFileSync(f).toString('base64'); } catch { /* sem logótipo */ } } return ''; })();
+// logótipo da clínica no cabeçalho: data/logo.png (Configuração › Empresa / clínica) ou o que vem com a aplicação; vai embutido (a CSP do documento só aceita data:)
+const F_LOGO = path.join(D.DATA_DIR, 'logo.png'), F_LOGO_FABRICA = path.join(__dirname, 'public', 'img', 'logo.png');
+const ficheiroLogo = () => fs.existsSync(F_LOGO) ? F_LOGO : F_LOGO_FABRICA;
+// relê só quando o ficheiro muda (carregar ou remover o logótipo não exige reiniciar o servidor)
+let logoCache = { chave: null, uri: '' };
+function logo() {
+  const f = ficheiroLogo();
+  let chave; try { const st = fs.statSync(f); chave = `${f}|${st.mtimeMs}|${st.size}`; } catch { return ''; }
+  if (chave !== logoCache.chave) { try { logoCache = { chave, uri: 'data:image/png;base64,' + fs.readFileSync(f).toString('base64') }; } catch { return ''; } }
+  return logoCache.uri;
+}
 const H_LOGO = 14.5; // mm que o logótipo acrescenta ao cabeçalho
 
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -150,6 +159,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const comIva = d.linhas.some(l => l.iva > 0);
   const hora = ['OR', 'PF'].includes(d.tipo) && d.system_entry_date ? ' ' + esc(String(d.system_entry_date).slice(11, 16)) : '';
   const prep = !legado && d.ambiente !== 'producao';
+  const LOGO = logo();
   // emitente e médico como ficaram gravados na emissão (documentos.emitente); os documentos anteriores a esse registo usam os dados atuais
   const E = json(d.emitente) || { ...cfg, medico_nome: d.medico_nome };
 
@@ -244,8 +254,8 @@ ${paginas}
 function contar(id) { run('UPDATE documentos SET impressoes=COALESCE(impressoes,0)+1 WHERE id=?', id); }
 // HTML para imprimir: a 1.ª vez sai "Original", as seguintes "2.ª via"
 function imprimir(id, opts = {}) { const html = documentoHtml(id, opts); contar(id); return html; }
-// GET …/html[?via=2][&imprimir=1] (via=1 não faz nada: não se pede outro "Original"): sem imprimir=1 é a pré-visualização no ecrã e não conta
-function pedido(id, q) { return (q.get('imprimir') === '1' ? imprimir : documentoHtml)(id, { via: q.get('via') }); }
+// GET …/html[?via=2] é só a pré-visualização no ecrã e nunca conta (um GET não altera estado); quem imprime faz POST …/impressao (imprimir)
+function pedido(id, q) { return documentoHtml(id, { via: q.get('via') }); }
 // o orçamento só tem documento (e impressão) depois de emitido
 function documentoDoOrcamento(orcId) {
   const o = get('SELECT documento_id FROM orcamentos WHERE id=?', orcId);
@@ -257,4 +267,4 @@ function documentoDoOrcamento(orcId) {
 const CABECALHOS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:" };
 
-module.exports = { documentoHtml, imprimir, pedido, contar, documentoDoOrcamento, paginar, intervalos, CABECALHOS, MM };
+module.exports = { documentoHtml, imprimir, pedido, contar, F_LOGO, ficheiroLogo, documentoDoOrcamento, paginar, intervalos, CABECALHOS, MM };
