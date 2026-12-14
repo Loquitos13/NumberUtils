@@ -104,7 +104,7 @@ test('fluxo completo: ficha, anamnese, marcação, consulta, odontograma, FR, FT
   assert.equal(r.anamnese.alergias, 'Látex');
   assert.equal(r.anamnese.anticoagulantes, 1);
   const m = await ok('POST', 'marcacoes', { paciente_id: p.id, medico_id: med, inicio: `${HOJE}T16:00`, fim: `${HOJE}T16:45`, forcar: true });
-  for (const e of ['Presente', 'Em consulta', 'Concluída']) assert.equal((await ok('PUT', `marcacoes/${m.id}`, { estado_id: est[e], forcar: true })).estado_nome, e);
+  for (const e of ['Presente', 'Em consulta']) assert.equal((await ok('PUT', `marcacoes/${m.id}`, { estado_id: est[e], forcar: true })).estado_nome, e);
   // odontograma: cárie no 16 → restauração necessária → feita na consulta
   await ok('POST', 't/dentes_condicoes', { paciente_id: p.id, dente: '16', condicao: 'carie', faces: 'O', data: HOJE });
   assert.deepEqual((await ok('GET', `t/dentes_condicoes?paciente_id=${p.id}`)).map(c => [c.dente, c.condicao]), [['16', 'carie']]);
@@ -122,7 +122,9 @@ test('fluxo completo: ficha, anamnese, marcação, consulta, odontograma, FR, FT
   r = await ok('GET', `pacientes/${p.id}/resumo`);
   assert.deepEqual(r.saldo, { faturado: 60, creditos: 0, pago: 60, saldo: 0 });
   assert.equal(r.por_realizar, 0);
-  assert.equal(r.stats.realizadas, 1);
+  // só depois de cobrada é que a consulta passa a Concluída (antes, o servidor recusava: ver test/cobranca.test.js)
+  assert.equal((await ok('PUT', `marcacoes/${m.id}`, { estado_id: est['Concluída'], forcar: true })).estado_nome, 'Concluída');
+  assert.equal((await ok('GET', `pacientes/${p.id}/resumo`)).stats.realizadas, 1);
   const trats = await ok('GET', `pacientes/${p.id}/tratamentos`);
   assert.deepEqual(trats.map(t => [t.descricao, t.documento_numero, t.documento_pago, t.marcacao_inicio]).sort(),
     [['RX periapical', ft.numero, 10, `${HOJE}T16:00`], [sv.nome, fr.numero, 50, `${HOJE}T16:00`]].sort());
