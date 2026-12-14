@@ -1,0 +1,970 @@
+'use strict';
+// Testes de usabilidade (Playwright, se estiver instalado — não é dependência do projeto).
+// Arranca um servidor próprio (DEMO=1) numa pasta temporária, corre critérios mensuráveis e imprime uma tabela.
+// Uso: npm run e2e
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+let pw;
+try { pw = require('playwright'); } catch {
+  console.log('e2e/usabilidade: o Playwright não está instalado — testes de usabilidade ignorados (npm i -g playwright para os correr).');
+  process.exit(0);
+}
+
+// Problemas conhecidos da aplicação: são verificados e reportados, mas não falham a execução.
+// Quando um destes passar a "ok", retire-o daqui.
+const CONHECIDOS = {
+};
+
+// ---------- servidor ----------
+const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.on('error', rej); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+async function startServer() {
+  const port = await freePort();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-e2e-'));
+  const proc = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, DEMO: '1', ADMIN_PASSWORD: 'admin' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = ''; proc.stdout.on('data', d => { log += d; }); proc.stderr.on('data', d => { log += d; });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    if (proc.exitCode !== null) throw new Error('o servidor terminou:\n' + log);
+    try { await fetch(base + '/api/me'); return { base, proc, dataDir }; } catch { await new Promise(r => setTimeout(r, 100)); }
+  }
+  proc.kill(); throw new Error('o servidor não arrancou:\n' + log);
+}
+
+// ---------- registo de resultados ----------
+const resultados = [];
+async function check(nome, fn) {
+  const t = Date.now();
+  try { const det = await fn(); resultados.push({ nome, ok: true, det: det || '', ms: Date.now() - t }); }
+  catch (e) { resultados.push({ nome, ok: false, det: (e.message || String(e)).split('\n')[0].slice(0, 600), ms: Date.now() - t }); }
+}
+
+// ---------- utilitários de página ----------
+const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos'];
+
+async function main() {
+  const { base, proc, dataDir } = await startServer();
+  const browser = await pw.chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'pt-PT' });
+  // regista todos os toasts (desaparecem ao fim de 3–6 s)
+  await ctx.addInitScript(() => {
+    window.__toasts = [];
+    new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && n.classList.contains('toast')) window.__toasts.push({ t: n.textContent, err: n.classList.contains('err') }); })
+      .observe(document, { childList: true, subtree: true });
+  });
+  const page = await ctx.newPage();
+  const erros = []; let rotaAtual = 'login', logado = false, aceita400 = false, aceita409 = false;
+  page.on('pageerror', e => erros.push(`${rotaAtual}: pageerror ${e.message}`));
+  page.on('console', m => {
+    if (m.type() !== 'error') return;
+    const url = m.location()?.url || '';
+    if (!logado && /\/api\/me/.test(url) && /401/.test(m.text())) return; // 401 esperado antes do login
+    if (aceita400 && /status of 400/.test(m.text())) return; // 400 provocado de propósito
+    // as molduras dos documentos são sandbox sem scripts (M4): o que o browser bloqueia aí é o addInitScript deste teste, não a aplicação
+    if (/Blocked script execution in 'about:srcdoc'/.test(m.text())) return;
+    if (aceita409 && /status of 409/.test(m.text())) return; // 409 esperado: concluir uma consulta por cobrar
+    erros.push(`${rotaAtual}: ${m.text()}`);
+  });
+
+  let pendentes = 0;
+  page.on('request', () => pendentes++); page.on('requestfinished', () => pendentes--); page.on('requestfailed', () => pendentes--);
+  const idle = async () => { for (let calmo = 0, i = 0; calmo < 3 && i < 100; i++) { await page.waitForTimeout(50); calmo = pendentes <= 0 ? calmo + 1 : 0; } };
+  const nav = async h => { rotaAtual = h; await page.evaluate(h => { location.hash = h; }, h); await idle(); };
+  const toasts = () => page.evaluate(() => window.__toasts.splice(0));
+  const esperaToast = async (re, ms = 3000) => {
+    const fim = Date.now() + ms; const vistos = [];
+    while (Date.now() < fim) { vistos.push(...await toasts()); const t = vistos.find(x => re.test(x.t)); if (t) return t; await page.waitForTimeout(50); }
+    throw new Error(`sem toast ${re} (vistos: ${JSON.stringify(vistos.map(x => x.t))})`);
+  };
+  const ativo = (pg = page) => pg.evaluate(() => { const a = document.activeElement; return { tag: a?.tagName, id: a?.id, name: a?.name || '', txt: (a?.textContent || '').trim().slice(0, 40), cls: a?.className || '', inModal: !!a?.closest('.modal-bg'), act: a?.dataset?.act || '', sel: a?.dataset?.sel || '' }; });
+  // carrega Tab até pred(elemento ativo) ser verdadeiro; devolve n.º de Tabs
+  const tabAte = async (pred, max = 80, tecla = 'Tab') => { for (let i = 1; i <= max; i++) { await page.keyboard.press(tecla); if (pred(await ativo())) return i; } throw new Error(`não alcançável com ${tecla} em ${max} toques (foco em ${JSON.stringify(await ativo())})`); };
+  const fecharModais = () => page.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
+  const modalTopo = '.modal-bg:last-of-type';
+
+  try {
+    // ---------- login ----------
+    await page.goto(base + '/');
+    await page.fill('#login-form input[name=login]', 'admin');
+    await page.fill('#login-form input[name=password]', 'admin');
+    await page.press('#login-form input[name=password]', 'Enter');
+    await page.waitForSelector('#app:not(.hidden)'); logado = true; await idle();
+    // se hoje for feriado fixo (ex.: 1/12), desativa-o nesta base temporária: os fluxos marcam para hoje
+    if (await page.evaluate(async () => { const md = isoDate().slice(5); const fs = (await GET('t/feriados')).filter(f => f.ativo && f.data === md);
+      for (const f of fs) await PUT('t/feriados/' + f.id, { ativo: 0 }); return fs.length; })) { await page.reload(); await page.waitForSelector('#app:not(.hidden)'); await idle(); }
+
+    // faixa global do estado da faturação: a base de demonstração está em preparação
+    await check('Faixa global: em preparação aparece numa só linha, com role="status" e ligação para a configuração (admin)', async () => {
+      const f = await page.evaluate(() => { const e = document.querySelector('#faixa'), b = e.getBoundingClientRect(), t = document.querySelector('#topbar').getBoundingClientRect();
+        return { visivel: !e.hidden && b.height > 0, h: b.height, colada: Math.abs(t.top - b.bottom) < 1, txt: e.querySelector('[role=status]')?.textContent, href: e.querySelector('a')?.getAttribute('href') }; });
+      assert.ok(f.visivel, 'a faixa não está visível');
+      assert.equal(f.txt, 'Faturação em preparação — os documentos não têm validade fiscal');
+      assert.ok(f.h <= 30, `a faixa tem ${f.h}px: mais de uma linha`); assert.ok(f.colada, 'a barra de topo não fica logo abaixo da faixa');
+      assert.equal(f.href, '#/config/fiscal'); return `${f.h}px · "${f.txt}"`;
+    });
+
+    await check('Acessibilidade: html lang="pt"', async () => {
+      const lang = await page.evaluate(() => document.documentElement.lang);
+      assert.match(lang, /^pt(-PT)?$/i, `lang="${lang}"`); return `lang="${lang}"`;
+    });
+
+    // ---------- eficiência ----------
+    await check('Eficiência: marcação a partir da agenda ≤ 5 ações', async () => {
+      await nav('#/agenda'); await toasts(); let n = 0;
+      await page.locator('.col').first().locator('.slot[data-t="19:00"]').click(); n++;
+      await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
+      await page.locator(`${modalTopo} [data-pac="paciente_id"]`).fill('Rita'); n++;
+      await page.waitForSelector(`${modalTopo} .ac-list b`);
+      await page.keyboard.press('Enter'); n++;
+      await page.locator(`${modalTopo} footer button.primary`).click(); n++;
+      await idle();
+      if (await page.locator('.modal-bg').count() > 1) { await page.locator(`${modalTopo} footer button.primary`).click(); n++; } // conflito → gravar mesmo assim
+      await esperaToast(/Marcação guardada/);
+      assert.ok(n <= 5, `${n} ações`); return `${n} ações`;
+    });
+
+    await check('Eficiência: Ctrl+K → ficha em ≤ 3 ações', async () => {
+      await nav('#/inicio'); let n = 0;
+      await page.keyboard.press('Control+k'); n++;
+      assert.equal((await ativo()).id, 'global-search', 'Ctrl+K não pôs o foco na pesquisa');
+      await page.keyboard.type('João'); n++;
+      await page.waitForSelector('#topbar .ac-list b');
+      await page.keyboard.press('Enter'); n++;
+      await page.waitForFunction(() => /^#\/paciente\/\d+/.test(location.hash)); await idle();
+      assert.match(await page.locator('#view h1').first().innerText(), /João/);
+      assert.ok(n <= 3, `${n} ações`); return `${n} ações (Ctrl+K, escrever, Enter)`;
+    });
+
+    const tratLinha = d => page.locator(`#pf-body tr:has-text("${d}") [data-sel]`);
+    await check('Feedback: erro de validação legível (FS > 100 €)', async () => {
+      await nav('#/paciente/1/tratamentos'); await toasts();
+      await tratLinha('Implante').check(); await idle();
+      await page.click('[data-act="faturar"]'); await page.waitForSelector(modalTopo);
+      await page.selectOption(`${modalTopo} select[name=tipo]`, 'FS');
+      await page.locator(`${modalTopo} footer button.primary`).click();
+      const t = await esperaToast(/./);
+      assert.ok(t.err, 'o toast não é de erro');
+      assert.match(t.t, /fatura simplificada|100/i); assert.doesNotMatch(t.t, /undefined|null|Error|Erro \d{3}|\[object/);
+      await page.keyboard.press('Escape'); return `"${t.t.slice(0, 60)}…"`;
+    });
+
+    await check('Feedback: erro da API (400) mostra mensagem pt-PT', async () => {
+      await fecharModais(); await toasts();
+      await page.click('#btn-new-pac'); await page.waitForSelector(`${modalTopo} input[name=nome]`);
+      await page.fill(`${modalTopo} input[name=nome]`, 'Teste NIF Errado');
+      await page.fill(`${modalTopo} input[name=nif]`, '123456780');
+      const resp = page.waitForResponse(r => r.url().includes('/api/t/pacientes') && r.request().method() === 'POST');
+      await page.locator(`${modalTopo} footer button.primary`).click();
+      aceita400 = true; const st = (await resp).status(); await page.waitForTimeout(100); aceita400 = false;
+      assert.equal(st, 400, 'esperava 400 do servidor');
+      const t = await esperaToast(/./);
+      assert.ok(t.err); assert.match(t.t, /NIF inválido/); assert.doesNotMatch(t.t, /undefined|Error|Erro \d{3}|Bad Request/);
+      await page.keyboard.press('Escape'); return `"${t.t}"`;
+    });
+
+    await check('Eficiência: FR a partir de tratamentos ≤ 5 passos', async () => {
+      await fecharModais(); await nav('#/paciente/1'); await toasts(); let n = 0;
+      await page.click('.tabs a[href$="/tratamentos"]'); n++; await idle();
+      await tratLinha('Restauração').check(); n++; await idle();
+      await page.click('[data-act="faturar"]'); n++; await page.waitForSelector(modalTopo);
+      await page.locator(`${modalTopo} footer button.primary`).click(); n++;
+      await page.waitForFunction(() => document.querySelectorAll('.modal-bg').length >= 2);
+      await page.locator(`${modalTopo} footer button.primary`).click(); n++; // confirmação
+      await esperaToast(/Fatura-recibo .* emitid/i);
+      assert.ok(n <= 5, `${n} passos`); return `${n} passos (separador, seleção, FR, Emitir, Confirmar)`;
+    });
+
+    // o documento emitido fica aberto: é o HTML do servidor (impressao.js), não um desenho do browser
+    await check('Documento: pré-visualização do servidor (ATCUD, QR) e Imprimir → 2.ª via', async () => {
+      const doc = page.frameLocator(`${modalTopo} iframe`);
+      await doc.locator('h1').waitFor();
+      assert.equal(await doc.locator('h1').textContent(), 'Fatura-recibo');
+      assert.equal(await doc.locator('.via').textContent(), 'Original');
+      assert.match(await doc.locator('.qr').innerText(), /^ATCUD:/); assert.equal(await doc.locator('.qr svg').count(), 1);
+      assert.match(await doc.locator('footer').innerText(), /ATCUD:[^]*Página 1 de 1/);
+      assert.match(await page.locator(`${modalTopo} dl`).innerText(), /ATCUD[^]*Assinatura[^]*Série[^]*Ambiente/);
+      // a impressão corre numa moldura escondida: conta-se a chamada em vez de abrir o diálogo do sistema
+      await page.evaluate(() => { window.__prints = 0; const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { configurable: true, get() { const w = d.get.call(this); if (w && this.id === 'doc-print') w.print = () => { window.__prints++; }; return w; } }); });
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).textContent(), 'Imprimir');
+      await page.locator(`${modalTopo} footer button.primary`).click();
+      await page.waitForFunction(() => window.__prints === 1);
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-child footer button.primary')?.textContent === '2.ª via');
+      assert.equal(await page.frameLocator(`${modalTopo} iframe`).locator('.via').textContent(), '2.ª via');
+      const botoes = await page.locator(`${modalTopo} footer button`).allTextContents();
+      assert.deepEqual(botoes, ['Anular', 'Nota de crédito', 'Enviar por e-mail', '2.ª via']);
+      await page.keyboard.press('Escape'); await fecharModais(); return botoes.join(' · ');
+    });
+
+    await check('Eficiência: perio só com teclado (Enter avança)', async () => {
+      await nav('#/paciente/3/perio'); await toasts();
+      const ps = page.locator('#pe-grid input[data-k="ps"]');
+      await ps.first().focus();
+      const vals = ['3', '2', '4', '5', '3', '2']; let teclas = 0;
+      for (let i = 0; i < vals.length; i++) {
+        await page.keyboard.type(vals[i]); await page.keyboard.press('Enter'); teclas += 2;
+        const a = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
+        assert.equal(a, await ps.nth(i + 1).getAttribute('aria-label'), `Enter no local ${i + 1} não avançou para o seguinte`);
+      }
+      const nSave = await tabAte(a => a.id === 'pe-save', 200, 'Shift+Tab'); // de volta ao botão Guardar
+      await page.keyboard.press('Enter');
+      await esperaToast(/Exame guardado/);
+      const gravados = await page.locator('#pe-grid input[data-k="ps"]').evaluateAll(l => l.slice(0, 6).map(i => i.value));
+      assert.deepEqual(gravados, vals);
+      return `6 locais em ${teclas} teclas; Guardar a ${nSave} Shift+Tab`;
+    });
+
+    // ---------- teclado ----------
+    await check('Teclado: foco visível (outline/box-shadow)', async () => {
+      await nav('#/inicio');
+      await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+      const maus = [];
+      for (let i = 0; i < 18; i++) {
+        await page.keyboard.press('Tab');
+        const r = await page.evaluate(() => {
+          const a = document.activeElement; if (!a || a === document.body) return null;
+          const s = getComputedStyle(a);
+          const vis = (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) || (s.boxShadow && s.boxShadow !== 'none');
+          return vis ? null : (a.id || a.tagName + '.' + a.className);
+        });
+        if (r) maus.push(r);
+      }
+      assert.equal(maus.length, 0, 'sem indicador: ' + maus.join(', ')); return '18 paragens de Tab com indicador';
+    });
+
+    await check('Teclado: marcação só com teclado', async () => {
+      await nav('#/inicio'); await toasts();
+      await page.evaluate(() => document.activeElement?.blur());
+      const n1 = await tabAte(a => a.id === 'btn-new-marc', 100);
+      await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} [data-pac]`); await page.waitForTimeout(60);
+      assert.ok((await ativo()).inModal, 'o foco não entrou no modal');
+      await page.keyboard.type('Pedro'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
+      const n2 = await tabAte(a => a.name === 'hora', 30);
+      await page.keyboard.type('1930');
+      const n3 = await tabAte(a => a.inModal && a.tag === 'BUTTON' && a.txt === 'Guardar', 40);
+      await page.keyboard.press('Enter'); await idle();
+      if (await page.locator('.modal-bg').count() > 1) { await tabAte(a => a.txt === 'Gravar mesmo assim', 10); await page.keyboard.press('Enter'); }
+      await esperaToast(/Marcação guardada/);
+      return `Tabs: ${n1} até "Nova marcação", ${n2} até Hora, ${n3} até Guardar`;
+    });
+
+    await check('Teclado: modal prende o foco (Tab)', async () => {
+      await fecharModais(); await nav('#/inicio');
+      await page.focus('#btn-new-marc'); await page.keyboard.press('Enter'); await page.waitForSelector(modalTopo); await page.waitForTimeout(60);
+      for (let i = 0; i < 40; i++) { await page.keyboard.press('Tab'); const a = await ativo(); assert.ok(a.inModal, `ao ${i + 1}.º Tab o foco saiu do modal (${a.tag}#${a.id})`); }
+      return '40 Tabs dentro do modal';
+    });
+
+    await check('Teclado: Escape fecha o modal', async () => {
+      if (!await page.locator('.modal-bg').count()) { await page.focus('#btn-new-marc'); await page.keyboard.press('Enter'); await page.waitForSelector(modalTopo); }
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.modal-bg').count(), 0, 'o modal continua aberto');
+    });
+
+    await check('Teclado: foco volta ao botão que abriu o modal', async () => {
+      await page.focus('#btn-new-marc'); await page.keyboard.press('Enter'); await page.waitForSelector(modalTopo); await page.waitForTimeout(60);
+      await page.keyboard.press('Escape');
+      const a = await ativo(); await fecharModais();
+      assert.equal(a.id, 'btn-new-marc', `foco em ${a.tag}#${a.id}`);
+    });
+
+    await check('Teclado: FR a partir de tratamentos', async () => {
+      await nav('#/paciente/1/tratamentos'); await toasts();
+      await page.focus('#tr-new');
+      // vai até à caixa do tratamento ainda por faturar (Destartarização)
+      const alvo = await tratLinha('Destartarização').getAttribute('data-sel');
+      await tabAte(a => a.sel === alvo, 30);
+      await page.keyboard.press('Space'); await idle();
+      const depois = await ativo();
+      assert.notEqual(depois.tag, 'BODY', 'depois de marcar a caixa o foco foi para <body> (tabela redesenhada)');
+      await tabAte(a => a.act === 'faturar', 60); await page.keyboard.press('Enter'); await page.waitForSelector(modalTopo);
+      await tabAte(a => a.inModal && a.txt === 'Emitir', 60); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelectorAll('.modal-bg').length >= 2);
+      await tabAte(a => a.inModal && a.txt === 'Emitir', 10); await page.keyboard.press('Enter');
+      await esperaToast(/emitid/);
+    });
+    await fecharModais();
+
+    // ---------- feedback: cada gravação mostra toast ----------
+    await check('Feedback: cada gravação mostra toast', async () => {
+      const falhas = [];
+      const tenta = async (nome, fn, re) => { try { await toasts(); await fn(); await esperaToast(re); } catch (e) { falhas.push(`${nome}: ${e.message.slice(0, 80)}`); } await fecharModais(); };
+      await tenta('paciente', async () => {
+        await page.click('#btn-new-pac'); await page.fill(`${modalTopo} input[name=nome]`, 'Paciente Toast');
+        await page.locator(`${modalTopo} footer button.primary`).click();
+      }, /Paciente guardado/);
+      await tenta('tratamento', async () => {
+        await nav('#/paciente/2/tratamentos'); await page.click('#tr-new');
+        await page.fill(`${modalTopo} input[name=descricao]`, 'Consulta de teste'); await page.fill(`${modalTopo} input[name=preco]`, '20');
+        await page.locator(`${modalTopo} footer button.primary`).click();
+      }, /Tratamento guardado/);
+      await tenta('anamnese', async () => { await nav('#/paciente/2/anamnese'); await page.fill('textarea[name=alergias]', 'Látex'); await page.click('#an-save'); }, /Anamnese guardada/);
+      await tenta('nota clínica', async () => { await nav('#/paciente/2/notas'); await page.fill('#nt-txt', 'Nota de teste'); await page.click('#nt-add'); }, /Nota adicionada/);
+      await tenta('configuração', async () => { await nav('#/config'); await page.locator('#cf-body button.primary').first().click(); }, /guardad/i);
+      assert.equal(falhas.length, 0, falhas.join(' | '));
+      return 'marcação, FR, perio (acima) + paciente, tratamento, anamnese, nota, configuração';
+    });
+
+    // ---------- caminhos com guardas (duplo clique, prefill, Esc, feriado, menus, Ctrl+S) ----------
+    // conta os pedidos método+URL até se chamar a função devolvida
+    const conta = (metodo, re) => { let n = 0; const f = r => { if (r.method() === metodo && re.test(r.url())) n++; }; page.on('request', f); return () => { page.off('request', f); return n; }; };
+
+    await check('Robustez: duplo clique em Guardar exame (perio) → 1 POST', async () => {
+      await nav('#/paciente/3/perio'); await page.selectOption('#pe-sel', 'novo'); await idle();
+      assert.match(await page.locator('#pe-save').innerText(), /Guardar exame/);
+      await page.locator('#pe-grid input[data-k="ps"]').first().fill('4');
+      const fim = conta('POST', /\/api\/pacientes\/3\/perio$/);
+      await page.dblclick('#pe-save'); await esperaToast(/Exame guardado/); await idle();
+      const n = fim(); assert.equal(n, 1, `${n} POST`); return '1 POST';
+    });
+
+    await check('Eficiência: Nova marcação na consulta já traz o paciente (botão e Alt+N)', async () => {
+      const m = (await page.evaluate(() => GET(`agenda?de=${isoDate()}&ate=${addDays(isoDate(), 7)}`)))[0];
+      assert.ok(m, 'sem marcações na semana'); await nav('#/consulta/' + m.id);
+      const vistos = [];
+      for (const [modo, abrir] of [['botão', () => page.click('#btn-new-marc')], ['Alt+N', () => page.keyboard.press('Alt+N')]]) {
+        await fecharModais(); await abrir(); await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
+        const [nome, id] = await page.evaluate(s => [document.querySelector(s + ' [data-pac="paciente_id"]').value, document.querySelector(s + ' input[name="paciente_id"]').value], modalTopo);
+        assert.equal(nome, m.paciente_nome, `${modo}: paciente "${nome}"`); assert.equal(Number(id), m.paciente_id, `${modo}: paciente_id ${id}`);
+        vistos.push(modo); await page.keyboard.press('Escape');
+      }
+      await fecharModais(); return `${vistos.join(' e ')} com ${m.paciente_nome}`;
+    });
+
+    // ---------- consulta → cobrar (spec §7–8) ----------
+    // uma consulta de hoje ainda sem atos, com n atos feitos agora; a impressão fica contada em window.__prints
+    const consultaComAtos = (n = 1) => page.evaluate(async n => {
+      window.__prints = 0; const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { configurable: true, get() { const w = d.get.call(this); if (w && this.id === 'doc-print') w.print = () => { window.__prints++; }; return w; } });
+      const m = (await GET('dashboard')).hoje.find(x => x.estado_categoria === 'OUTRAS' && x.cobranca?.estado === 'sem_atos');
+      if (!m) return null;
+      for (const s of L().servicos.filter(s => s.ativo && s.preco > 0 && !s.iva).slice(0, n)) await POST('t/tratamentos', { paciente_id: m.paciente_id, medico_id: m.medico_id, servico_id: s.id, descricao: s.nome,
+        preco: s.preco, iva: s.iva, iva_id: s.iva_id, estado: 'realizado', data: isoDate(), marcacao_id: m.id });
+      return m;
+    }, n);
+    const cobranca = mid => page.evaluate(mid => GET(`consultas/${mid}/cobranca`), mid);
+    const tituloModal = () => page.locator(`${modalTopo} header h2`).innerText();
+    await check('Eficiência: cobrar consulta paga em numerário ≤ 3 ações depois de abrir', async () => {
+      await fecharModais(); const m = await consultaComAtos(2); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/consulta/' + m.id);
+      assert.match(await page.locator('#cs-fat').innerText(), /^Cobrar \d+,\d\d\s€$/, 'botão principal com o valor');
+      await page.click('#cs-fat'); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.equal((await ativo()).txt, 'Numerário', 'foco inicial no 1.º meio de pagamento');
+      let n = 0;
+      await page.click(`${modalTopo} [data-meio="Numerário"]`); n++;
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).innerText(), 'Emitir e imprimir');
+      await page.keyboard.press('Enter'); n++;
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      const c = await cobranca(m.id);
+      assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos.length, 1); assert.equal(c.documentos[0].tipo, 'FR');
+      await page.waitForFunction(() => window.__prints >= 1, null, { timeout: 5000 }).catch(() => {});
+      assert.equal(await page.evaluate(() => window.__prints), 1, 'imprimiu 1 vez sem pedir');
+      await page.keyboard.press('Enter'); await idle(); // Feito
+      assert.equal(await page.locator('.modal-bg').count(), 0, 'Enter em "Feito" fecha');
+      assert.equal(await page.locator('.badge.est').innerText(), 'Concluída'); assert.equal(await page.locator('#cs-fat').count(), 0);
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      assert.ok(n <= 3, `${n} ações`); return `${n} ações (Numerário, Enter) → ${c.documentos[0].numero}, consulta Concluída`;
+    });
+    await check('Teclado: cobrar a partir do Início só com Enter (troco calculado)', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/inicio');
+      const linha = page.locator('#view tr', { hasText: m.paciente_nome }).first();
+      assert.match(await linha.innerText(), /Por cobrar/, 'estado visível na lista de hoje');
+      assert.match(await page.locator('#in-cobrar').innerText(), new RegExp(m.paciente_nome), 'cartão "Por cobrar"');
+      await linha.locator('[data-cobrar]').focus(); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} #cb`);
+      await page.keyboard.press('Enter'); // Numerário: fica o valor em falta, selecionado
+      const total = Number(await page.evaluate(() => document.activeElement.value));
+      await page.keyboard.type(String(total + 20));
+      assert.match(await page.locator(`${modalTopo} #cb-saldo`).innerText(), /Troco\s+20,00\s€/);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      const d = await page.evaluate(async mid => GET('documentos/' + (await GET(`consultas/${mid}/cobranca`)).documentos[0].id), m.id);
+      assert.deepEqual(d.pagamentos.map(x => [x.mecanismo, x.valor]), [['NU', total]], 'o troco não entra no documento');
+      await page.keyboard.press('Enter'); await idle();
+      assert.match(await page.locator('#view tr', { hasText: m.paciente_nome }).first().innerText(), /Cobrada/);
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `Enter, Enter, valor, Enter, Enter → ${d.numero}`;
+    });
+    await check('Cobrar: oferta "Outro" sem nota → erro junto ao campo; campos com nome; regista sem documento', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/agenda'); await page.evaluate(mid => cobrarConsulta(mid), m.id); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + m.paciente_nome));
+      await page.locator(`${modalTopo} [data-of]`).first().check();
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).innerText(), 'Registar oferta');
+      assert.ok(await page.locator(`${modalTopo} #cb-pagar`).isHidden(), 'sem nada a pagar não se pedem pagamentos');
+      await page.selectOption(`${modalTopo} [data-mot]`, 'outro');
+      const semNome = await page.evaluate(s => [...document.querySelectorAll(s + ' input, ' + s + ' select, ' + s + ' button')].filter(e => e.getClientRects().length &&
+        !(e.getAttribute('aria-label') || e.labels?.length || e.textContent.trim() || e.title)).map(e => e.outerHTML.slice(0, 60)), modalTopo);
+      assert.deepEqual(semNome, [], 'campos sem nome acessível');
+      await page.keyboard.press('Enter');
+      const er = await page.evaluate(() => { const a = document.activeElement; return { inv: a.getAttribute('aria-invalid'), msg: document.getElementById(a.getAttribute('aria-describedby'))?.textContent, txt: 'txt' in a.dataset }; });
+      assert.deepEqual(er, { inv: 'true', msg: 'Escreva o motivo da oferta', txt: true });
+      await page.keyboard.type('paciente antigo'); await page.keyboard.press('Enter');
+      await esperaToast(/Oferta registada/); await idle();
+      const c = await cobranca(m.id);
+      assert.equal(c.estado, 'oferta'); assert.equal(c.documentos.length, 0);
+      await nav('#/listagens/ofertas'); await page.click('#ls-go'); await idle();
+      assert.match(await page.locator('#ls-res').innerText(), new RegExp(m.paciente_nome));
+      return '"Escreva o motivo da oferta" no campo; oferta no relatório';
+    });
+    await check('Consulta: "Concluída" por cobrar → diz o que falta e fica em Início › Por cobrar', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      await nav('#/consulta/' + m.id); await toasts();
+      aceita409 = true; await page.locator('.steps button', { hasText: 'Concluída' }).click();
+      const t = await esperaToast(/Falta cobrar \d+,\d\d\s€/); await idle(); aceita409 = false;
+      assert.notEqual(await page.locator('.badge.est').innerText(), 'Concluída');
+      await nav('#/agenda');
+      assert.match(await page.locator(`.ev[data-id="${m.id}"]`).innerText(), /por cobrar/, 'estado na marcação da agenda');
+      await nav('#/inicio');
+      assert.match(await page.locator('#in-cobrar').innerText(), new RegExp(m.paciente_nome));
+      return `"${t.t.slice(0, 60)}…"`;
+    });
+
+    await check('Início › Por cobrar: ato feito fora de uma marcação tem "Cobrar" e cobra-se na mesma janela', async () => {
+      await fecharModais();
+      const p = await page.evaluate(async () => {
+        const p = (await GET('pacientes?limit=1&ativos=1'))[0], s = L().servicos.find(s => s.ativo && s.preco > 0 && !s.iva);
+        await POST('t/tratamentos', { paciente_id: p.id, medico_id: L().medicos.find(m => m.ativo).id, servico_id: s.id, descricao: s.nome, preco: s.preco, iva: 0, estado: 'realizado', data: isoDate() });
+        return { id: p.id, nome: p.nome, preco: s.preco };
+      });
+      await nav('#/agenda'); await nav('#/inicio'); // o teste anterior acabou no Início: sem mudar de rota o cartão não se redesenha
+      const semBotao = await page.locator('#in-cobrar li').evaluateAll(ls => ls.filter(l => !l.querySelector('[data-cobrar]')).length);
+      assert.equal(semBotao, 0, 'todas as linhas do cartão têm "Cobrar"');
+      const linha = page.locator('#in-cobrar li', { hasText: p.nome }).first();
+      const bt = linha.locator(`[data-cobrar="p${p.id}:${await page.evaluate(() => isoDate())}"]`);
+      assert.equal(await bt.count(), 1, 'botão do ato sem marcação');
+      assert.match(await bt.getAttribute('aria-label'), new RegExp('^Cobrar ' + p.nome));
+      await bt.focus(); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} #cb`);
+      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + p.nome));
+      assert.match(await page.locator(`${modalTopo} #cb p`).first().innerText(), /atos registados na ficha/);
+      assert.equal(await page.locator(`${modalTopo} footer button`, { hasText: 'Sem cobrança' }).count(), 0, 'sem marcação não há "Sem cobrança…"');
+      await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); // Numerário pelo total; emitir
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      const c = await page.evaluate(pid => GET(`pacientes/${pid}/cobranca?data=${isoDate()}`), p.id);
+      assert.equal(c.estado, 'cobrada'); assert.equal(c.documentos[0].tipo, 'FR'); assert.equal(c.documentos[0].total, p.preco);
+      assert.equal(await page.locator(`#in-cobrar [data-cobrar^="p${p.id}:"]`).count(), 0, 'saiu do cartão');
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `Enter, Enter, Enter → ${c.documentos[0].numero}`;
+    });
+    await check('Terceiro pagador: "Cobrar" mostra as duas partes numa linha; "A faturar a entidades" emite uma fatura à entidade', async () => {
+      await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
+      const ent = await page.evaluate(async pid => {
+        const e = await POST('t/entidades', { nome: 'Seguradora e2e', nif: '500000000', morada: 'Av. da Liberdade, 1', cod_postal: '1250-001', localidade: 'Lisboa', comparticipacao_pct: 70, ativo: 1 });
+        await PUT('t/pacientes/' + pid, { entidade_id: e.id }); await refreshLookups();
+        return e;
+      }, m.paciente_id);
+      const c = await cobranca(m.id);
+      assert.ok(c.comparticipacao > 0 && Math.abs(c.total + c.comparticipacao - c.linhas[0].preco) < 0.005, 'paciente + entidade = preço');
+      const eur = v => v.toFixed(2).replace('.', ',');
+      await nav('#/inicio'); await page.evaluate(mid => cobrarConsulta(mid), m.id); await page.waitForSelector(`${modalTopo} #cb`);
+      const linhasAntes = await page.locator(`${modalTopo} #cb-totais > div`).count();
+      assert.equal((await page.locator(`${modalTopo} #cb-partes`).innerText()).replace(/\s+/g, ' '), `Paciente ${eur(c.total)} € · Seguradora e2e ${eur(c.comparticipacao)} €`);
+      assert.equal(linhasAntes, 2, 'a janela ganha uma só linha (as partes) além de "A pagar"');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal');
+      await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      await nav('#/listagens/faturar-entidade');
+      await page.selectOption('#ls-f [name=entidade_id]', String(ent.id)); await page.click('#ls-go'); await idle();
+      const txt = await page.locator('#ls-res').innerText();
+      assert.match(txt, new RegExp(eur(c.comparticipacao))); assert.ok(!txt.includes(m.paciente_nome), 'paciente só pelo n.º de processo');
+      await page.locator('#ls-faturar').focus(); await page.keyboard.press('Enter');
+      await page.waitForSelector(`${modalTopo} footer button.primary`); await page.click(`${modalTopo} footer button.primary`);
+      const t = await esperaToast(/Emitida a FT /); await idle();
+      assert.match(await page.locator('#ls-res').innerText(), /Sem resultados/, 'os atos ficam faturados');
+      const d = await page.evaluate(async n => (await GET('documentos')).find(x => x.numero === n), t.t.replace('Emitida a ', '').trim());
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      return `"Paciente ${eur(c.total)} € · Seguradora e2e ${eur(c.comparticipacao)} €" → ${d ? d.numero : t.t}`;
+    });
+
+    await check('Agenda: Esc durante o arrasto (foco fora da grelha) cancela', async () => {
+      await nav('#/inicio'); await page.evaluate(() => { AG.mode = 'dia'; AG.date = isoDate(); }); await nav('#/agenda');
+      const ev = page.locator('#ag-body .ev').first(); await ev.scrollIntoViewIfNeeded();
+      const id = Number(await ev.getAttribute('data-id'));
+      const antes = await page.evaluate(id => GET('marcacoes/' + id), id);
+      const b = await ev.boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + 5); await page.mouse.down();
+      for (let i = 1; i <= 4; i++) await page.mouse.move(b.x + b.width / 2, b.y + 5 + i * 15);
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('Escape'); await page.mouse.up(); await idle();
+      const modais = await page.locator('.modal-bg').count(); await fecharModais();
+      const depois = await page.evaluate(id => GET('marcacoes/' + id), id);
+      assert.equal(modais, 0, 'abriu a confirmação de remarcar depois do Esc');
+      assert.equal(depois.inicio, antes.inicio, 'a marcação mudou de hora');
+      return 'sem modal, marcação na mesma hora';
+    });
+
+    await check('Agenda: vaga num feriado avisa antes de abrir Nova marcação', async () => {
+      const dia = await page.evaluate(() => addDays(isoDate(), 30));
+      const { id } = await page.evaluate(d => POST('t/feriados', { nome: 'Feriado e2e', data: d, fixo: 0, ativo: 1 }), dia);
+      try {
+        await nav('#/inicio'); await page.evaluate(d => { AG.feriados = {}; AG.mode = 'dia'; AG.date = d; }, dia); await nav('#/agenda');
+        await page.locator('.col').first().locator('.slot[data-t="10:00"]').click(); await page.waitForSelector(modalTopo); await idle();
+        const txt = await page.locator(modalTopo).innerText();
+        assert.match(txt, /feriado \(Feriado e2e\)/, 'o 1.º modal não é o aviso de feriado');
+        assert.equal(await page.locator('[data-pac="paciente_id"]').count(), 0, 'o formulário abriu antes do aviso');
+        await page.locator(`${modalTopo} footer button.primary`).click(); await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
+        return '"Marcar mesmo assim?" e só depois o formulário';
+      } finally {
+        await fecharModais(); await page.evaluate(async id => { await DEL('t/feriados/' + id); AG.feriados = {}; AG.date = isoDate(); }, id);
+      }
+    });
+
+    await check('Teclado: menu "Mais ⋯" abre, Esc fecha e devolve o foco, clique fora fecha', async () => {
+      await nav('#/agenda');
+      const sum = page.locator('#view details.mais > summary'), aberto = () => page.evaluate(() => document.querySelector('#view details.mais').open);
+      await sum.click(); assert.ok(await aberto(), 'não abriu');
+      await page.keyboard.press('Escape'); assert.ok(!await aberto(), 'Esc não fechou');
+      assert.ok(await page.evaluate(() => document.activeElement === document.querySelector('#view details.mais > summary')), `foco em ${JSON.stringify(await ativo())}`);
+      await sum.click(); assert.ok(await aberto(), 'não reabriu');
+      await page.click('#ag-title'); assert.ok(!await aberto(), 'clique fora não fechou');
+      return 'abre, Esc → summary, clique fora fecha';
+    });
+
+    await check('Teclado: Ctrl+S nas notas clínicas grava 1 nota', async () => {
+      await nav('#/paciente/2/notas'); await toasts();
+      const antes = (await page.evaluate(() => GET('pacientes/2/notas'))).length;
+      await page.fill('#nt-txt', 'Nota por Ctrl+S');
+      const fim = conta('POST', /\/api\/notas$/);
+      await page.keyboard.press('Control+s'); await page.keyboard.press('Control+s');
+      await esperaToast(/Nota adicionada/); await idle();
+      const n = fim(), depois = (await page.evaluate(() => GET('pacientes/2/notas'))).length;
+      assert.equal(n, 1, `${n} POST`); assert.equal(depois - antes, 1, `${depois - antes} notas novas`);
+      return '1 POST, 1 nota';
+    });
+    await toasts();
+
+    // ---------- faturação certificada e SAF-T (admin) ----------
+    await check('Fiscal: erro do servidor fica por baixo do campo e o campo mantém o foco', async () => {
+      await nav('#/config/fiscal'); await page.waitForSelector('#fc-novaserie'); await toasts();
+      aceita400 = true;
+      await page.fill('#fc-cert', '99999'); await page.keyboard.press('Tab'); await page.waitForSelector('.fc-erro:not(:empty)'); await idle();
+      aceita400 = false;
+      const r = await page.evaluate(() => ({ msg: document.querySelector('.fc-erro').textContent, foco: document.activeElement.id, inval: document.activeElement.getAttribute('aria-invalid') }));
+      assert.match(r.msg, /certificado inválido/); assert.equal(r.foco, 'fc-cert'); assert.equal(r.inval, 'true');
+      await page.fill('#fc-cert', '9999'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/); await idle();
+      assert.equal(await page.evaluate(() => document.querySelector('.fc-erro').textContent), '', 'o erro não saiu depois de corrigir');
+      return r.msg.slice(0, 40);
+    });
+    await check('Fiscal: lista do que falta é viva; "Entrar em produção" só com tudo feito (só teclado)', async () => {
+      const falta = () => page.$$eval('.fc-check .badge.danger', l => l.length);
+      const antes = await falta();
+      assert.ok(await page.isDisabled('#fc-producao'), 'botão ativo com pontos em falta');
+      // "Resolver" leva o foco ao campo
+      await page.focus('.fc-check a[href="#fc-pnif"]'); await page.keyboard.press('Enter');
+      assert.equal((await ativo()).id, 'fc-pnif');
+      await page.keyboard.type('123456789'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/);
+      await page.keyboard.type('Produtor de Teste, Lda.'); await page.keyboard.press('Tab'); await esperaToast(/Guardado/); await idle();
+      // nova série: propõe o ano e os tipos em falta; Enter no botão cria
+      await page.focus('#fc-novaserie'); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} input[name=identificador]`);
+      assert.equal(await page.inputValue(`${modalTopo} input[name=identificador]`), String(new Date().getFullYear()));
+      await tabAte(a => a.inModal && a.txt === 'Criar', 20); await page.keyboard.press('Enter'); await esperaToast(/séries criadas/); await idle();
+      const cods = await page.$$eval('[data-cod]', l => l.map(i => i.id));
+      assert.ok(cods.length >= 5, `${cods.length} séries à espera de código`);
+      // formato validado pelo servidor ao sair do campo; código de teste "AA" recusado em produção
+      aceita400 = true;
+      await page.fill('#' + cods[0], 'abc'); await page.keyboard.press('Tab'); await page.waitForSelector('#fc-series .fc-erro:not(:empty)'); await idle();
+      assert.match(await page.innerText('#fc-series .fc-erro'), /Código de validação inválido/);
+      await page.fill('#' + cods[0], 'AABCDFGH'); await page.keyboard.press('Tab'); await idle();
+      assert.match(await page.innerText('#fc-series .fc-erro'), /Código de teste/);
+      aceita400 = false;
+      for (const [k, id] of cods.entries()) { await page.fill('#' + id, 'BCDFGHJ' + (k + 2)); await page.keyboard.press('Tab'); await esperaToast(/Código guardado/); await idle(); }
+      assert.equal(await falta(), 0, 'ainda há pontos em falta'); assert.ok(!(await page.isDisabled('#fc-producao')), 'botão desativado com tudo feito');
+      // confirmação séria: sem o visto não avança (não se entra em produção: os outros fluxos emitem em preparação)
+      await page.click('#fc-producao'); await page.waitForSelector(`${modalTopo} #fc-sei`);
+      assert.match(await page.innerText(modalTopo), /Não há volta atrás/i);
+      await page.click(`${modalTopo} footer button.danger`); await esperaToast(/não há volta atrás/);
+      await page.keyboard.press('Escape'); await page.waitForSelector('.modal-bg', { state: 'detached' });
+      assert.equal(await page.evaluate(async () => (await GET('fiscal/estado')).ambiente), 'preparacao');
+      const n = await page.evaluate(() => [...document.querySelectorAll('#cf-body button, #cf-body a, #cf-body input, #cf-body select, #cf-body textarea')].filter(e => e.getClientRects().length).length);
+      assert.ok(n <= 25, `${n} controlos visíveis`);
+      return `${antes} em falta → 0; ${n} controlos`;
+    });
+    await check('SAF-T: mês anterior por omissão; erro legível; erros bloqueiam "Exportar", avisos não; descarrega', async () => {
+      // a rota é de outra faixa: aqui o servidor é simulado
+      let resp = { status: 400, json: { erro: 'O mês pedido ainda não tem documentos' } };
+      await page.route('**/api/saft/verificar*', r => r.fulfill(resp));
+      await page.route(/\/api\/saft\?/, r => r.fulfill({ status: 200, contentType: 'application/xml', headers: { 'Content-Disposition': 'attachment; filename="SAFT-PT_teste.xml"' }, body: '<AuditFile/>' }));
+      try {
+        await nav('#/saft'); await page.waitForSelector('#sf-verificar'); await toasts();
+        const ant = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+        assert.deepEqual([await page.inputValue('#sf-mes'), await page.inputValue('#sf-ano')], [String(ant.getMonth() + 1), String(ant.getFullYear())]);
+        assert.match(await page.innerText('#sf-prazo'), /Enviar à AT até dia 5 de \p{L}+.*(faltam \d+ dias?|termina hoje|terminou há \d+ dias?)/u);
+        assert.ok(await page.isDisabled('#sf-exportar'), 'exporta sem verificar');
+        aceita400 = true; await page.click('#sf-verificar'); await page.waitForSelector('#sf-res .alert.danger'); aceita400 = false;
+        assert.match(await page.innerText('#sf-res'), /Não foi possível verificar\. O mês pedido ainda não tem documentos/);
+        const resumo = { faturas: 41, notas_credito: 2, recibos: 37, orcamentos: 5, total_credito: 4312.5, total_debito: 120 };
+        resp = { json: { ok: false, resumo, problemas: [{ nivel: 'erro', texto: 'Falta o código postal da clínica.' }, { nivel: 'aviso', texto: '2 clientes sem país.' }] } };
+        await page.click('#sf-verificar'); await page.waitForSelector('#sf-res .facts');
+        assert.match(await page.innerText('#sf-res'), /Falta o código postal[\s\S]*Corrija o erro para poder exportar/); assert.ok(await page.isDisabled('#sf-exportar'), 'exporta com erros');
+        resp = { json: { ok: true, resumo, problemas: [{ nivel: 'aviso', texto: '2 clientes sem país.' }] } };
+        await page.focus('#sf-verificar'); await page.keyboard.press('Enter'); await page.waitForSelector('#sf-exportar:not([disabled])');
+        assert.equal((await ativo()).id, 'sf-exportar', 'o foco não passou para Exportar');
+        const [dl] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]); await esperaToast(/SAF-T exportado/);
+        await page.selectOption('#sf-mes', String(new Date().getMonth() + 1));
+        assert.ok(await page.isDisabled('#sf-exportar'), 'mudar o mês não obriga a verificar outra vez');
+        return dl.suggestedFilename();
+      } finally { aceita400 = false; await page.unroute('**/api/saft/verificar*'); await page.unroute(/\/api\/saft\?/); }
+    });
+    await toasts();
+
+    // ---------- varrimento de rotas ----------
+    const extra = [];
+    await nav('#/config'); extra.push(...(await page.$$eval('[data-s]', l => l.map(b => '#/config/' + b.dataset.s))).filter(h => h !== '#/config/clinica'));
+    await nav('#/listagens'); extra.push(...(await page.$$eval('a[href^="#/listagens/"]', l => l.map(a => a.getAttribute('href')))));
+    const marc = await page.evaluate(() => GET(`agenda?de=${isoDate()}&ate=${addDays(isoDate(), 7)}`));
+    const consulta = marc[0] ? ['#/consulta/' + marc[0].id] : [];
+    const fichas = FICHA_TABS.map(t => `#/paciente/1/${t}`);
+    const todas = [...ROTAS, ...consulta, ...fichas, ...new Set(extra)];
+
+    const sondas = { cru: [], ids: [], nomes: [], icones: [], imgs: [], contraste: [] };
+    const sonda = () => page.evaluate(() => {
+      const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+      const root = document.querySelector('#app');
+      const texto = root.innerText + ' ' + [...document.querySelectorAll('.modal-bg')].map(m => m.innerText).join(' ')
+        + ' ' + [...root.querySelectorAll('input:not([type=hidden]), textarea')].map(i => i.value).join(' ');
+      const cru = (texto.match(/\b(undefined|null|NaN)\b|\[object Object\]/g) || []);
+      const ids = {}; for (const e of document.querySelectorAll('[id]')) ids[e.id] = (ids[e.id] || 0) + 1;
+      const dup = Object.entries(ids).filter(([, n]) => n > 1).map(([k]) => k);
+      const desc = e => `${e.tagName.toLowerCase()}${e.name ? '[name=' + e.name + ']' : ''}${e.id ? '#' + e.id : ''}`;
+      const nomes = [...document.querySelectorAll('#app input:not([type=hidden]), #app select, #app textarea, .modal-bg input:not([type=hidden]), .modal-bg select, .modal-bg textarea')]
+        .filter(vis).filter(e => !(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || (e.labels && e.labels.length) || e.title || e.placeholder)).map(desc);
+      const icones = [...document.querySelectorAll('button, a.btn')].filter(vis).filter(b => !b.textContent.trim() && b.querySelector('svg') && !b.getAttribute('aria-label') && !b.getAttribute('aria-labelledby')).map(b => b.outerHTML.slice(0, 60));
+      const imgs = [...document.querySelectorAll('img')].filter(i => !i.hasAttribute('alt')).map(i => i.src.slice(0, 40));
+      // contraste
+      const parse = c => {
+        let m = c.match(/^rgba?\(([^)]+)\)/); if (m) { const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 }; }
+        m = c.match(/^color\(srgb ([^)]+)\)/); if (m) { const p = m[1].split(/[\s/]+/).filter(Boolean).map(Number); return { r: p[0] * 255, g: p[1] * 255, b: p[2] * 255, a: p[3] ?? 1 }; }
+        return null;
+      };
+      const mix = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
+      const fundo = el => { const cam = []; for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a > 0) { cam.push(c); if (c.a >= 1) break; } } return cam.reverse().reduce((b, c) => mix(c, b), { r: 255, g: 255, b: 255, a: 1 }); };
+      const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+      const razao = el => { const bg = fundo(el); const fg = mix(parse(getComputedStyle(el).color) || { r: 0, g: 0, b: 0, a: 1 }, bg); const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
+      const alvos = [document.body, ...[...document.querySelectorAll('#view td, #view p, button:not(:disabled), a.btn')].filter(vis).filter(e => e.innerText.trim()).slice(0, 300)];
+      const contraste = alvos.map(e => ({ r: razao(e), d: (e === document.body ? 'body' : `${e.tagName.toLowerCase()}.${String(e.className).split(' ')[0]} "${e.innerText.trim().slice(0, 20)}"`) })).filter(x => x.r < 4.5).map(x => `${x.d} ${x.r.toFixed(2)}`);
+      return { cru: cru.length ? [...new Set(cru)].join(',') : '', dup, nomes, icones, imgs, contraste };
+    });
+
+    const tempos = [], lentas = [];
+    for (const h of todas) {
+      await fecharModais(); rotaAtual = h;
+      const t0 = Date.now(); await nav(h); const ms = Date.now() - t0;
+      tempos.push(ms); if (ms >= 1000) lentas.push(`${h} ${ms}ms`);
+      const s = await sonda();
+      if (s.cru) sondas.cru.push(`${h}: ${s.cru}`);
+      if (s.dup.length) sondas.ids.push(`${h}: ${s.dup.join(',')}`);
+      if (s.nomes.length) sondas.nomes.push(`${h}: ${s.nomes.length} (${s.nomes.slice(0, 3).join(' ')})`);
+      if (s.icones.length) sondas.icones.push(`${h}: ${s.icones[0]}`);
+      if (s.imgs.length) sondas.imgs.push(`${h}: ${s.imgs.join(',')}`);
+      for (const c of s.contraste) if (!sondas.contraste.some(x => x.split(' "')[0].endsWith(c.split(' "')[0]))) sondas.contraste.push(`${h}: ${c}`); // um exemplo por classe
+    }
+    // modais principais também
+    for (const [nome, abrir] of [['modal Nova marcação', () => page.click('#btn-new-marc')], ['modal Novo paciente', () => page.click('#btn-new-pac')]]) {
+      await fecharModais(); await nav('#/inicio'); await abrir(); await page.waitForSelector(modalTopo); await idle();
+      const s = await sonda();
+      if (s.cru) sondas.cru.push(`${nome}: ${s.cru}`);
+      if (s.nomes.length) sondas.nomes.push(`${nome}: ${s.nomes.length} (${s.nomes.slice(0, 3).join(' ')})`);
+      if (s.dup.length) sondas.ids.push(`${nome}: ${s.dup.join(',')}`);
+    }
+    await fecharModais();
+    const n = todas.length;
+    const totalNomes = sondas.nomes.reduce((s, x) => s + Number(x.split(': ')[1].split(' ')[0]), 0);
+    await check(`Feedback: sem "undefined/null/NaN/[object Object]" (${n} ecrãs)`, () => { assert.equal(sondas.cru.length, 0, sondas.cru.join(' | ')); });
+    await check('Acessibilidade: sem ids duplicados', () => { assert.equal(sondas.ids.length, 0, sondas.ids.join(' | ')); });
+    await check('Acessibilidade: campos com nome acessível', () => { assert.equal(sondas.nomes.length, 0, `${totalNomes} campos sem nome em ${sondas.nomes.length} ecrãs: ${sondas.nomes.slice(0, 3).join(' | ')}`); });
+    await check('Acessibilidade: botões só com ícone têm aria-label', () => { assert.equal(sondas.icones.length, 0, sondas.icones.slice(0, 3).join(' | ')); });
+    await check('Acessibilidade: imagens com alt', () => { assert.equal(sondas.imgs.length, 0, sondas.imgs.join(' | ')); });
+    await check('Acessibilidade: contraste ≥ 4,5:1', () => { assert.equal(sondas.contraste.length, 0, sondas.contraste.join(' | ')); });
+    await check('Desempenho: cada rota principal < 1 s', () => { assert.equal(lentas.length, 0, lentas.join(', ')); return `máx. ${Math.max(...tempos)} ms em ${n} ecrãs`; });
+
+    // ---------- responsivo ----------
+    for (const [w, hh] of [[1024, 768], [1366, 768]]) {
+      await check(`Responsivo: sem scroll horizontal a ${w}×${hh}`, async () => {
+        await page.setViewportSize({ width: w, height: hh }); const maus = [];
+        for (const h of [...ROTAS, '#/paciente/1/resumo', '#/paciente/1/perio', '#/paciente/1/odontograma']) {
+          await nav(h);
+          const r = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth]);
+          if (Math.max(...r) > 1) maus.push(`${h} +${Math.max(...r)}px`);
+        }
+        assert.equal(maus.length, 0, maus.join(', '));
+      });
+    }
+    await check('Responsivo: alvos de toque ≥ 32px (tablet)', async () => {
+      // ecrã tátil (pointer: coarse), como num tablet: é aí que as regras de toque do app.css se aplicam
+      const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      assert.ok(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), 'emulação de toque ativa');
+      await page.setViewportSize({ width: 1024, height: 768 }); const maus = []; let total = 0;
+      for (const h of ['#/inicio', '#/agenda', '#/pacientes', '#/paciente/1/tratamentos', '#/faturacao']) {
+        await nav(h);
+        const r = await page.evaluate(() => [...document.querySelectorAll('#app button, #app a, #app input:not([type=hidden]):not([type=checkbox]), #app select')]
+          .map(e => [e, e.getBoundingClientRect()]).filter(([, b]) => b.width > 0 && b.height > 0)
+          .map(([e, b]) => ({ ok: b.height >= 32 && b.width >= 32, d: `${e.tagName.toLowerCase()} "${(e.innerText || e.name || '').trim().slice(0, 14)}" ${Math.round(b.width)}×${Math.round(b.height)}` })));
+        total += r.length; maus.push(...r.filter(x => !x.ok).map(x => `${h} ${x.d}`));
+      }
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false }); await cdp.detach();
+      assert.equal(maus.length, 0, `${maus.length}/${total} alvos pequenos, ex.: ${maus.slice(0, 3).join(' | ')}`);
+    });
+    await check('Faixa global: a 1024×768 cabe numa linha, não cria scroll horizontal e fica presa ao topo', async () => {
+      await page.setViewportSize({ width: 1024, height: 768 }); await nav('#/faturacao');
+      const f = await page.evaluate(() => { const m = document.querySelector('#main'), e = document.querySelector('#faixa'), s = e.querySelector('[role=status]'); m.scrollTop = 200;
+        const b = e.getBoundingClientRect(), t = document.querySelector('#topbar').getBoundingClientRect(); m.scrollTop = 0;
+        return { extra: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth), h: b.height, top: b.top, ttop: t.top, cortado: s.scrollWidth > s.clientWidth }; });
+      assert.ok(f.extra <= 1, `scroll horizontal de ${f.extra}px`); assert.ok(f.h <= 30, `${f.h}px de altura`); assert.ok(!f.cortado, 'o texto fica cortado');
+      assert.equal(f.top, 0, 'a faixa não fica presa ao topo ao deslocar'); assert.equal(f.ttop, f.h, 'a barra de topo fica por baixo da faixa');
+      return `${f.h}px, sem scroll horizontal`;
+    });
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    // ---------- atribuição médico↔paciente (sessões próprias: a do admin fica intacta) ----------
+    // sessão noutro contexto do browser; erros = consola/pageerror dessa sessão (os 403 ficam à parte)
+    const sessao = async login => {
+      const c = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'pt-PT' });
+      const pg = await c.newPage(); const s = { c, pg, erros: [], r403: [], logado: false };
+      pg.on('pageerror', e => s.erros.push('pageerror ' + e.message));
+      pg.on('console', m => {
+        if (m.type() !== 'error') return;
+        if (/status of 403/.test(m.text())) return s.r403.push(m.location()?.url || '');
+        if (!s.logado && /401/.test(m.text())) return;
+        s.erros.push(m.text());
+      });
+      let pend = 0; pg.on('request', () => pend++); pg.on('requestfinished', () => pend--); pg.on('requestfailed', () => pend--);
+      s.idle = async () => { for (let calmo = 0, i = 0; calmo < 3 && i < 100; i++) { await pg.waitForTimeout(50); calmo = pend <= 0 ? calmo + 1 : 0; } };
+      s.nav = async h => { await pg.evaluate(h => { location.hash = h; }, h); await s.idle(); };
+      await pg.goto(base + '/');
+      await pg.fill('#login-form input[name=login]', login); await pg.fill('#login-form input[name=password]', login);
+      await pg.press('#login-form input[name=password]', 'Enter');
+      await pg.waitForSelector('#app:not(.hidden)'); s.logado = true; await s.idle();
+      return s;
+    };
+    const rec = await sessao('rececao'), ana = await sessao('ana');
+    try {
+      const anaMed = await ana.pg.evaluate(() => App.user.medico_id);
+      const daAna = await ana.pg.evaluate(() => GET('pacientes?limit=1000&ativos=0'));
+      const idsAna = new Set(daAna.map(p => p.id));
+      // paciente só de outros médicos (escolhido pela API do admin) e um da ana, cada um com uma marcação hoje no horário da ana
+      const alheio = (await page.evaluate(() => GET('pacientes?limit=1000&ativos=1'))).find(p => !idsAna.has(p.id));
+      const meu = daAna.find(p => p.ativo);
+      assert.ok(alheio && meu, 'demo sem paciente alheio ou sem paciente da ana');
+      const [mAlheia, mMinha] = await page.evaluate(async ([a, b, med]) => {
+        const marca = (pid, h, f) => POST('marcacoes', { paciente_id: pid, medico_id: med, inicio: `${isoDate()}T${h}`, fim: `${isoDate()}T${f}`, forcar: true });
+        const r = [await marca(a, '17:00', '17:20'), await marca(b, '17:30', '17:50')];
+        await DEL(`pacientes/${a}/medicos/${med}`); // a marcação com a ana atribuiu-o: retira-se, a marcação fica na agenda dela
+        return r.map(x => x.id);
+      }, [alheio.id, meu.id, anaMed]);
+
+      await check('Receção e médico: não veem "Faturação certificada" nem a tab SAF-T', async () => {
+        for (const s of [rec, ana]) {
+          await s.nav('#/config'); assert.ok(!(await s.pg.$$eval('.subnav button', l => l.map(b => b.dataset.s))).includes('fiscal'), 'secção visível');
+          await s.nav('#/faturacao'); assert.ok(!(await s.pg.$$eval('.tabs a', l => l.map(a => a.getAttribute('href')))).includes('#/saft'), 'tab visível');
+          await s.nav('#/config/fiscal'); assert.match(await s.pg.innerText('#cf-body'), /Sem permissão/);
+          await s.nav('#/saft'); assert.match(await s.pg.innerText('#view'), /Só os administradores/);
+          assert.equal(s.erros.length + s.r403.length, 0, 'pedidos recusados ou erros na consola');
+        }
+      });
+      await check('Receção: atribuir 2.º médico com motivo e retirar (ficha)', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        await pg.click('#pf-medicos'); await pg.waitForSelector(`${modalTopo} select[name=medico_id]`);
+        const op = await pg.locator(`${modalTopo} select[name=medico_id] option:not([value=""]):not([value="${anaMed}"])`).first();
+        const [mid, nome] = [await op.getAttribute('value'), (await op.innerText()).trim()]; assert.ok(mid, 'sem 2.º médico');
+        await pg.selectOption(`${modalTopo} select[name=medico_id]`, mid);
+        await pg.fill(`${modalTopo} input[name=motivo]`, 'Ortodontia e2e');
+        await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
+        assert.match(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'não aparece na lista do modal');
+        await pg.keyboard.press('Escape'); await rec.idle();
+        const cab = await pg.locator('#view .card').first().innerText();
+        assert.ok(cab.includes(nome) && cab.includes('Ortodontia e2e'), `cabeçalho sem "${nome} (Ortodontia e2e)": ${cab.slice(0, 200)}`);
+        await pg.click('#pf-medicos'); await pg.waitForSelector('#am-lista');
+        await pg.click(`#am-lista [data-ret="${mid}"]`); await rec.idle();
+        assert.doesNotMatch(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'Retirar não tirou da lista');
+        await pg.keyboard.press('Escape'); await rec.idle();
+        assert.doesNotMatch(await pg.locator('#view .card').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
+        return `${nome} (Ortodontia e2e) atribuído e retirado`;
+      });
+
+      await check('Teclado: modal "Médicos do paciente" prende o foco, tem rótulos, Esc fecha', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        await pg.focus('#pf-medicos'); await pg.keyboard.press('Enter'); await pg.waitForSelector(`${modalTopo} select[name=medico_id]`); await pg.waitForTimeout(60);
+        for (let i = 0; i < 20; i++) { await pg.keyboard.press('Tab'); const a = await ativo(pg); assert.ok(a.inModal, `ao ${i + 1}.º Tab o foco saiu do modal (${a.tag}#${a.id})`); }
+        const semRotulo = await pg.evaluate(s => [...document.querySelectorAll(`${s} input:not([type=hidden]), ${s} select, ${s} button`)]
+          .filter(e => !(e.labels?.length || e.getAttribute('aria-label') || e.textContent.trim())).map(e => e.name || e.outerHTML.slice(0, 40)), modalTopo);
+        assert.deepEqual(semRotulo, [], 'sem rótulo');
+        assert.ok(await pg.evaluate(s => document.querySelector(s + ' [role=dialog]').getAttribute('aria-labelledby'), modalTopo), 'diálogo sem título acessível');
+        await pg.keyboard.press('Escape');
+        assert.equal(await pg.locator('.modal-bg').count(), 0, 'Esc não fechou');
+        assert.equal((await ativo(pg)).id, 'pf-medicos', 'o foco não voltou a "Atribuir…"');
+        return '20 Tabs no modal, campos com rótulo, Esc fecha e devolve o foco';
+      });
+
+      await check('Médico: "Os meus pacientes" lista só os atribuídos', async () => {
+        const { pg } = ana; await ana.nav('#/pacientes');
+        assert.equal(await pg.locator('#view h1').innerText(), 'Os meus pacientes');
+        const api = (await pg.evaluate(() => GET('pacientes?limit=500&ativos=1'))).map(p => p.nome).sort();
+        const ecra = (await pg.locator('#pl-res tbody tr td:nth-child(2) b').allInnerTexts()).sort();
+        assert.deepEqual(ecra, api, 'a lista do ecrã difere da API');
+        assert.ok(!ecra.includes(alheio.nome), `mostra ${alheio.nome}`);
+        return `${ecra.length} pacientes (igual à API), sem ${alheio.nome}`;
+      });
+
+      await check('Médico: Ctrl+K não encontra paciente de outro médico', async () => {
+        const { pg } = ana; await ana.nav('#/inicio');
+        await pg.keyboard.press('Control+k');
+        const resp = pg.waitForResponse(r => /\/api\/pacientes\?limit=15/.test(r.url()));
+        await pg.keyboard.type(alheio.nome); const r = await (await resp).json(); await ana.idle();
+        const nomes = await pg.locator('#topbar .ac-list b').allInnerTexts();
+        await pg.keyboard.press('Escape'); await pg.evaluate(() => { document.querySelector('#global-search').value = ''; });
+        assert.equal(r.length, 0, `a API devolveu ${r.map(p => p.nome).join(', ')}`);
+        assert.ok(!nomes.includes(alheio.nome), 'aparece na lista');
+        return `"${alheio.nome}": 0 resultados`;
+      });
+
+      const aviso = async () => {
+        const { pg } = ana; await pg.waitForSelector('#view h1');
+        const txt = await pg.locator('#view').innerText();
+        assert.match(txt, /não lhe está atribuído/, 'sem aviso amigável: ' + txt.slice(0, 120));
+        assert.doesNotMatch(txt, /Erro \d{3}|Forbidden|undefined|\[object/, 'erro técnico no ecrã');
+        assert.equal(await pg.locator('#view .alert.danger').count(), 0, 'mostrado como erro');
+      };
+      await check('Médico: ficha de paciente não atribuído → aviso amigável (só o 403 esperado)', async () => {
+        ana.r403.length = 0; ana.erros.length = 0;
+        await ana.nav(`#/paciente/${alheio.id}`); await aviso();
+        assert.ok(ana.r403.length >= 1 && ana.r403.every(u => u.includes(`/pacientes/${alheio.id}/`)), `403 inesperados: ${ana.r403.join(', ')}`);
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return `"${await ana.pg.locator('#view h1').innerText()}"`;
+      });
+
+      const evAgenda = async id => { await ana.nav('#/inicio'); await ana.nav('#/agenda'); const ev = ana.pg.locator(`#ag-body .ev[data-id="${id}"]`); await ev.scrollIntoViewIfNeeded(); return ev; };
+      await check('Médico: agenda — marcação de paciente não atribuído não abre a consulta', async () => {
+        ana.r403.length = 0;
+        const ev = await evAgenda(mAlheia); const antes = await ana.pg.evaluate(() => location.hash);
+        await ev.click(); await ana.idle();
+        // na agenda a marcação alheia está esbatida: o clique mostra um aviso com o nome do paciente, sem sair da agenda
+        const t = await ana.pg.locator('#toasts, .toast').last().innerText().catch(() => '');
+        assert.match(t, /não lhe está atribuído/, 'sem aviso: ' + t.slice(0, 120));
+        assert.equal(await ana.pg.evaluate(() => location.hash), antes, 'saiu da agenda');
+        assert.equal(await ana.pg.locator('#view #cs-body, #view .odonto').count(), 0, 'abriu a consulta');
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return 'aviso com o nome, sem abrir a consulta';
+      });
+      await check('Médico: agenda esbate marcações de pacientes não atribuídos', async () => {
+        const ev = await evAgenda(mAlheia);
+        const r = await ev.evaluate(e => ({ op: Number(getComputedStyle(e).opacity), dis: e.getAttribute('aria-disabled') }));
+        assert.ok(r.op < 1 || r.dis === 'true', `marcação com aspeto normal (opacity ${r.op})`);
+      });
+      await check('Médico: agenda — a sua consulta abre', async () => {
+        await (await evAgenda(mMinha)).click(); await ana.idle();
+        assert.equal(await ana.pg.evaluate(() => location.hash), '#/consulta/' + mMinha);
+        assert.match(await ana.pg.locator('#view').innerText(), new RegExp(meu.nome), 'consulta sem o nome do paciente');
+        assert.doesNotMatch(await ana.pg.locator('#view').innerText(), /não lhe está atribuído/);
+        assert.deepEqual(ana.erros, [], 'erros na consola');
+        return meu.nome;
+      });
+
+      await check('Médico: marcar com colega não atribuído → 409 legível no modal', async () => {
+        const { pg } = ana;
+        const colega = await pg.evaluate(async pid => { const p = await GET(`pacientes/${pid}/resumo`); const tem = new Set(p.medicos.map(m => m.medico_id));
+          return L().medicos.find(m => m.ativo && !tem.has(m.id))?.id; }, meu.id);
+        assert.ok(colega, 'sem colega livre');
+        await ana.nav('#/agenda'); await pg.evaluate(([p, m]) => openMarcacao({ paciente: p, medico_id: m, hora: '21:00' }), [{ id: meu.id, nome: meu.nome }, colega]);
+        await pg.waitForSelector(`${modalTopo} select[name=medico_id]`);
+        assert.equal(await pg.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id), 'paciente não pré-preenchido');
+        const resp = pg.waitForResponse(r => /\/api\/marcacoes$/.test(r.url()) && r.request().method() === 'POST');
+        await pg.locator(`${modalTopo} footer button.primary`).click();
+        let st = (await resp).status(); await ana.idle();
+        if (st === 409 && await pg.locator('.modal-bg').count() > 1 && /mesmo assim/.test(await pg.locator(`${modalTopo} footer`).innerText())) { // conflito de horário → forçar
+          const r2 = pg.waitForResponse(r => /\/api\/marcacoes$/.test(r.url()) && r.request().method() === 'POST');
+          await pg.locator(`${modalTopo} footer button.primary`).click(); st = (await r2).status(); await ana.idle();
+        }
+        const txt = (await pg.evaluate(() => [...document.querySelectorAll('.modal-bg, .toast')].map(e => e.innerText).join(' ')));
+        await pg.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove()));
+        assert.equal(st, 409, `estado ${st} (gravou a marcação com um médico sem o paciente)`);
+        assert.match(txt, /não tem este paciente atribuído/, 'mensagem não visível');
+        return '409 com a mensagem no ecrã';
+      });
+      // ---------- faturação: faixa para todos os perfis, quem corrige documentos e o recibo limitado à dívida ----------
+      await check('Faixa global: receção e médico também a veem (sem ligação de administrador)', async () => {
+        for (const s of [rec, ana]) {
+          const f = await s.pg.evaluate(() => { const e = document.querySelector('#faixa'); return { visivel: !e.hidden && e.getBoundingClientRect().height > 0, txt: e.querySelector('[role=status]').textContent, acoes: e.querySelectorAll('a, button').length }; });
+          assert.ok(f.visivel, 'faixa escondida'); assert.match(f.txt, /^Faturação em preparação/); assert.equal(f.acoes, 0, 'ligação de administrador visível');
+        }
+      });
+      const ft = await page.evaluate(pid => POST('documentos', { tipo: 'FT', paciente_id: pid, data: isoDate(), linhas: [{ descricao: 'Consulta de avaliação', qtd: 1, preco: 50, desconto_pct: 0, iva: 0 }] }), meu.id);
+      await check('Documento: o médico não tem "Anular" nem "Nota de crédito"; a receção tem', async () => {
+        const botoes = async pg => { await pg.evaluate(id => verDocumento(id), ft.id); await pg.waitForSelector(`${modalTopo} iframe`);
+          const b = await pg.locator(`${modalTopo} footer button`).allTextContents(); await pg.evaluate(() => document.querySelectorAll('.modal-bg').forEach(m => m.remove())); return b; };
+        const med = await botoes(ana.pg), rc = await botoes(rec.pg);
+        assert.ok(!med.includes('Anular') && !med.includes('Nota de crédito'), `médico: ${med.join(' · ')}`);
+        assert.ok(rc.includes('Anular') && rc.includes('Nota de crédito'), `receção: ${rc.join(' · ')}`);
+        assert.ok(med.includes('Receber pagamento'), 'o médico deixou de poder receber'); return `médico: ${med.join(' · ')}`;
+      });
+      await check('Receber pagamento: limitado ao que está em dívida; o excesso dá erro junto ao campo e aponta para "Receber adiantamento"', async () => {
+        await fecharModais(); await toasts(); let posts = 0;
+        const conta = r => { if (/\/api\/recibos$/.test(r.url()) && r.method() === 'POST') posts++; }; page.on('request', conta);
+        await page.evaluate(id => verDocumento(id), ft.id);
+        await page.locator(`${modalTopo} footer button`, { hasText: 'Receber pagamento' }).click();
+        const valor = page.locator(`${modalTopo} input[name=valor]`); await page.waitForSelector(`${modalTopo} #rc-mais`);
+        assert.equal(await valor.inputValue(), '50.00', 'o valor proposto não é a dívida'); assert.equal(await valor.getAttribute('max'), '50.00', 'o campo não está limitado à dívida');
+        await valor.fill('80'); await page.locator(`${modalTopo} footer button.primary`).click(); await idle();
+        assert.equal(posts, 0, 'o recibo acima da dívida foi enviado ao servidor');
+        assert.equal(await valor.getAttribute('aria-invalid'), 'true');
+        const erro = await page.locator(`${modalTopo} #${await valor.getAttribute('aria-describedby')}`).innerText();
+        assert.match(erro, /em dívida[^]*Receber adiantamento/); assert.equal((await ativo()).name, 'valor', 'o foco não ficou no campo');
+        // sem faturas escolhidas também não há recibo
+        await page.locator(`${modalTopo} [data-rcd]`).uncheck(); await page.locator(`${modalTopo} footer button.primary`).click();
+        assert.match((await esperaToast(/./)).t, /Escolha pelo menos uma fatura/); assert.equal(posts, 0);
+        // dentro da dívida emite
+        await page.locator(`${modalTopo} [data-rcd]`).check(); await valor.fill('20'); await page.locator(`${modalTopo} footer button.primary`).click();
+        await esperaToast(/Recibo .* emitido/); page.off('request', conta); assert.equal(posts, 1);
+        await page.waitForSelector(`${modalTopo} iframe`); await idle(); await fecharModais(); // o recibo emitido abre sozinho: espera por ele antes de fechar tudo
+        // a ligação para o dinheiro a mais abre o adiantamento com o paciente
+        await page.evaluate(d => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d }), ft);
+        await page.click(`${modalTopo} #rc-mais`); await page.waitForSelector(`${modalTopo} select[name=servico_id]`);
+        assert.equal(await page.locator(`${modalTopo} h2`).innerText(), 'Receber adiantamento');
+        assert.equal(await page.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id)); await fecharModais();
+        return `"${erro.slice(0, 70)}…"`;
+      });
+    } finally { await rec.c.close(); await ana.c.close(); }
+
+    // ---------- robustez ----------
+    await check('Robustez: voltar/avançar funciona', async () => {
+      await nav('#/agenda'); await nav('#/pacientes'); await nav('#/paciente/1/tratamentos');
+      await page.goBack(); await idle();
+      assert.equal(await page.evaluate(() => location.hash), '#/pacientes'); await page.waitForSelector('#pl-q', { timeout: 2000 });
+      await page.goBack(); await idle();
+      assert.equal(await page.evaluate(() => location.hash), '#/agenda'); await page.waitForSelector('#ag-body', { timeout: 2000 });
+      await page.goForward(); await page.goForward(); await idle();
+      assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/tratamentos'); await page.waitForSelector('#tr-new', { timeout: 2000 });
+    });
+    await check('Robustez: recarregar mantém a rota', async () => {
+      await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });
+      assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/perio');
+    });
+    await check('Robustez: sem erros na consola nem pageerror', () => { assert.equal(erros.length, 0, `${erros.length}: ${erros.slice(0, 3).join(' | ')}`); return `${todas.length} ecrãs + fluxos`; });
+  } finally {
+    await browser.close(); proc.kill();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+
+  // ---------- tabela ----------
+  const linhas = resultados.map(r => {
+    const conhecido = !r.ok && CONHECIDOS[r.nome];
+    return { estado: r.ok ? (CONHECIDOS[r.nome] ? 'ok (retirar dos conhecidos)' : 'ok') : conhecido ? 'conhecido' : 'FALHA', nome: r.nome, det: r.det };
+  });
+  const w = Math.max(...linhas.map(l => l.nome.length));
+  console.log('\nTestes de usabilidade\n' + '-'.repeat(w + 40));
+  for (const l of linhas) console.log(`${l.estado.padEnd(10)} ${l.nome.padEnd(w)}  ${l.det}`);
+  const conh = linhas.filter(l => l.estado === 'conhecido');
+  if (conh.length) { console.log('\nProblemas conhecidos (não falham a execução):'); for (const l of conh) console.log(`- ${l.nome}: ${CONHECIDOS[l.nome]}`); }
+  const falhas = linhas.filter(l => l.estado === 'FALHA').length;
+  console.log(`\n${linhas.filter(l => l.estado.startsWith('ok')).length} ok · ${conh.length} conhecidos · ${falhas} falhas`);
+  process.exitCode = falhas ? 1 : 0;
+}
+
+main().catch(e => { console.error(e); process.exitCode = 1; });

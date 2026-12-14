@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="Windows-1252"?>
+<AuditFile xmlns="urn:OECD:StandardAuditFile-Tax:PT_1.04_01" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Header>
+    <AuditFileVersion>1.04_01</AuditFileVersion>
+    <CompanyID>500000000</CompanyID>
+    <TaxRegistrationNumber>500000000</TaxRegistrationNumber>
+    <TaxAccountingBasis>F</TaxAccountingBasis>
+    <CompanyName>Clinica Exemplo, Lda</CompanyName>
+    <CompanyAddress>
+      <AddressDetail>Rua Exemplo 1</AddressDetail>
+      <City>Vila Nova de Gaia</City>
+      <PostalCode>4400-000</PostalCode>
+      <Country>PT</Country>
+    </CompanyAddress>
+    <FiscalYear>2026</FiscalYear>
+    <StartDate>2026-12-01</StartDate>
+    <EndDate>2026-12-31</EndDate>
+    <CurrencyCode>EUR</CurrencyCode>
+    <DateCreated>2027-01-02</DateCreated>
+    <TaxEntity>Global</TaxEntity>
+    <ProductCompanyTaxID>500000000</ProductCompanyTaxID>
+    <SoftwareCertificateNumber>0</SoftwareCertificateNumber>
+    <ProductID>AppClinica/Clinica Exemplo, Lda</ProductID>
+    <ProductVersion>1.0.0</ProductVersion>
+  </Header>
+  <MasterFiles>
+    <Customer>
+      <CustomerID>CF</CustomerID>
+      <AccountID>Desconhecido</AccountID>
+      <CustomerTaxID>999999990</CustomerTaxID>
+      <CompanyName>Consumidor final</CompanyName>
+      <BillingAddress>
+        <AddressDetail>Desconhecido</AddressDetail>
+        <City>Desconhecido</City>
+        <PostalCode>Desconhecido</PostalCode>
+        <Country>Desconhecido</Country>
+      </BillingAddress>
+      <SelfBillingIndicator>0</SelfBillingIndicator>
+    </Customer>
+    <Product>
+      <ProductType>S</ProductType>
+      <ProductCode>CONS01</ProductCode>
+      <ProductDescription>Consulta de medicina dentaria</ProductDescription>
+      <ProductNumberCode>CONS01</ProductNumberCode>
+    </Product>
+    <TaxTable>
+      <TaxTableEntry>
+        <TaxType>IVA</TaxType>
+        <TaxCountryRegion>PT</TaxCountryRegion>
+        <TaxCode>ISE</TaxCode>
+        <Description>Isento</Description>
+        <TaxPercentage>0.00</TaxPercentage>
+      </TaxTableEntry>
+      <TaxTableEntry>
+        <TaxType>IVA</TaxType>
+        <TaxCountryRegion>PT</TaxCountryRegion>
+        <TaxCode>NOR</TaxCode>
+        <Description>Taxa normal</Description>
+        <TaxPercentage>23.00</TaxPercentage>
+      </TaxTableEntry>
+    </TaxTable>
+  </MasterFiles>
+  <SourceDocuments>
+    <SalesInvoices>
+      <NumberOfEntries>2</NumberOfEntries>
+      <TotalDebit>50.00</TotalDebit>
+      <TotalCredit>50.00</TotalCredit>
+      <Invoice>
+        <InvoiceNo>FR A2026/1</InvoiceNo>
+        <ATCUD>AAJFJ6VF5P-1</ATCUD>
+        <DocumentStatus>
+          <InvoiceStatus>N</InvoiceStatus>
+          <InvoiceStatusDate>2026-12-10T10:15:30</InvoiceStatusDate>
+          <SourceID>admin</SourceID>
+          <SourceBilling>P</SourceBilling>
+        </DocumentStatus>
+        <Hash>ASSINATURA_RSA_SHA1_BASE64_172_CARACTERES</Hash>
+        <HashControl>1</HashControl>
+        <Period>12</Period>
+        <InvoiceDate>2026-12-10</InvoiceDate>
+        <InvoiceType>FR</InvoiceType>
+        <SpecialRegimes>
+          <SelfBillingIndicator>0</SelfBillingIndicator>
+          <CashVATSchemeIndicator>0</CashVATSchemeIndicator>
+          <ThirdPartiesBillingIndicator>0</ThirdPartiesBillingIndicator>
+        </SpecialRegimes>
+        <SourceID>admin</SourceID>
+        <SystemEntryDate>2026-12-10T10:15:30</SystemEntryDate>
+        <CustomerID>CF</CustomerID>
+        <Line>
+          <LineNumber>1</LineNumber>
+          <ProductCode>CONS01</ProductCode>
+          <ProductDescription>Consulta de medicina dentaria</ProductDescription>
+          <Quantity>1</Quantity>
+          <UnitOfMeasure>UN</UnitOfMeasure>
+          <UnitPrice>50.00</UnitPrice>
+          <TaxPointDate>2026-12-10</TaxPointDate>
+          <Description>Consulta de medicina dentaria</Description>
+          <CreditAmount>50.00</CreditAmount>
+          <Tax>
+            <TaxType>IVA</TaxType>
+            <TaxCountryRegion>PT</TaxCountryRegion>
+            <TaxCode>ISE</TaxCode>
+            <TaxPercentage>0.00</TaxPercentage>
+          </Tax>
+          <TaxExemptionReason>Isento artigo 9.º do CIVA</TaxExemptionReason>
+          <TaxExemptionCode>M07</TaxExemptionCode>
+        </Line>
+        <DocumentTotals>
+          <TaxPayable>0.00</TaxPayable>
+          <NetTotal>50.00</NetTotal>
+          <GrossTotal>50.00</GrossTotal>
+          <Payment>
+            <PaymentMechanism>MB</PaymentMechanism>
+            <PaymentAmount>50.00</PaymentAmount>
+            <PaymentDate>2026-12-10</PaymentDate>
+          </Payment>
+        </DocumentTotals>
+      </Invoice>
+      <Invoice>
+        <InvoiceNo>NC A2026/1</InvoiceNo>
+        <ATCUD>AAJFJ7KD8M-1</ATCUD>
+        <DocumentStatus>
+          <InvoiceStatus>N</InvoiceStatus>
+          <InvoiceStatusDate>2026-12-11T09:00:00</InvoiceStatusDate>
+          <SourceID>admin</SourceID>
+          <SourceBilling>P</SourceBilling>
+        </DocumentStatus>
+        <Hash>ASSINATURA_RSA_SHA1_BASE64_172_CARACTERES</Hash>
+        <HashControl>1</HashControl>
+        <Period>12</Period>
+        <InvoiceDate>2026-12-11</InvoiceDate>
+        <InvoiceType>NC</InvoiceType>
+        <SpecialRegimes>
+          <SelfBillingIndicator>0</SelfBillingIndicator>
+          <CashVATSchemeIndicator>0</CashVATSchemeIndicator>
+          <ThirdPartiesBillingIndicator>0</ThirdPartiesBillingIndicator>
+        </SpecialRegimes>
+        <SourceID>admin</SourceID>
+        <SystemEntryDate>2026-12-11T09:00:00</SystemEntryDate>
+        <CustomerID>CF</CustomerID>
+        <Line>
+          <LineNumber>1</LineNumber>
+          <ProductCode>CONS01</ProductCode>
+          <ProductDescription>Consulta de medicina dentaria</ProductDescription>
+          <Quantity>1</Quantity>
+          <UnitOfMeasure>UN</UnitOfMeasure>
+          <UnitPrice>50.00</UnitPrice>
+          <TaxPointDate>2026-12-11</TaxPointDate>
+          <References>
+            <Reference>FR A2026/1</Reference>
+            <Reason>Consulta nao realizada</Reason>
+          </References>
+          <Description>Consulta de medicina dentaria</Description>
+          <DebitAmount>50.00</DebitAmount>
+          <Tax>
+            <TaxType>IVA</TaxType>
+            <TaxCountryRegion>PT</TaxCountryRegion>
+            <TaxCode>ISE</TaxCode>
+            <TaxPercentage>0.00</TaxPercentage>
+          </Tax>
+          <TaxExemptionReason>Isento artigo 9.º do CIVA</TaxExemptionReason>
+          <TaxExemptionCode>M07</TaxExemptionCode>
+        </Line>
+        <DocumentTotals>
+          <TaxPayable>0.00</TaxPayable>
+          <NetTotal>50.00</NetTotal>
+          <GrossTotal>50.00</GrossTotal>
+        </DocumentTotals>
+      </Invoice>
+    </SalesInvoices>
+  </SourceDocuments>
+</AuditFile>
