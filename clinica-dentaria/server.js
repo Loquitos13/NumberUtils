@@ -77,6 +77,10 @@ function parseCookies(req) {
 
 // ---------- autenticação ----------
 function currentUser(req) {
+  if (req.utilizador !== undefined) return req.utilizador; // já se leu neste pedido (cada leitura é uma ida à base de dados)
+  return (req.utilizador = lerUtilizador(req));
+}
+function lerUtilizador(req) {
   const t = parseCookies(req).sid;
   if (!t) return null;
   const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw FROM sessions s JOIN users u ON u.id = s.user_id
@@ -408,9 +412,12 @@ const SQL_COMISSAO = `SELECT d.data, d.numero, d.paciente_id, l.descricao, COALE
 // Taxa de IVA de uma linha: tem de existir ativa na tabela de IVA (a taxa não é do cliente). Com serviço manda o IVA do serviço
 // (doServico=false nas notas de crédito/débito, que repetem a taxa do documento de origem).
 function resolveIva(l, doServico = true) {
-  const s = doServico && l.servico_id ? get('SELECT nome, iva, iva_id FROM servicos WHERE id=?', Number(l.servico_id) || 0) : null;
+  // o serviço e a sua taxa de IVA numa só leitura (s_*: colunas do serviço; o resto é a linha de ivas, se existir ativa)
+  const { s_id, s_nome, s_iva, s_iva_id, ...doSv } = (doServico && l.servico_id && get(`SELECT s.id s_id, s.nome s_nome, s.iva s_iva, s.iva_id s_iva_id, v.*
+    FROM servicos s LEFT JOIN ivas v ON v.id=s.iva_id AND v.ativo=1 WHERE s.id=?`, Number(l.servico_id) || 0)) || {};
+  const s = s_id ? { nome: s_nome, iva: s_iva, iva_id: s_iva_id } : null;
   const ivaId = s ? s.iva_id : l.iva_id && (Number(l.iva_id) || -1), taxa = Number(s ? s.iva : l.iva) || 0;
-  const v = ivaId ? get('SELECT * FROM ivas WHERE id=? AND ativo=1', ivaId)
+  const v = s && ivaId ? (doSv.id != null ? doSv : undefined) : ivaId ? get('SELECT * FROM ivas WHERE id=? AND ativo=1', ivaId)
     : get("SELECT * FROM ivas WHERE ativo=1 AND taxa=? ORDER BY CASE regiao WHEN 'PT' THEN 0 ELSE 1 END, id LIMIT 1", taxa);
   if (!v) throw new HttpError(400, `Taxa de IVA de "${String(s?.nome || l.descricao || '').slice(0, 60)}" não existe (ou está inativa) na tabela de IVA: escolha uma taxa em Configuração › Tabelas › IVA`);
   return v;
@@ -547,17 +554,21 @@ function anularDocumento(id, user, motivo) {
 const escHtml = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function docComLinhas(id) {
   const d = get(`SELECT d.*, p.nome paciente_nome, p.nif paciente_nif, p.morada paciente_morada, p.cod_postal paciente_cp, p.localidade paciente_localidade,
-    p.numero paciente_numero, md.nome medico_nome, e.nome entidade_nome, u.nome user_nome
+    p.numero paciente_numero, md.nome medico_nome, e.nome entidade_nome, u.nome user_nome,
+    (SELECT COALESCE(SUM(valor),0) FROM pagamentos WHERE documento_id=d.id AND estado='ativo') x_pago,
+    (SELECT COALESCE(SUM(total),0) FROM documentos WHERE ref_documento_id=d.id AND tipo='NC' AND estado='emitido') x_creditado,
+    (SELECT numero FROM documentos WHERE id=d.ref_documento_id) x_ref_numero
     FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id LEFT JOIN medicos md ON md.id=d.medico_id LEFT JOIN entidades e ON e.id=d.entidade_id
     LEFT JOIN users u ON u.id=d.user_id WHERE d.id=?`, id);
   if (!d) throw new HttpError(404, 'Documento não encontrado');
+  const { x_pago, x_creditado, x_ref_numero } = d; delete d.x_pago; delete d.x_creditado; delete d.x_ref_numero;
   d.linhas = all('SELECT * FROM documento_linhas WHERE documento_id=? ORDER BY id', id);
   d.pagamentos = all("SELECT * FROM pagamentos WHERE recibo_id=? OR documento_id=? ORDER BY id", id, id);
   d.tipo_nome = TIPOS_DOC[d.tipo] || d.tipo;
-  d.pago = r2(get("SELECT COALESCE(SUM(valor),0) v FROM pagamentos WHERE documento_id=? AND estado='ativo'", id).v);
-  d.creditado = r2(get("SELECT COALESCE(SUM(total),0) v FROM documentos WHERE ref_documento_id=? AND tipo='NC' AND estado='emitido'", id).v);
+  d.pago = r2(x_pago);
+  d.creditado = r2(x_creditado);
   d.em_divida = DEBITO.includes(d.tipo) && d.estado === 'emitido' ? r2(d.total - d.pago - d.creditado) : 0;
-  d.ref_numero = d.ref_documento_id ? get('SELECT numero FROM documentos WHERE id=?', d.ref_documento_id)?.numero : null;
+  d.ref_numero = d.ref_documento_id ? x_ref_numero ?? undefined : null;
   return d;
 }
 

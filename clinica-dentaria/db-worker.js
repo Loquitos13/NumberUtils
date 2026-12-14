@@ -35,14 +35,16 @@ if (isMainThread) {
       return r;
     };
     const ponte = {
-      tx: 0, refs: 1, n: 0, perdida: false, // n: instruções pedidas até agora (para contar as de cada pedido HTTP)
+      tx: 0, refs: 1, n: 0, perdida: false, inicio: null, // n: instruções pedidas até agora (para contar as de cada pedido HTTP)
       // opcoes.multi: várias instruções separadas por ';' (sem parâmetros). Dentro de uma transação cada instrução vai num
       // SAVEPOINT: um erro desfaz só essa instrução (como no SQLite) em vez de deixar a transação inteira abortada.
       q(sql, params = [], { multi = false, sp = ponte.tx > 0 } = {}) {
         // a ligação caiu a meio da transação em curso: o servidor já a desfez, nada do que vier a seguir pode ficar gravado como se fosse dela
         if (ponte.perdida && ponte.tx > 0) throw Object.assign(new Error('Base de dados indisponível: a ligação caiu a meio da operação'), { code: 'INDISPONIVEL', status: 503 });
         ponte.n++;
-        try { return pedir({ sql, params, multi, sp }); }
+        // inicio: o BEGIN de uma transação que ainda não fez nada vai à boleia da primeira instrução (menos uma ida ao servidor por transação)
+        const pre = ponte.inicio; ponte.inicio = null;
+        try { return pedir({ sql, params, multi, sp, pre }); }
         catch (e) { if (e.code === 'INDISPONIVEL' && ponte.tx > 0) ponte.perdida = true; throw e; }
       },
       fechar() { if (fechada || --ponte.refs > 0) return; try { pedir({ fechar: true }); } finally { fechada = true; abertas.delete(dir); port1.close(); } },
@@ -92,8 +94,8 @@ if (isMainThread) {
     // o pg trata sslmode=require como verify-full (certificado verificado) mas avisa a cada arranque; dito assim não avisa
     url = url.replace(/([?&]sslmode=)(require|prefer|verify-ca)\b/, '$1verify-full');
     let c = null, emTx = false; // ligação viva; emTx: há uma transação aberta nela (ReadyForQuery 'T' ou 'E')
-    async function cliente() {
-      if (c) return c;
+    let aLigar = null; // uma ligação a abrir de cada vez (a que se abre logo ao arrancar e a do primeiro pedido são a mesma)
+    const cliente = () => c || (aLigar ||= (async () => {
       const n = new pg.Client({ connectionString: url, connectionTimeoutMillis: T_LIGAR, query_timeout: T_QUERY, keepAlive: true });
       n.on('error', () => { if (c === n) c = null; }); // caiu enquanto estava parada (o Neon suspende a base ao fim de minutos sem uso)
       n.on('end', () => { if (c === n) c = null; });
@@ -101,7 +103,7 @@ if (isMainThread) {
       n.connection.on('readyForQuery', m => { emTx = m.status !== 'I'; });
       emTx = false;
       return (c = n);
-    }
+    })().finally(() => { aLigar = null; }));
     const largar = () => { const v = c; c = null; emTx = false; try { v?.connection.stream.destroy(); } catch { /* já fechada */ } };
     // Fora de transação, uma ligação caída refaz-se e a instrução repete-se uma vez. Dentro de transação não: o que já lá ia perdeu-se
     // (o servidor desfez), e quem chamou tem de saber. Um tempo limite também não se repete: a instrução pode ter chegado a correr.
@@ -171,11 +173,11 @@ if (isMainThread) {
     try {
       const db = await (ligacao ||= ligar());
       if (m.fechar) { await db.close(); r = { rows: [], n: 0 }; }
-      else if (!m.sp) r = await (m.multi ? db.exec(m.sql) : db.query(m.sql, m.params));
+      else if (!m.sp) r = await (m.pre ? db.exec(`${m.pre}; ${m.sql}`) : m.multi ? db.exec(m.sql) : db.query(m.sql, m.params));
       else {
         // Dentro de uma transação cada instrução vai num SAVEPOINT (um erro desfaz só essa instrução, como no SQLite), e vai numa só ida
         // ao servidor: com os parâmetros escritos como literais, "SAVEPOINT; instrução; RELEASE" é um único pedido. Só um erro custa outra ida.
-        try { r = await db.exec(`SAVEPOINT instr; ${m.multi ? m.sql : comLiterais(m.sql, m.params)}
+        try { r = await db.exec(`${m.pre ? m.pre + '; ' : ''}SAVEPOINT instr; ${m.multi ? m.sql : comLiterais(m.sql, m.params)}
 ; RELEASE instr`, -2); }
         catch (e) { if (e.code !== 'INDISPONIVEL') await db.exec('ROLLBACK TO instr; RELEASE instr'); throw e; }
       }

@@ -69,18 +69,20 @@ const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese
 function run(sql, ...p) {
   const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
   const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
+  if (/\bconfig\b/.test(sql)) cfgMemo = null;
   const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), prm(p));
   return { changes: r.n, lastInsertRowid: comId && r.rows.length ? r.rows.at(-1).id : 0 };
 }
 // o que resta do "handle" do SQLite que módulos, testes e scripts usam diretamente
 const db = {
-  exec(sql) { P.q(sql, [], { multi: true }); },
+  exec(sql) { cfgMemo = null; P.q(sql, [], { multi: true }); },
   prepare: sql => ({ all: (...p) => all(sql, ...p), get: (...p) => get(sql, ...p), run: (...p) => run(sql, ...p) }),
   close() { P.fechar(); },
   get isTransaction() { return P.tx > 0; },
   get instrucoes() { return P.n; }, // idas à base de dados até agora (DB_CONTAR=1 mostra as de cada pedido)
 };
 
+let cfgMemo = null; // ver getConfig()
 // aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
 const aposCommit = [];
 // As transações de escrita ficam em fila entre instâncias (pg_advisory_xact_lock), como no SQLite: é o que protege a numeração
@@ -91,14 +93,15 @@ function tx(fn) {
     const sp = 'tx' + P.tx;
     ctl('SAVEPOINT ' + sp); P.tx++;
     try { const r = fn(); P.tx--; ctl('RELEASE ' + sp); return r; }
-    catch (e) { P.tx--; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
+    catch (e) { P.tx--; cfgMemo = null; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
   }
   P.perdida = false;
-  ctl('BEGIN; SELECT pg_advisory_xact_lock(363)');
+  P.inicio = 'BEGIN; SELECT pg_advisory_xact_lock(363)'; // segue com a primeira instrução (db-worker.js); sem instruções, não chega a abrir
   P.tx = 1;
   let r;
-  try { r = fn(); ctl('COMMIT'); P.tx = 0; } // com a ligação perdida a meio, o COMMIT recusa-se (não há nada gravado)
-  catch (e) { aposCommit.length = 0; try { if (!P.perdida) ctl('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } P.tx = 0; throw e; }
+  const fim = sql => { if (P.inicio) P.inicio = null; else ctl(sql); };
+  try { r = fn(); fim('COMMIT'); P.tx = 0; } // com a ligação perdida a meio, o COMMIT recusa-se (não há nada gravado)
+  catch (e) { aposCommit.length = 0; cfgMemo = null; try { if (!P.perdida) fim('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } P.inicio = null; P.tx = 0; throw e; }
   for (const f of aposCommit.splice(0)) f();
   return r;
 }
@@ -797,10 +800,15 @@ for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AN
 // tratamentos sem taxa de IVA definida ficam com a taxa isenta (art. 9.º CIVA)
 run("UPDATE servicos SET iva_id=(SELECT id FROM ivas WHERE codigo='ISE' AND ativo=1 ORDER BY id LIMIT 1) WHERE iva_id IS NULL AND COALESCE(iva,0)=0");
 
+// Lê-se várias vezes no mesmo pedido (seis numa cobrança, cada uma uma ida à base de dados): a leitura vale até ao fim do turno síncrono
+// em curso (um pedido não cede a vez a outro a meio) ou até alguém escrever na tabela (run/exec) ou desfazer uma transação.
 function getConfig() {
-  const o = {};
-  for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = r.valor;
-  return o;
+  if (!cfgMemo) {
+    const o = {};
+    for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = r.valor;
+    cfgMemo = o; queueMicrotask(() => { cfgMemo = null; });
+  }
+  return { ...cfgMemo };
 }
 
 function log(userId, acao, detalhe) {
