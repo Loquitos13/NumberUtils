@@ -790,12 +790,13 @@ if (versaoBD() !== VERSAO) tx(() => {
     run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
   }
 
+  // contas cuja palavra-passe é o próprio login (dados antigos, cópias repostas, importações) têm de a mudar. Só aqui, e não em cada arranque:
+  // é um scrypt por utilizador (dezenas de ms cada), e a aplicação já não deixa criar nem escolher uma palavra-passe assim.
+  for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
+    if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
+  }
   run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
 });
-
-for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
-  if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
-}
 
 // tratamentos sem taxa de IVA definida ficam com a taxa isenta (art. 9.º CIVA)
 run("UPDATE servicos SET iva_id=(SELECT id FROM ivas WHERE codigo='ISE' AND ativo=1 ORDER BY id LIMIT 1) WHERE iva_id IS NULL AND COALESCE(iva,0)=0");
