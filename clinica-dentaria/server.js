@@ -1245,7 +1245,7 @@ async function api(req, res, url) {
         const where = []; const params = [];
         if (s) {
           const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o LIKE a percorrer a tabela durante segundos
-          where.push('(minusc(p.nome) LIKE minusc(?) OR p.nif LIKE ? OR p.telemovel LIKE ? OR p.telefone LIKE ? OR minusc(p.email) LIKE minusc(?) OR CAST(p.numero AS TEXT) = ?)');
+          where.push(`(${['nome', 'nif', 'telemovel', 'telefone', 'email'].map(c => `minusc(p.${c}) LIKE minusc(?)`).join(' OR ')} OR CAST(p.numero AS TEXT) = ?)`); // minusc: sem distinguir maiúsculas, com acentos, em qualquer base
           params.push(like, like, like, like, like, s);
         }
         if (q.get('ativos') !== '0') where.push('p.ativo=1');

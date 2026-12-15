@@ -514,8 +514,8 @@ function seed() {
     run('INSERT INTO users (nome, login, pass_hash, perfil, trocar_pw) VALUES (?,?,?,?,?)', 'Administrador', 'admin', hashPassword(pw), 'admin', process.env.ADMIN_PASSWORD ? 0 : 1);
     if (!process.env.ADMIN_PASSWORD) {
       const txt = `Primeiro acesso à aplicação\n\nUtilizador: admin\nPalavra-passe: ${pw}\n\nVai ser pedida uma nova palavra-passe no primeiro login. Depois disso, apague este ficheiro.\n`;
-      fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
-      console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`);
+      if (!remoto) fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
+      console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n${remoto ? '' : `  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`}`);
     }
     if (demo) {
       run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?)', 'Receção', 'rececao', hashPassword('rececao'), 'rececao');
@@ -816,4 +816,4 @@ function log(userId, acao, detalhe) {
   try { run('INSERT INTO logs (user_id, acao, detalhe) VALUES (?,?,?)', userId || null, acao, detalhe || ''); } catch { /* ignore */ }
 }
 
-module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas, hashPassword, checkPassword, getConfig, log, addDays, validarNif };
+module.exports = { ISENCOES, db, DB_FILE, DATA_DIR, remoto, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas, hashPassword, checkPassword, getConfig, log, addDays, validarNif };
