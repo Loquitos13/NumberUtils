@@ -318,6 +318,17 @@ details.mais[open] > summary { background: var(--hover); border-color: #bfc5ce; 
 .mais-menu > button:hover, .mais-menu > a:hover, .mais-menu > :focus-visible { background: var(--hover); }
 .mais-menu > :focus-visible { outline-offset: -2px; }
 
+/* Configuração: os grupos de secções são menus na linha dos separadores */
+.cfg-sec { font-weight: 400; color: var(--graphite); }
+.cfg-nav > details.mais > summary { cursor: pointer; padding: 7px 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--graphite); user-select: none; }
+.cfg-nav > details.mais > summary::after { content: "▾"; margin-left: 5px; font-size: .8em; }
+.cfg-nav > details.mais > summary:hover, .cfg-nav > details.mais[open] > summary { color: var(--ink); background: var(--hover); }
+.cfg-nav > details.mais.active > summary { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
+.cfg-nav .mais-menu { left: 0; right: auto; top: 100%; min-width: 210px; }
+.cfg-nav .mais-menu > button { margin: 0; border: 0; border-radius: var(--r); color: var(--ink); white-space: nowrap; text-align: left; }
+.cfg-nav .mais-menu > button:hover { background: var(--hover); }
+.cfg-nav .mais-menu > button.active { color: var(--blue); font-weight: 600; border: 0; }
+
 /* ---------- odontograma ---------- */
 .odonto { display: flex; flex-direction: column; align-items: safe center; gap: 6px; padding: 8px; overflow-x: auto; }
 .odonto .arc { display: flex; gap: 2px; }
@@ -540,3 +551,5 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
 .fc-ajuda { background: var(--paper); border: 1px solid var(--rule-2); border-radius: var(--r); padding: 8px 12px; margin-top: 10px; }
 .fc-ajuda table.t { margin-top: 6px; width: auto; } .copia { user-select: all; cursor: copy; } /* um clique seleciona o valor inteiro */
 .fc-tipos { border: 0; padding: 0; margin: 0 0 8px; display: grid; grid-template-columns: 1fr 1fr; } .fc-tipos legend { padding: 0; }
+/* ecrã estreito: o menu abre por baixo da barra, encostado à esquerda (senão os últimos grupos saíam do ecrã) */
+@media (max-width: 720px) { .cfg-nav { position: relative; } .cfg-nav > details.mais { position: static; } }

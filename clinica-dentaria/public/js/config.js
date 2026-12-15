@@ -3,7 +3,16 @@
 const CFG_SECTIONS = [
   ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
   ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'],
-  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
+  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
+];
+// a navegação da configuração: cada grupo é um menu que abre as suas secções (20 separadores numa linha não cabiam)
+const CFG_GRUPOS = [
+  ['Clínica', ['clinica', 'agenda', 'medicos', 'especialidades', 'gabinetes', 'utilizadores']],
+  ['Faturação', ['fiscal', 'ivas', 'servicos', 'entidades']],
+  ['Consultas', ['estados', 'razoes', 'anamnese']],
+  ['Mensagens', ['mensagens', 'sms']],
+  ['Fornecedores', ['laboratorios', 'armazens']],
+  ['Sistema', ['painel', 'registos', 'importar', 'backup']],
 ];
 
 // definição genérica: k = coluna, t = tipo
@@ -95,12 +104,15 @@ async function crudSection(body, def) {
 
 route('config', async (view, [sec = 'clinica']) => {
   const admin = App.user.perfil === 'admin';
-  view.innerHTML = `<div class="page-head"><h1>Configuração</h1></div>
-    <div class="subnav">${CFG_SECTIONS.filter(([k]) => k !== 'fiscal' || admin).map(([k, l]) => `<button class="${k === sec ? 'active' : ''}" ${k === sec ? 'aria-current="page"' : ''} data-s="${k}">${l}</button>`).join('')}</div>
+  const nomes = Object.fromEntries(CFG_SECTIONS), visivel = k => !['fiscal', 'painel'].includes(k) || admin;
+  view.innerHTML = `<div class="page-head"><h1>Configuração${nomes[sec] ? ` <span class="cfg-sec">› ${nomes[sec]}</span>` : ''}</h1></div>
+    <nav class="subnav cfg-nav" aria-label="Secções da configuração">${CFG_GRUPOS.map(([g, ks]) => `<details class="mais${ks.includes(sec) ? ' active' : ''}"><summary>${g}</summary><div class="mais-menu" role="menu">${
+      ks.filter(visivel).map(k => `<button role="menuitem" class="${k === sec ? 'active' : ''}" ${k === sec ? 'aria-current="page"' : ''} data-s="${k}">${nomes[k]}</button>`).join('')}</div></details>`).join('')}</nav>
     ${admin ? '' : '<div class="alert">Apenas administradores podem alterar a configuração. Está em modo de consulta.</div>'}
     <div class="card" id="cf-body"></div>`;
   $$('.subnav button', view).forEach(b => b.onclick = () => go('#/config/' + b.dataset.s));
   const body = $('#cf-body');
+  if (sec === 'painel') return painelAdmin(body);
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
   if (sec === 'fiscal') { if (admin) return fiscalSection(body); body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
@@ -271,3 +283,42 @@ route('config', async (view, [sec = 'clinica']) => {
     if (admin) $('#bk-descarregar').addEventListener('click', () => setTimeout(async () => { await refreshLookups(); if (location.hash === '#/config/backup' && !$('.modal')) render(); }, 2500));
   }
 });
+
+// ---------- painel do administrador: o estado do sistema numa página ----------
+// vermelho = há alguma coisa por fazer; azul = está feito; cinzento = informação
+async function painelAdmin(body) {
+  if (App.user.perfil !== 'admin') { body.innerHTML = '<div class="alert">Sem permissão: o painel é só para administradores.</div>'; return; }
+  const p = await GET('admin'), f = p.fiscal, u = p.utilizadores, n = p.numeros;
+  const mb = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : (b / 1e6).toFixed(1).replace('.', ',') + ' MB';
+  const lin = (ok, titulo, texto, href, acao) => `<tr><td class="nowrap"><span class="badge ${ok === null ? '' : ok ? 'info' : 'danger'}">${ok === null ? 'Info' : ok ? 'Feito' : 'Por fazer'}</span></td>
+    <td><b>${titulo}</b><br><span class="muted small">${texto}</span></td><td class="right nowrap">${href ? `<a href="${href}">${acao}</a>` : ''}</td></tr>`;
+  const estado = [
+    f.bloqueada || !f.integridade_ok ? lin(false, 'Faturação bloqueada', 'A verificação de integridade dos documentos falhou. Não se emitem documentos até resolver.', '#/config/fiscal', 'Ver')
+      : f.ambiente === 'producao' ? lin(true, 'Faturação certificada em produção', `${f.series} série(s) ativa(s). Integridade verificada.`, '#/config/fiscal', 'Ver')
+      : lin(false, 'Faturação em preparação', f.falta.length ? 'Os documentos ainda não têm validade fiscal. Falta: ' + esc(f.falta.join('; ')) + '.' : 'Está tudo pronto para entrar em produção.', '#/config/fiscal', 'Completar'),
+    lin(!!p.copia.ultima && p.copia.dias <= 7, 'Cópia de segurança', p.copia.ultima ? `Última cópia descarregada há ${p.copia.dias} dia(s).` : 'Ainda não foi descarregada nenhuma cópia.', '#/config/backup', 'Fazer cópia'),
+    p.saft.documentos ? lin(p.saft.enviado, `SAF-T de ${p.saft.mes}`, p.saft.enviado ? 'Marcado como enviado à AT.' : `${p.saft.documentos} documento(s) nesse mês. Entregue o ficheiro no Portal das Finanças e marque-o como enviado.`, '#/saft', 'Abrir') : '',
+    lin(p.mensagens.email || p.mensagens.sms, 'E-mail e SMS', [p.mensagens.email ? 'E-mail configurado' : 'E-mail por configurar', p.mensagens.sms ? 'SMS configurado' : 'SMS por configurar',
+      p.mensagens.lembretes ? 'lembretes automáticos ligados' : 'lembretes automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
+    p.mensagens.cron ? '' : lin(false, 'Tarefas agendadas desligadas', 'Falta a variável CRON_SECRET (16 ou mais caracteres) no alojamento: sem ela não saem lembretes automáticos.', '', ''),
+    u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', `${u.por_mudar_pw} utilizador(es) ainda não escolheram a sua palavra-passe.`, '#/config/utilizadores', 'Ver') : '',
+    u.sem_medico ? lin(false, 'Médicos sem ficha associada', `${u.sem_medico} utilizador(es) com perfil de médico não estão ligados a um médico e não veem pacientes.`, '#/config/utilizadores', 'Corrigir') : '',
+    lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
+  ].join('');
+  body.innerHTML = `
+    <div class="facts">
+      <div class="fact"><div class="l">Pacientes ativos</div><div class="v">${n.pacientes}</div><div class="small muted">${n.pacientes_mes} novo(s) este mês</div></div>
+      <div class="fact"><div class="l">Marcações este mês</div><div class="v">${n.marcacoes_mes}</div><div class="small muted">${n.documentos_mes} documento(s) emitido(s)</div></div>
+      <div class="fact"><div class="l">Faturado este mês</div><div class="v">${eur(n.faturado_mes)}</div><div class="small muted">Recebido ${eur(n.recebido_mes)}</div></div>
+      <div class="fact"><div class="l">Dados guardados</div><div class="v">${mb(p.dados.base_bytes)}</div><div class="small muted">${p.dados.ficheiros} anexo(s), ${mb(p.dados.ficheiros_bytes)}</div></div>
+    </div>
+    <h2>Estado do sistema</h2>
+    <div class="tbl-wrap"><table id="pa-estado"><tbody>${estado}</tbody></table></div>
+    <div class="grid g2" style="margin-top:12px">
+      <div><h2>Quem está ligado</h2>${table(u.sessoes, [{ h: 'Utilizador', f: r => esc(r.nome) }, { h: 'Perfil', f: r => esc(r.perfil) }, { h: 'Entrou', cls: 'nowrap', f: r => fmtDT(r.desde) }], { empty: 'Ninguém' })}
+        <div class="small muted" style="margin-top:6px">${u.ativos} utilizador(es) ativo(s). <a href="#/config/utilizadores">Gerir utilizadores</a></div></div>
+      <div><h2>Atividade recente</h2>${table(p.atividade, [{ h: 'Quando', cls: 'nowrap', f: r => fmtDT(r.data) }, { h: 'Quem', f: r => esc(r.user_nome || '—') }, { h: 'O quê', f: r => `${esc(r.acao)}${r.detalhe ? ` <span class="muted small">${esc(String(r.detalhe).slice(0, 60))}</span>` : ''}` }], { empty: 'Sem registos' })}
+        <div class="small muted" style="margin-top:6px"><a href="#/config/registos">Ver todos os registos</a></div></div>
+    </div>
+    <div class="small muted" style="margin-top:12px">Versão ${esc(p.versao)} · ${p.alojamento === 'remoto' ? 'alojada na Internet, com base de dados externa' : 'instalada neste computador'}</div>`;
+}

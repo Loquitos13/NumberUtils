@@ -1633,6 +1633,34 @@ async function api(req, res, url) {
       };
     }
     case 'anexos': if (m === 'GET' && id && r2_ === 'ficheiro') { ANX.servir(res, id); return undefined; } break;
+    case 'admin': { // painel do administrador: o estado do sistema numa só leitura (só GET, só administradores)
+      requireAdmin(user);
+      if (m !== 'GET') throw new HttpError(405, 'Método não suportado');
+      const c = D.getConfig(), d = today(), mes = d.slice(0, 7), f = FISCAL.api('GET', 'estado', null, {}, user, res), cp = estadoCopias();
+      const ant = D.addDays(mes + '-01', -1).slice(0, 7); // mês anterior: o SAF-T entrega-se até ao dia 5 do mês seguinte
+      const n = (sql, ...p) => Number(get(sql, ...p).n);
+      const ultimaCopia = cp.descarregada_em || null, desde = (ultimaCopia || c.instalado_em || d).slice(0, 10);
+      return {
+        alojamento: D.remoto ? 'remoto' : 'local', versao: JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version,
+        fiscal: { ambiente: f.ambiente, pronto: f.pronto, bloqueada: f.bloqueada, integridade_ok: f.integridade?.ok !== false, chave: f.chave_presente,
+          falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
+        copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
+        saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
+        mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
+        utilizadores: { ativos: n('SELECT COUNT(*) n FROM users WHERE ativo=1'), por_mudar_pw: n('SELECT COUNT(*) n FROM users WHERE ativo=1 AND trocar_pw=1'),
+          sem_medico: n("SELECT COUNT(*) n FROM users WHERE ativo=1 AND perfil='medico' AND medico_id IS NULL"),
+          falhados_24h: n("SELECT COUNT(*) n FROM logs WHERE acao='login falhado' AND data > agora('-24 hours')"),
+          sessoes: all(`SELECT u.nome, u.perfil, MAX(s.criado_em) desde, COUNT(*) n FROM sessions s JOIN users u ON u.id=s.user_id
+            WHERE s.criado_em > agora('-12 hours') GROUP BY u.id, u.nome, u.perfil ORDER BY 3 DESC`) },
+        numeros: { pacientes: n('SELECT COUNT(*) n FROM pacientes WHERE ativo=1'), pacientes_mes: n('SELECT COUNT(*) n FROM pacientes WHERE substr(criado_em,1,7)=?', mes),
+          marcacoes_mes: n('SELECT COUNT(*) n FROM marcacoes WHERE inicio >= ? AND inicio < ?', mes, mes + 'U'),
+          documentos_mes: n("SELECT COUNT(*) n FROM documentos WHERE estado='emitido' AND formacao=0 AND substr(data,1,7)=?", mes),
+          faturado_mes: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND substr(data,1,7)=?`, mes).s),
+          recebido_mes: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND substr(data,1,7)=?", mes).s) },
+        dados: { base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
+        atividade: all('SELECT l.data, l.acao, l.detalhe, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 12'),
+      };
+    }
     case 'logs': requireAdmin(user);
       return all('SELECT l.*, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 1000');
     case 'fiscal': // faturação certificada: só administradores

@@ -63,7 +63,7 @@ const ep = (acesso, metodo, url, corpo, extra = {}) => E.push({ acesso, metodo, 
 ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {});
 ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
-ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
+ep('admin', 'GET', 'admin'); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
 ep('admin', 'POST', 'importar/pacientes', {});
 const TABELAS = { especialidades: 1, medicos: 1, gabinetes: 1, estados: 1, razoes_visita: 1, feriados: 1, entidades: 1, servicos: 1, laboratorios: 0, armazens: 1,
   produtos: 0, sms_modelos: 1, pacientes: 0, tratamentos: 0, dentes_condicoes: 0, notas_clinicas: 0, proteses: 0, ivas: 1, bloqueios: 0, lista_espera: 0,
@@ -355,4 +355,13 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
     const r = await pedido('GET', p);
     assert.ok(r.status >= 400 && r.status < 500, `${p} → ${r.status} ${r.texto}`);
   }
+});
+
+test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
+  const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
+  assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'utilizadores', 'versao']);
+  assert.equal(p.fiscal.ambiente, 'preparacao');
+  assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
+  assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);
 });
