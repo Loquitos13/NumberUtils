@@ -1,5 +1,5 @@
 'use strict';
-/* Início, próteses, stocks, estatísticas, comunicação (SMS), aniversários */
+/* Início, próteses, stocks, estatísticas, mensagens (histórico e listas de aviso) */
 
 // ---------- início ----------
 route('inicio', async (view) => {
@@ -8,26 +8,30 @@ route('inicio', async (view) => {
   const ativas = hoje.filter(m => !['INATIVAS', 'FALTAS'].includes(m.estado_categoria));
   const medico = App.user.perfil === 'medico';
   const meus = medico ? hoje.filter(m => m.medico_id === App.user.medico_id) : hoje;
+  const presentes = hoje.filter(m => m.estado_nome === 'Presente').length;
+  const anivHref = podeComercial() ? '#/comercial/campanhas/aniversarios' : '#/mensagens/aniversarios';
   view.innerHTML = `<div class="page-head"><h1>Hoje</h1><span class="muted">${dataLonga(isoDate())}</span>
     ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}
-    ${App.user.perfil === 'admin' ? '<span class="grow"></span><a href="#/config/painel">Painel do administrador</a>' : ''}</div>
+    ${App.user.perfil === 'admin' ? '<span class="grow"></span><a class="lnk" href="#/config/painel">Painel do administrador</a>' : ''}</div>
     <div class="facts">
-      <a class="fact" href="#/agenda"><div class="l">Marcações hoje</div><div class="v">${ativas.length}</div><div class="small muted">${hoje.filter(m => m.estado_nome === 'Presente').length} presente(s)</div></a>
+      <a class="fact" href="#/agenda"><div class="l">Consultas hoje</div><div class="v">${ativas.length}</div><div class="small muted">${pl(presentes, 'presente')}</div></a>
       ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
         : d.faturado_hoje != null ? `<div class="fact"><div class="l">Os meus atos faturados hoje</div><div class="v ok">${eur(d.faturado_hoje)}</div></div>` : ''}
-      ${seg ? `<a class="fact" href="#/comercial"><div class="l">Seguimento comercial</div><div class="v ${seg.n ? 'danger' : ''}">${seg.n}</div><div class="small muted">contacto(s) por fazer hoje</div></a>` : ''}
-      <a class="fact" href="#/proteses/atraso"><div class="l">Próteses em atraso</div><div class="v ${d.proteses_atraso ? 'danger' : ''}">${d.proteses_atraso}</div><div class="small muted">${d.proteses_clinica} na clínica p/ entrega</div></a>
-      <a class="fact" href="#/stocks"><div class="l">Alertas de stock</div><div class="v ${d.stock_alertas ? 'warn' : ''}">${d.stock_alertas}</div><div class="small muted">${d.orcamentos_abertos} orçamento(s) em aberto</div></a>
+      ${seg ? `<a class="fact" href="#/comercial"><div class="l">Contactos por fazer</div><div class="v ${seg.n ? 'danger' : ''}">${seg.n}</div><div class="small muted">seguimento comercial</div></a>` : ''}
+      <a class="fact" href="#/proteses/atraso"><div class="l">Próteses em atraso</div><div class="v ${d.proteses_atraso ? 'danger' : ''}">${d.proteses_atraso}</div><div class="small muted">${d.proteses_clinica} na clínica para entrega</div></a>
+      <a class="fact" href="#/stocks"><div class="l">Alertas de stock</div><div class="v ${d.stock_alertas ? 'warn' : ''}">${d.stock_alertas}</div><div class="small muted">${d.stock_alertas === 1 ? 'artigo' : 'artigos'} a repor</div></a>
     </div>
-    <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
-      <div class="card"><div class="row between"><h2>${medico ? 'As minhas consultas de hoje' : 'Consultas de hoje'}</h2><a href="#/agenda">Abrir agenda</a></div>
-        <div class="tbl-wrap">${table(meus, [
-          { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>` }, { h: 'Paciente', f: m => m.nao_atribuido ? esc(m.paciente_nome) : `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>` },
-          ...(medico ? [] : [{ h: 'Médico', cls: 'nowrap', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]), { h: 'Serviço', f: m => esc(m.servico_nome) },
-          { h: 'Estado', cls: 'nowrap', f: estadoBadge },
-          { h: '', cls: 'right nowrap', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações para hoje' })}</div></div>
+    <div class="grid inicio-grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+      <div class="card"><div class="row between"><h2>${medico ? 'As minhas consultas de hoje' : 'Consultas de hoje'}</h2><a class="lnk" href="#/agenda">Abrir agenda</a></div>
+        <div class="fichas-sm" id="in-hoje">${table(meus, [
+          { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>` },
+          { h: 'Paciente', cls: 'f-quem', f: m => `${m.nao_atribuido ? esc(m.paciente_nome) : `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>`}${m.servico_nome ? `<div class="small muted">${esc(m.servico_nome)}</div>` : ''}` },
+          ...(medico ? [] : [{ h: 'Médico', cls: 'f-sub', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]),
+          { h: 'Estado', cls: 'f-est', f: estadoBadge },
+          { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: medico ? 'Hoje não tem consultas marcadas.' : 'Hoje não há consultas marcadas.', caption: 'Consultas de hoje' })}</div>
+        ${meus.length ? '' : '<div class="row" style="justify-content:center;margin-top:8px"><button onclick="novaMarcacao()">Nova marcação</button></div>'}</div>
       <div>
-        ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger">${d.pedidos_desmarcacao.length}</span></h3><a href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
+        ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger">${d.pedidos_desmarcacao.length}</span></h3><a class="lnk" href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
           <ul class="od-hist">${d.pedidos_desmarcacao.slice(0, 5).map(x => `<li><span class="grow"><a href="#" data-marc="${x.id}">${esc(x.paciente_nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span><br>
             <span class="muted small">${fmtDT(x.inicio)}${x.motivo ? ' · ' + esc(x.motivo) : ''}</span></span></li>`).join('')}</ul></div>` : ''}
         <div class="card" id="in-cobrar"><div class="row between"><h3>Por cobrar${porCobrar.length ? ` <span class="badge ${porCobrar.some(x => x.atraso) ? 'danger' : ''}">${porCobrar.length}</span>` : ''}</h3>
@@ -35,17 +39,18 @@ route('inicio', async (view) => {
           ${porCobrar.length ? `<ul class="od-hist">${porCobrar.slice(0, 6).map(x => `<li><span class="grow"><a href="#/paciente/${x.paciente_id}/tratamentos">${esc(x.paciente_nome)}</a><br>
             <span class="muted small">${fmtDate(x.data)} · ${esc(x.descricao)}</span>${x.atraso ? `<br><span class="badge danger" title="Passou o prazo legal para emitir a fatura (5.º dia útil)">${x.dias_uteis} dias úteis · fatura em atraso</span>` : ''}</span>
             <b class="num">${eur(x.valor)}</b> <button class="sm" data-cobrar="${x.marcacao_id || `p${x.paciente_id}:${x.data}`}" aria-label="Cobrar ${esc(x.paciente_nome)}, ${fmtDate(x.data)}">Cobrar</button></li>`).join('')}</ul>
-            ${porCobrar.length > 6 ? `<div style="margin-top:6px"><a href="#/listagens/por-cobrar">Ver todos (${porCobrar.length})</a></div>` : ''}` : '<div class="muted">Nada por cobrar</div>'}</div>
-        <div class="card"><h3>Aniversários hoje</h3>${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('') || '<div class="muted">Nenhum</div>'}
-          <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>
-        <div class="card"><h3>Atalhos</h3><div class="row">
-          <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="receberAdiantamento()">Receber adiantamento</button>
-          <button onclick="editOrcamento(null, {})">Novo orçamento</button>${podeComercial() ? '<button onclick="cmContacto(null)">Novo contacto</button>' : ''}<button onclick="lembretesAmanha()">Lembretes amanhã</button></div></div>
+            ${porCobrar.length > 6 ? `<div style="margin-top:6px"><a class="lnk" href="#/listagens/por-cobrar">Ver todos (${porCobrar.length})</a></div>` : ''}` : '<div class="muted">Nada por cobrar. As consultas concluídas sem fatura aparecem aqui.</div>'}</div>
+        ${d.aniversarios.length ? `<div class="card" id="in-aniv"><div class="row between"><h3>Fazem anos hoje</h3><a class="lnk" href="${anivHref}">Dar os parabéns</a></div>
+          ${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('')}</div>` : ''}
+        <div class="card" id="in-atalhos"><h3>Balcão</h3><div class="row">
+          <button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button>
+          <details class="mais"><summary class="btn" aria-label="Mais atalhos">Mais ⋯</summary><div class="mais-menu" role="menu">
+            <button role="menuitem" onclick="receberAdiantamento()">Receber adiantamento</button><button role="menuitem" onclick="editOrcamento(null, {})">Novo orçamento</button>
+            ${podeComercial() ? '<button role="menuitem" onclick="cmContacto(null)">Novo contacto</button>' : ''}</div></details></div></div>
       </div></div>`;
   bindEstadoRapido(view, render);
   $$('[data-marc]', view).forEach(a => a.onclick = e => { e.preventDefault(); openMarcacao({ id: Number(a.dataset.marc) }); });
 });
-async function lembretesAmanha() { const saved = AG.date; AG.date = isoDate(); await lembretesDia(); AG.date = saved; }
 
 // ---------- próteses ----------
 const FASES = { pedido: ['Pedido (por enviar)', 'warn'], enviado: ['Enviado ao laboratório', 'info'], em_prova: ['Em prova', 'info'], recebido: ['Recebido na clínica', 'ok'], entregue: ['Entregue ao paciente', ''], cancelado: ['Cancelado', 'danger'] };
@@ -235,52 +240,70 @@ route('estatisticas', async (view) => {
   await load();
 });
 
-// ---------- comunicação ----------
-route('comunicacao', async (view, [sub = 'aniversarios', fo = '', fr = '']) => {
-  view.innerHTML = `<div class="page-head"><h1>Comunicação</h1></div>
-    <div class="subnav">${[['aniversarios', 'Aniversários'], ['faltas', 'Faltas recentes'], ['revisao', 'Sem consulta há 1 ano'], ['historico', 'Histórico de mensagens']].map(([k, l]) => `<button class="${k === sub ? 'active' : ''}" ${k === sub ? 'aria-current="page"' : ''} data-s="${k}">${l}</button>`).join('')}</div>
+// ---------- mensagens ----------
+// A antiga "Comunicação" passou para o Comercial: as listas (aniversários, faltas, revisões) são segmentos de Comercial › Campanhas e o histórico é
+// Comercial › Mensagens. Quem não tem Comercial (médico, assistente) mantém as mesmas listas, só dos seus pacientes, em Relatórios › Mensagens.
+route('comunicacao', (view, [sub = '', fo = '', fr = '']) => {
+  const com = podeComercial();
+  location.replace(sub === 'historico' ? `${com ? '#/comercial/mensagens' : '#/mensagens/historico'}${fo ? `/${fo}/${fr || '-'}` : ''}`
+    : ['aniversarios', 'faltas', 'revisao'].includes(sub) ? `${com ? '#/comercial/campanhas' : '#/mensagens'}/${sub}` : com ? '#/comercial/campanhas' : '#/mensagens');
+});
+
+// de onde veio cada mensagem (envio manual ou automatismo) e o que lhe aconteceu; os filtros vão no endereço: <base>/<origem>/<resultado>
+const MSG_ORIG = { manual: 'Envio manual', confirmacao: 'Confirmação', lembrete: 'Lembrete', falta: 'Falta à consulta', aniversario: 'Aniversário', revisao: 'Revisão', posconsulta: 'Pós-consulta', campanha: 'Campanha' };
+async function mensagensHistorico(body, fo, fr, base) {
+  if (fo === '-') fo = ''; if (fr === '-') fr = '';
+  const h = await GET(`sms/historico?origem=${encodeURIComponent(fo)}&resultado=${encodeURIComponent(fr)}`);
+  body.innerHTML = `<div class="row" style="margin-bottom:10px">${fld('Origem', `<select id="hm-o">${optsArr([['', 'Todas'], ...Object.entries(MSG_ORIG)], fo)}</select>`)}
+    ${fld('Resultado', `<select id="hm-r">${optsArr([['', 'Todos'], ['enviado', 'Enviado'], ['falhou', 'Falhou'], ['sem-consentimento', 'Sem consentimento'], ['sem-contacto', 'Sem contacto'], ['preparado', 'Preparado (por enviar)']], fr)}</select>`)}</div>
+    ${table(h, [{ h: 'Data', cls: 'nowrap', f: r => `<span class="num">${fmtDT(String(r.data || '').replace(' ', 'T'))}</span>` }, { h: 'Paciente', f: r => r.paciente_id ? `<a href="#/paciente/${r.paciente_id}">${esc(r.paciente_nome)}</a>` : esc(r.paciente_nome) },
+    { h: 'Canal', f: r => r.canal === 'email' ? 'E-mail' : 'SMS' }, { h: 'Origem', cls: 'nowrap', f: r => esc(MSG_ORIG[r.origem || 'manual'] || r.origem) },
+    { h: 'Destino', f: r => `<span class="num">${esc(r.telefone)}</span>` },
+    { h: 'Mensagem', cls: 'msg-txt', f: r => `<span class="small">${esc(r.texto).replace(/\n/g, '<br>')}</span>` }, { h: 'Estado', f: r => `<span class="st ${EST_MSG[r.estado] || ''}">${esc(r.estado)}</span>${r.erro ? `<div class="small danger">${esc(r.erro)}</div>` : ''}` },
+    { h: '', f: r => r.estado === 'preparado' ? `<button class="sm" data-env="${r.id}">Marcar enviada</button>` : '' }],
+    { empty: fo || fr ? 'Nenhuma mensagem com estes filtros.' : 'Ainda não saiu nenhuma mensagem. As confirmações, os lembretes e as campanhas ficam registados aqui.', caption: 'Mensagens enviadas' })}`;
+  $$('[data-env]', body).forEach(b => b.onclick = async () => { await act(() => POST('sms/marcar-enviado', { ids: [Number(b.dataset.env)] }), 'Marcada como enviada'); render(); });
+  const fo_ = $('#hm-o', body), fr_ = $('#hm-r', body);
+  fo_.onchange = fr_.onchange = () => go(`${base}/${fo_.value || '-'}/${fr_.value || '-'}`);
+}
+
+// Relatórios › Mensagens (perfis sem Comercial): o histórico e as três listas para avisar os próprios pacientes
+const MSG_ST = {};
+route('mensagens', async (view, [sub = 'historico', fo = '', fr = '']) => {
+  if (podeComercial()) return location.replace(sub === 'historico' ? '#/comercial/mensagens' : '#/comercial/campanhas/' + sub);
+  const SUBS = [['historico', 'Enviadas'], ['aniversarios', 'Aniversários'], ['faltas', 'Faltas recentes'], ['revisao', 'Sem consulta há 1 ano']];
+  if (!SUBS.some(([k]) => k === sub)) sub = 'historico';
+  view.innerHTML = `<div class="page-head"><h1>Relatórios</h1></div>${secTabs(SEC_REL, '#/mensagens')}
+    <div class="subnav">${SUBS.map(([k, l]) => `<button class="${k === sub ? 'active' : ''}" ${k === sub ? 'aria-current="page"' : ''} data-s="${k}">${l}</button>`).join('')}</div>
     <div class="card" id="cm-body"></div>`;
-  $$('.subnav button', view).forEach(b => b.onclick = () => go('#/comunicacao/' + b.dataset.s));
+  $$('.subnav button', view).forEach(b => b.onclick = () => go('#/mensagens/' + b.dataset.s));
   const body = $('#cm-body');
-  if (sub === 'historico') {
-    // de onde veio cada mensagem (envio manual ou automatismo) e o que lhe aconteceu; os filtros vão no endereço: #/comunicacao/historico/<origem>/<resultado>
-    const ORIG = { manual: 'Envio manual', confirmacao: 'Confirmação', lembrete: 'Lembrete', falta: 'Falta à consulta', aniversario: 'Aniversário', revisao: 'Revisão', posconsulta: 'Pós-consulta', campanha: 'Campanha' };
-    if (fo === '-') fo = ''; if (fr === '-') fr = '';
-    const h = await GET(`sms/historico?origem=${encodeURIComponent(fo)}&resultado=${encodeURIComponent(fr)}`);
-    body.innerHTML = `<div class="row" style="margin-bottom:10px">${fld('Origem', `<select id="hm-o">${optsArr([['', 'Todas'], ...Object.entries(ORIG)], fo)}</select>`)}
-      ${fld('Resultado', `<select id="hm-r">${optsArr([['', 'Todos'], ['enviado', 'Enviado'], ['falhou', 'Falhou'], ['sem-consentimento', 'Sem consentimento'], ['sem-contacto', 'Sem contacto'], ['preparado', 'Preparado (por enviar)']], fr)}</select>`)}</div>` + table(h, [{ h: 'Data', f: r => `<span class="num">${esc(r.data)}</span>` }, { h: 'Paciente', f: r => esc(r.paciente_nome) }, { h: 'Canal', f: r => r.canal === 'email' ? 'E-mail' : 'SMS' }, { h: 'Origem', cls: 'nowrap', f: r => esc(ORIG[r.origem || 'manual'] || r.origem) },
-      { h: 'Destino', f: r => `<span class="num">${esc(r.telefone)}</span>` },
-      { h: 'Mensagem', f: r => `<span class="small">${esc(r.texto).replace(/\n/g, '<br>')}</span>` }, { h: 'Estado', f: r => `<span class="st ${EST_MSG[r.estado] || ''}">${esc(r.estado)}</span>${r.erro ? `<div class="small danger">${esc(r.erro)}</div>` : ''}` },
-      { h: '', f: r => r.estado === 'preparado' ? `<button class="sm" data-env="${r.id}">Marcar enviado</button>` : '' }], { empty: 'Sem mensagens' });
-    $$('[data-env]', body).forEach(b => b.onclick = async () => { await POST('sms/marcar-enviado', { ids: [Number(b.dataset.env)] }); render(); });
-    $('#hm-o').onchange = $('#hm-r').onchange = () => go(`#/comunicacao/historico/${$('#hm-o').value || '-'}/${$('#hm-r').value || '-'}`);
-    return;
-  }
+  if (sub === 'historico') return mensagensHistorico(body, fo, fr, '#/mensagens/historico');
   let rows = [], modeloNome = '';
   if (sub === 'aniversarios') {
-    const de = body.dataset.de || isoDate(), ate = body.dataset.ate || addDays(isoDate(), 7);
+    const de = MSG_ST.de || isoDate(), ate = MSG_ST.ate || addDays(isoDate(), 7);
     rows = await GET(`aniversarios?de=${de}&ate=${ate}`); modeloNome = 'Aniversário';
     body.innerHTML = `<div class="row" style="margin-bottom:10px">${fld('De', `<input type="date" id="an-de" value="${de}">`)}${fld('Até', `<input type="date" id="an-ate" value="${ate}">`)}</div>`;
-    $('#an-de').onchange = e => { body.dataset.de = e.target.value; render(); }; $('#an-ate').onchange = e => { body.dataset.ate = e.target.value; render(); };
+    $('#an-de').onchange = e => { MSG_ST.de = e.target.value; render(); }; $('#an-ate').onchange = e => { MSG_ST.ate = e.target.value; render(); };
   } else if (sub === 'faltas') {
     const ms = await GET(`agenda?de=${addDays(isoDate(), -30)}&ate=${isoDate()}`);
     const seen = new Set();
-    rows = ms.filter(m => m.estado_categoria === 'FALTAS' && !seen.has(m.paciente_id) && seen.add(m.paciente_id))
+    rows = ms.filter(m => m.estado_categoria === 'FALTAS' && !m.nao_atribuido && !seen.has(m.paciente_id) && seen.add(m.paciente_id))
       .map(m => ({ id: m.paciente_id, nome: m.paciente_nome, telemovel: m.paciente_telemovel, info: `Faltou a ${fmtDT(m.inicio)} (${m.medico_nome})` }));
     modeloNome = 'Falta à consulta'; body.innerHTML = '<p class="muted">Pacientes que faltaram nos últimos 30 dias.</p>';
-  } else if (sub === 'revisao') {
+  } else {
     rows = (await GET('revisoes')).map(p => ({ ...p, info: 'Última consulta: ' + fmtDate(p.ultima) }));
-    modeloNome = 'Revisão anual'; body.innerHTML = '<p class="muted">Pacientes cuja última consulta realizada foi há mais de um ano e sem marcação futura.</p>';
+    modeloNome = 'Revisão anual'; body.innerHTML = '<p class="muted">Última consulta há mais de um ano e sem marcação futura.</p>';
   }
   const modelos = ativos(L().sms_modelos);
   const mdef = modelos.find(m => m.nome === modeloNome) || modelos[0];
   body.insertAdjacentHTML('beforeend', `${table(rows, [{ h: '', f: r => `<input type="checkbox" data-p="${r.id}" checked aria-label="Enviar a ${esc(r.nome)}">` }, { h: 'Paciente', f: r => `<a href="#/paciente/${r.id}">${esc(r.nome)}</a>` },
     { h: sub === 'aniversarios' ? 'Aniversário' : 'Info', f: r => r.data_nasc ? `${fmtDate(r.data_nasc).slice(0, 5)} (${idade(r.data_nasc) + (r.data_nasc.slice(5) > isoDate().slice(5) ? 1 : 0)} anos)` : esc(r.info) },
-    { h: 'Telemóvel', f: r => esc(r.telemovel) }], { empty: 'Nenhum paciente encontrado' })}
+    { h: 'Telemóvel', f: r => `<span class="num">${esc(r.telemovel || '')}</span>` }], { empty: 'Nenhum paciente nesta lista.' })}
     ${rows.length ? `<div class="row end" style="margin-top:10px"><button class="primary" id="cm-send">Enviar mensagem aos selecionados</button></div>` : ''}`);
   if (rows.length) $('#cm-send').onclick = async () => {
     const ids = $$('[data-p]:checked', body).map(c => Number(c.dataset.p));
-    if (!ids.length) return toast('Selecione pacientes', true);
+    if (!ids.length) return toast('Selecione pelo menos um paciente', true);
     enviarAviso({ paciente_ids: ids }, `Mensagem para ${ids.length} paciente(s)`, mdef?.nome);
   };
 });

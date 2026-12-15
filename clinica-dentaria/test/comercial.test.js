@@ -217,6 +217,24 @@ test('campanhas: a previsão mostra quem fica de fora; só envia com o número c
   assert.equal((await api('POST', 'comercial/campanhas', { ...corpo, segmento: { aniversario_mes: 11 }, confirmar: 0 })).status, 400);
 });
 
+test('campanhas: aniversário entre duas datas (dá a volta ao ano) e pessoas desmarcadas à mão não recebem', async () => {
+  D.run('UPDATE pacientes SET ativo=0'); // segmento limpo
+  const P = async (nome, data_nasc) => (await ok('POST', 't/pacientes', { nome, data_nasc, telemovel: '900000281', sms_ok: 1 })).id;
+  const a = await P('Faz Anos Dia Dez', '1980-06-10'), b = await P('Faz Anos Dia Doze', '1991-06-12'), c = await P('Faz Anos Depois', '1975-06-20'), d = await P('Faz Anos Em Janeiro', '1960-01-02');
+  const ids = async seg => (await ok('POST', 'comercial/campanhas/previsao', { segmento: seg, canais: ['sms'] })).lista.map(x => x.id).sort((x, y) => x - y);
+  assert.deepEqual(await ids({ aniversario_de: '2026-06-10', aniversario_ate: '2026-06-12' }), [a, b], 'só o dia e o mês contam, com os extremos');
+  assert.deepEqual(await ids({ aniversario_de: '2026-06-12' }), [b], 'sem "até": só esse dia');
+  assert.deepEqual(await ids({ aniversario_de: '2026-12-28', aniversario_ate: '2027-01-03' }), [d], 'intervalo que passa o fim do ano');
+  assert.deepEqual(await ids({ aniversario_de: "x' OR 1=1 --", aniversario_ate: '2026-06-12' }), [a, b, c, d].sort((x, y) => x - y), 'data inválida: o filtro não conta (e não entra no SQL)');
+  // desmarcar uma pessoa: o número a confirmar é o que sobra, e ela não recebe
+  const corpo = { nome: 'Parabéns', segmento: { aniversario_de: '2026-06-10', aniversario_ate: '2026-06-12' }, canais: ['sms'], modelo_id: MODELO, excluir: ['p' + b] };
+  assert.equal((await api('POST', 'comercial/campanhas', { ...corpo, confirmar: 2 })).status, 409, 'o número tem de ser o de quem recebe mesmo');
+  const k = await ok('POST', 'comercial/campanhas', { ...corpo, confirmar: 1 });
+  assert.deepEqual(k.lista.map(x => x.paciente_id), [a]); assert.equal(k.excluidos, 0);
+  assert.equal(D.all('SELECT 1 FROM sms_historico WHERE paciente_id=?', b).length, 0);
+  assert.equal((await api('POST', 'comercial/campanhas', { ...corpo, excluir: ['p' + a, 'p' + b], confirmar: 0 })).status, 400, 'todos desmarcados: nada a enviar');
+});
+
 test('campanhas a contactos do funil: só quem deu consentimento; fica no histórico do contacto', async () => {
   D.run("UPDATE contactos SET estado='perdido', perdido_motivo='teste' WHERE estado IN ('novo','contactado','agendado')");
   const com = await novo({ origem: 'Feira', consentimento: true }), semC = await novo({ origem: 'Feira' });

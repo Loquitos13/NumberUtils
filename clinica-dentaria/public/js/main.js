@@ -2,7 +2,7 @@
 /* Arranque, menu, login e atalhos globais */
 const NAV = [
   ['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['pacientes', 'users', 'Pacientes'], ['comercial', 'funnel', 'Comercial', ['admin', 'rececao']], ['faturacao', 'receipt', 'Faturação'],
-  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['listagens', 'chart', 'Relatórios'], ['comunicacao', 'mail', 'Comunicação'],
+  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['listagens', 'chart', 'Relatórios'],
   'sep', ['config', 'settings', 'Configuração'],
 ];
 
@@ -69,6 +69,8 @@ async function novaMarcacao() {
 }
 $('#btn-new-marc').onclick = novaMarcacao;
 $('#btn-new-pac').onclick = () => editPaciente(null, p => go('#/paciente/' + p.id));
+// ecrã estreito: o texto de exemplo cabe na caixa (e não há Ctrl+K num telemóvel)
+{ const mq = matchMedia('(max-width: 600px)'), ph = () => { $('#global-search').placeholder = mq.matches ? 'Pesquisar…' : 'Pesquisar paciente… (Ctrl+K)'; }; mq.addEventListener('change', ph); ph(); }
 patientPicker($('#global-search'), p => { $('#global-search').value = ''; go('#/paciente/' + p.id); });
 const visivel = el => el && el.getClientRects().length && !el.disabled && !el.matches('.danger'); // Ctrl+S nunca carrega num botão de apagar
 // botão de guardar: o principal do modal de cima, ou o [data-save] / "Guardar…" principal da página

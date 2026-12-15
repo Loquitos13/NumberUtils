@@ -378,6 +378,12 @@ function segmento(f = {}) {
     info = "(SELECT 'Última consulta ' || to_char(MAX(m.inicio)::timestamp, 'DD/MM/YYYY') FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE m.paciente_id=p.id AND e.categoria='REALIZADAS')";
   }
   if (mes) { where.push('substr(p.data_nasc, 6, 2) = ?'); par.push(p2(mes)); if (!sem) info = "'Aniversário ' || substr(p.data_nasc, 9, 2) || '/' || substr(p.data_nasc, 6, 2)"; }
+  // aniversário entre duas datas (só conta o dia e o mês; um intervalo que passa o fim do ano dá a volta)
+  const dm = v => /^(\d{4}-)?\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v).slice(-5) : null, ade = dm(f.aniversario_de), aate = dm(f.aniversario_ate) || ade;
+  if (ade) {
+    where.push(ade <= aate ? 'substr(p.data_nasc, 6, 5) BETWEEN ? AND ?' : '(substr(p.data_nasc, 6, 5) >= ? OR substr(p.data_nasc, 6, 5) <= ?)'); par.push(ade, aate);
+    if (!sem) info = "'Aniversário ' || substr(p.data_nasc, 9, 2) || '/' || substr(p.data_nasc, 6, 2)";
+  }
   if (f.orcamento_aberto) where.push("EXISTS (SELECT 1 FROM orcamentos o WHERE o.paciente_id=p.id AND o.estado='aberto')");
   if (f.faltou) {
     where.push(`EXISTS (SELECT 1 FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE m.paciente_id=p.id AND e.categoria='FALTAS' AND m.inicio >= ?
@@ -434,7 +440,9 @@ async function enviarCampanha(body, user) {
   if (!nome) throw erro(400, 'Dê um nome à campanha (ex.: Revisões de outono)');
   const modelo = get('SELECT * FROM sms_modelos WHERE id=?', Number(body.modelo_id) || 0);
   if (!modelo) throw erro(400, 'Escolha um modelo de mensagem');
-  const lista = elegibilidade(segmento(body.segmento || {}), canais), alvos = lista.filter(x => !x.fora);
+  // excluir: pessoas desmarcadas à mão na pré-visualização ("p12" = paciente 12, "c3" = contacto 3)
+  const tirar = new Set((Array.isArray(body.excluir) ? body.excluir : []).slice(0, 5000).map(String));
+  const lista = elegibilidade(segmento(body.segmento || {}), canais).filter(x => !tirar.has(x.tipo + x.id)), alvos = lista.filter(x => !x.fora);
   if (!alvos.length) throw erro(400, 'Ninguém neste segmento pode receber a mensagem (falta consentimento ou contacto)');
   if (alvos.length > LIMITE_CAMPANHA) throw erro(400, `Este segmento tem ${alvos.length} destinatários; o máximo por envio é ${LIMITE_CAMPANHA}. Aperte os filtros e envie por partes.`);
   // confirmação explícita: quem envia escreveu o número de destinatários que viu na pré-visualização

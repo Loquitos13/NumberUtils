@@ -81,7 +81,7 @@ h1 { font-size: 1.38rem; line-height: 1.2; } h2 { font-size: 1.08rem; } h3 { fon
 @media (pointer: coarse) { :root { --faixa-h: 38px; } #faixa a { display: inline-block; line-height: 32px; } }
 /* ecrã estreito ou muito ampliado: o texto quebra em vez de ficar cortado e a faixa deixa de ficar presa */
 @media (max-width: 700px) { #faixa { height: auto; min-height: var(--faixa-h); padding: 3px 16px; white-space: normal; flex-wrap: wrap; position: static; } #faixa:not([hidden]) + #topbar { top: 0; } }
-@media (max-width: 600px) { #topbar .search { flex-basis: 100%; max-width: none; } }
+@media (max-width: 600px) { #topbar .search { max-width: none; } }
 #view { padding: 14px 16px 24px; flex: 1; }
 
 /* ---------- painéis ---------- */
@@ -530,7 +530,9 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
   button.icon, button.sm.icon { min-width: 32px; justify-content: center; }
   input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
   .check { min-height: 32px; }
-  #view a[href]:not(.btn) { display: inline-block; min-height: 32px; line-height: 32px; }
+  /* ligações: 32 px de alvo com espaço por cima e por baixo, sem mexer na entrelinha (um nome em duas linhas ficava com 32 px por linha) */
+  #view a[href]:not(.btn):not(.fact) { display: inline-block; padding-block: 6px; }
+  a.lnk { min-height: 32px; }
 }
 
 /* barra de carregamento: só aparece se a página demorar mais de 300 ms (core.js render) */
@@ -553,3 +555,58 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
 .fc-tipos { border: 0; padding: 0; margin: 0 0 8px; display: grid; grid-template-columns: 1fr 1fr; } .fc-tipos legend { padding: 0; }
 /* ecrã estreito: o menu abre por baixo da barra, encostado à esquerda (senão os últimos grupos saíam do ecrã) */
 @media (max-width: 720px) { .cfg-nav { position: relative; } .cfg-nav > details.mais { position: static; } }
+
+/* ---------- revisão de UX ---------- */
+/* uma ação principal por linha (contorno azul) + "Mais ⋯": a coluna tem sempre a mesma largura e nunca transborda */
+.linha-acoes { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
+.linha-acoes > .acao, .linha-acoes > .primary { min-width: 116px; justify-content: center; }
+button.acao, a.btn.acao { border-color: #b9c6e6; color: var(--blue-ink); font-weight: 600; }
+button.acao:hover, a.btn.acao:hover { background: var(--blue-wash); border-color: var(--blue); }
+/* ligações soltas (fora de uma frase): alvo com 24 px de altura */
+a.lnk { display: inline-flex; align-items: center; min-height: 24px; white-space: nowrap; }
+/* ecrã estreito: a tabela passa a uma ficha por linha (sem deslizar para o lado). Colunas: f-hora, f-quem, f-est, f-sub, f-acoes */
+@media (max-width: 700px) {
+  .fichas-sm thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .fichas-sm table.t, .fichas-sm tbody { display: block; width: 100%; }
+  .fichas-sm tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--rule-2); }
+  .fichas-sm tr:last-child { border-bottom: 0; }
+  .fichas-sm table.t td { display: block; border: 0; padding: 0; text-align: left; }
+  .fichas-sm table.t td.f-hora { order: 1; min-width: 42px; } .fichas-sm table.t td.f-quem { order: 2; flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+  .fichas-sm table.t td.f-est { order: 3; } .fichas-sm table.t td.f-sub { order: 4; flex: 1 1 100%; padding-left: 52px; color: var(--graphite); font-size: .92rem; }
+  .fichas-sm table.t td.f-acoes { order: 5; flex: 1 1 100%; padding-left: 52px; } .fichas-sm table.t td.f-acoes:empty, .fichas-sm table.t td.f-sub:empty { display: none; }
+  .fichas-sm .linha-acoes { justify-content: flex-start; } .fichas-sm .mais-menu { right: auto; left: 0; }
+  .fichas-sm table.t tr.click:hover td { background: none; }
+}
+
+/* ---------- telemóvel ---------- */
+#app { height: 100dvh; } /* 100vh conta a barra do browser que se esconde: o fundo da página ficava tapado */
+button, .btn, a, summary, label.check { touch-action: manipulation; } /* sem a espera do duplo toque */
+@media (hover: none) { a.fact:hover { background: none; } table.t tr.click:hover td { background: transparent; } } /* o "hover" ficava preso depois do toque */
+.so-estreito { display: none; }
+@media (max-width: 700px) {
+  :root { font-size: 14px; }
+  input, select, textarea { font-size: 16px; } /* abaixo de 16 px o iOS amplia a página ao focar o campo */
+  #faixa { justify-content: flex-start; gap: 0 10px; padding: 4px 12px; font-size: .88rem; line-height: 1.3; }
+  #faixa a { line-height: 1.3; padding: 5px 0; }
+  #view { padding: 12px 12px 24px; }
+}
+@media (max-width: 600px) {
+  /* barra de topo numa só linha: a pesquisa ocupa a largura toda enquanto se escreve */
+  #topbar { padding: 8px 12px; gap: 6px; }
+  #topbar .search { flex: 1 1 96px; min-width: 96px; }
+  #topbar .search:focus-within { flex-basis: 100%; }
+  #topbar .spacer { display: none; }
+  .so-largo { display: none; } .so-estreito { display: inline; }
+}
+
+/* separadores com menu "Mais" (ficha do paciente): os itens do menu são ligações */
+.tabs.cfg-nav .mais-menu > a { margin: 0; border: 0; border-radius: var(--r); color: var(--ink); font-weight: 400; white-space: nowrap; }
+.tabs.cfg-nav .mais-menu > a.active { color: var(--blue); font-weight: 600; }
+/* telemóvel: os separadores ficam numa linha que desliza (em vez de três ou quatro linhas de separadores antes do conteúdo) */
+@media (max-width: 700px) {
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } .tabs::-webkit-scrollbar { display: none; }
+  .tabs > a, .tabs > details { flex-shrink: 0; }
+}
+/* menu "Mais ⋯" no rodapé de uma janela: abre para cima, encostado à esquerda */
+.modal footer .mais-menu { top: auto; bottom: calc(100% + 4px); left: 0; right: auto; }
+.mais-menu > button.danger { color: var(--red-ink); }

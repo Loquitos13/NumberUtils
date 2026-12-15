@@ -84,6 +84,17 @@ function escolherFoto(pid) {
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
   ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
 
+// os separadores de todos os dias ficam à vista; os de uso raro vão para "Mais" (o que estiver aberto aparece no próprio botão)
+const FICHA_RAROS = ['perio', 'anamnese', 'proteses', 'anexos', 'contactos'];
+function fichaTabs(id, tab) {
+  if (!FICHA_TABS.some(([k]) => k === tab)) tab = 'resumo';
+  const tabs = FICHA_TABS.filter(([k]) => k !== 'contactos' || podeComercial());
+  const a = ([k, l], menu) => `<a href="#/paciente/${id}/${k}" class="${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''} ${menu ? 'role="menuitem"' : ''}>${l}</a>`;
+  const raros = tabs.filter(([k]) => FICHA_RAROS.includes(k)), aberto = raros.find(([k]) => k === tab);
+  return `<nav class="tabs cfg-nav" aria-label="Secções da ficha">${tabs.filter(([k]) => !FICHA_RAROS.includes(k)).map(t => a(t)).join('')}
+    ${raros.length ? `<details class="mais${aberto ? ' active' : ''}"><summary>${aberto ? esc(aberto[1]) : 'Mais'}</summary><div class="mais-menu" role="menu">${raros.map(t => a(t, true)).join('')}</div></details>` : ''}</nav>`;
+}
+
 route('paciente', async (view, [id, tab = 'resumo']) => {
   const p = await GET(`pacientes/${id}/resumo`);
   view.innerHTML = `<div class="card" style="padding:14px 16px">
@@ -105,7 +116,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
     ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
   </div>
-  ${secTabs(FICHA_TABS.filter(([k]) => k !== 'contactos' || podeComercial()).map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
+  ${fichaTabs(id, tab)}
   <div id="pf-body"></div>`;
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
   $('#pf-edit').onclick = () => editPaciente(p.id, () => render());
@@ -153,15 +164,17 @@ async function tabResumo(el, p) {
     <div class="card"><h2 style="font-size:.92rem">Contactos</h2>
       <div>${morada || '<span class="muted">Sem morada</span>'}</div>
       <dl class="kv" style="margin-top:8px"><dt>Telemóvel</dt><dd class="num">${esc(p.telemovel || '—')}</dd>${p.telefone ? `<dt>Telefone</dt><dd class="num">${esc(p.telefone)}</dd>` : ''}<dt>E-mail</dt><dd>${esc(p.email || '—')}</dd></dl>
-      <div class="muted small" style="margin-top:8px">SNS: ${esc(p.sns || '—')} · CC: ${esc(p.cc || '—')}<br>Profissão: ${esc(p.profissao || '—')}</div>
-      <div class="muted small" style="margin-top:8px">Médico: ${esc(p.medico_nome || '—')}<br>1.ª visita: ${esc(p.razao_nome || '—')}${p.origem ? `<br>Chegou por: ${esc(p.origem)}` : ''}<br>Criado em ${fmtDate(p.criado_em)}${p.alterado_em ? `<br>Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}` : ''}</div>
+      ${p.sns || p.cc || p.profissao ? `<div class="muted small" style="margin-top:8px">${[p.sns && 'SNS: ' + esc(p.sns), p.cc && 'CC: ' + esc(p.cc), p.profissao && 'Profissão: ' + esc(p.profissao)].filter(Boolean).join(' · ')}</div>` : ''}
+      <div class="muted small" style="margin-top:8px">${p.medico_nome ? `Médico: ${esc(p.medico_nome)}<br>` : ''}${p.razao_nome ? `1.ª visita: ${esc(p.razao_nome)}` : ''}${p.origem ? `<br>Chegou por: ${esc(p.origem)}` : ''}<br>Criado em ${fmtDate(p.criado_em)}${p.alterado_em ? `<br>Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}` : ''}</div>
       ${p.contacto_emergencia || p.telefone_emergencia ? `<div style="margin-top:8px"><span class="danger bold">Emergência:</span> ${esc(p.contacto_emergencia || '')} ${esc(p.telefone_emergencia || '')}</div>` : ''}
       ${p.nacionalidade || p.idioma ? `<div class="muted small" style="margin-top:4px">${esc(p.nacionalidade || '')}${p.idioma ? ' · idioma ' + esc(p.idioma) : ''}</div>` : ''}
       ${p.agregado.length || p.titular_nome ? `<h2 style="font-size:.92rem;margin-top:14px">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}
         ${p.agregado.map(m => `<div><a href="#/paciente/${m.id}">${esc(m.nome)}</a> <span class="muted small">${m.id === p.agregado_id ? '(titular)' : ''}${m.data_nasc ? ' ' + idade(m.data_nasc) + ' anos' : ''}</span></div>`).join('')}` : ''}
       ${p.notas ? `<div class="alert info" style="margin-top:10px">${esc(p.notas)}</div>` : ''}</div>
     <div class="card"><h2 style="font-size:.92rem">Consultas</h2>
-      <div><span class="muted">Próxima:</span> ${p.proxima ? `<b>${fmtDT(p.proxima.inicio)}</b> · ${esc(p.proxima.medico_nome)}<br><span class="small">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</span>` : '—'}</div>
+      <div><span class="muted">Próxima:</span> ${p.proxima ? `<a href="#" id="pf-prox" title="Abrir a marcação"><b>${fmtDT(p.proxima.inicio)}</b></a> · ${esc(p.proxima.medico_nome)}<br><span class="small">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</span>
+        ${p.proxima.nao_atribuido ? '' : '<div class="row" style="margin-top:6px"><button type="button" class="sm" id="pf-remarcar">Remarcar</button></div>'}`
+        : '<span class="muted">sem consulta marcada</span> <button type="button" class="sm" id="pf-marcar" style="margin-left:6px">Marcar</button>'}</div>
       <div style="margin-top:10px"><span class="muted">Última:</span> ${p.ultima ? `${fmtDT(p.ultima.inicio)} · ${esc(p.ultima.medico_nome)} · ${esc(p.ultima.estado_nome)}` : '—'}</div>
       <h2 style="font-size:.92rem;margin-top:16px">Financeiro</h2>
       <div class="grid g3 small"><div><div class="muted">Faturado</div><b>${eur(p.saldo.faturado)}</b></div><div><div class="muted">Pago</div><b>${eur(p.saldo.pago)}</b></div>
@@ -176,6 +189,10 @@ async function tabResumo(el, p) {
         + `<div class="row between" style="margin-top:6px"><b>Por fazer${plan.length > 8 ? ` (${plan.length})` : ''}</b><b class="danger">${eur(plan.reduce((s, t) => s + liqTrat(t), 0))}</b></div>` : '<div class="muted">Sem tratamentos planeados</div>'}
     </div></div>
     <div class="card"><h2 style="font-size:.92rem">Últimas notas clínicas</h2>${notas.slice(0, 5).map(n => `<div style="padding:6px 0;border-bottom:1px solid var(--line2)"><div class="muted small">${fmtDT(n.data.replace(' ', 'T'))} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="muted">Sem notas</div>'}</div>`;
+  // telefone a tocar: da ficha vê-se a próxima consulta e remarca-se sem passar por outro ecrã
+  if ($('#pf-prox')) $('#pf-prox').onclick = e => { e.preventDefault(); openMarcacao({ id: p.proxima.id }); };
+  if ($('#pf-remarcar')) $('#pf-remarcar').onclick = () => remarcarNaGrelha(p.proxima);
+  if ($('#pf-marcar')) $('#pf-marcar').onclick = () => novaMarcacao();
 }
 
 // ---------- anamnese ----------
@@ -215,9 +232,11 @@ async function tabNotas(el, p) {
 
 // ---------- marcações do paciente ----------
 async function tabMarcacoes(el, p) {
+  const vazio = '<div class="empty">Ainda não tem marcações.<div style="margin-top:8px"><button type="button" onclick="novaMarcacao()">Nova marcação</button></div></div>';
   const ms = await GET(`pacientes/${p.id}/marcacoes`);
   const faltas = ms.filter(m => m.estado_categoria === 'FALTAS').length;
-  el.innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${ms.length} marcações · ${faltas} falta(s)</div>${table(ms, [
+  if (!ms.length) { el.innerHTML = `<div class="card">${vazio}</div>`; return; }
+  el.innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${pl(ms.length, 'marcação', 'marcações')} · ${pl(faltas, 'falta')}</div>${table(ms, [
     { h: 'Data', f: m => `<b>${fmtDT(m.inicio)}</b>` }, { h: 'Médico', f: m => esc(m.medico_nome) }, { h: 'Serviço', f: m => esc(m.servico_nome) },
     { h: 'Gabinete', f: m => esc(m.gabinete_nome) }, { h: 'Estado', f: m => `<span class="dot" style="background:${esc(m.estado_cor)}"></span>${esc(m.estado_nome)}` }, { h: 'Notas', f: m => esc(m.notas) },
     { h: '', cls: 'right', f: m => `<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a>` },
