@@ -45,8 +45,8 @@ async function check(nome, fn) {
 
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
-  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config'];
-const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos'];
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
 
 async function main() {
   const { base, proc, dataDir } = await startServer();

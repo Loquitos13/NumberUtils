@@ -1,0 +1,94 @@
+/* Comercial (CRM): só o que os componentes de app.css não dão — a lista de seguimento, os filtros de contagem e o contador do menu */
+#side nav a { position: relative; }
+#side .cm-n { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: .8rem; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+#side nav a.active .cm-n { background: var(--red); color: #fff; }
+@media (max-width: 1280px) { #side .cm-n { position: absolute; top: 2px; right: 4px; min-width: 16px; padding: 0 4px; line-height: 16px; font-size: .75rem; } }
+
+.cm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.cm-chips button { border-radius: 14px; padding: 3px 11px; color: var(--graphite); }
+.cm-chips button b { font-variant-numeric: tabular-nums; margin-left: 2px; color: var(--ink); }
+.cm-chips button.active { background: var(--blue-wash); border-color: #c8d4ef; color: var(--blue-ink); }
+.cm-chips button.active b { color: var(--blue-ink); }
+
+.cm-card { padding-top: 10px; }
+.cm-lista { list-style: none; margin: 0; padding: 0; }
+.cm-lista > li { display: flex; align-items: center; gap: 6px 14px; padding: 7px 0; border-bottom: 1px solid var(--rule-2); flex-wrap: wrap; }
+.cm-lista > li:last-child { border-bottom: 0; }
+.cm-quem { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.cm-quem .badge { margin-left: 4px; vertical-align: 1px; white-space: normal; }
+.cm-contacto { flex: 0 1 190px; display: flex; gap: 10px; align-items: baseline; }
+.cm-acoes { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-width: 216px; }
+.cm-acoes > .cm-btn { min-width: 118px; justify-content: center; }
+/* ação principal de cada linha: contorno azul (uma coluna de botões cheios pesava mais do que a lista) */
+button.cm-btn { border-color: #b9c6e6; color: var(--blue-ink); font-weight: 600; }
+button.cm-btn:hover { background: var(--blue-wash); border-color: var(--blue); }
+@media (min-width: 1201px) { td.cm-nome { white-space: nowrap; } }
+.cm-link { border: 0; background: none; padding: 0; min-height: 0; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: rgba(27, 31, 37, .25); text-underline-offset: 2px; cursor: pointer; white-space: normal; text-align: left; }
+.cm-link:hover { background: none; color: var(--blue); text-decoration-color: currentColor; }
+.cm-nota { padding-top: 8px; border-top: 1px solid var(--rule-2); }
+.cm-feitos > summary { cursor: pointer; font-weight: 600; }
+.cm-feitos > .cm-lista { margin-top: 6px; }
+.cm-feitos .cm-quem { color: var(--graphite); }
+
+.cm-vazio { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 16px; }
+.cm-vazio b { color: var(--ink); font-size: 1.08rem; }
+.cm-vazio > div:first-of-type { max-width: 52ch; }
+.cm-presets { gap: 6px; justify-content: flex-start; }
+.cm-vazio .cm-presets { justify-content: center; }
+
+/* escolha única em linha (resultado da chamada, período, público) */
+.cm-seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; background: var(--sheet); }
+.cm-seg label { cursor: pointer; border-left: 1px solid var(--rule-2); }
+.cm-seg label:first-child { border-left: 0; }
+.cm-seg input { position: absolute; opacity: 0; pointer-events: none; }
+.cm-seg span { display: block; padding: 5px 11px; }
+.cm-seg label:hover span { background: var(--hover); }
+.cm-seg input:checked + span { background: var(--blue-wash); color: var(--blue-ink); font-weight: 600; }
+.cm-seg input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+select.cm-estado { width: auto; min-width: 104px; padding: 2px 22px 2px 6px; min-height: 24px; font-size: .9rem; border-left-width: 3px; }
+select.cm-e-novo { border-left-color: var(--red); color: var(--red-ink); font-weight: 600; }
+select.cm-e-agendado, select.cm-e-compareceu { border-left-color: var(--blue); color: var(--blue-ink); }
+select.cm-e-perdido { color: var(--muted); }
+.cm-so-sm { display: none; }
+
+.cm-hist-head { margin: 14px 0 4px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.cm-hist > li { align-items: flex-start; flex-wrap: nowrap; }
+.cm-hist-data { flex: 0 0 96px; padding-top: 1px; }
+.cm-hist-txt { margin-top: 2px; white-space: normal; }
+.cm-hist-vazio { padding: 10px 0; }
+
+.cm-prev-n { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 8px 10px; background: var(--paper); border-radius: var(--r); margin-bottom: 6px; }
+.cm-prev-n b.num { font-size: 1.3rem; }
+.cm-prev-lista { max-height: 190px; }
+.cm-bars .bar { grid-template-columns: 120px 1fr 84px; }
+
+@media (max-width: 1200px) { .cm-nao-md { display: none; } }
+@media (max-width: 1000px) {
+  .cm-nao-sm { display: none; }
+  .cm-so-sm { display: block; }
+}
+@media (max-width: 700px) {
+  .cm-contacto { flex-basis: 100%; order: 3; }
+  .cm-acoes { flex: 1 1 100%; order: 4; justify-content: flex-start; min-width: 0; }
+  .cm-lista > li { padding: 9px 0; }
+  .cm-hist > li { flex-wrap: wrap; }
+  .cm-hist-data { flex-basis: 100%; }
+  .cm-acoes .mais-menu { right: auto; left: 0; }
+  .bars.cm-bars .bar, #cm-body .bars .bar { grid-template-columns: 104px 1fr 64px; }
+}
+@media (pointer: coarse) { .cm-acoes button, .cm-acoes summary, .cm-chips button { min-height: 32px; } select.cm-estado { min-height: 32px; } }
+/* telemóvel: o contador do menu vai para o canto do ícone; em ecrãs estreitos a tabela de contactos passa a uma ficha por linha (sem deslizar para o lado) */
+@media (max-width: 1280px) { #side .cm-n { top: -4px; right: -5px; min-width: 15px; padding: 0 3px; line-height: 15px; font-size: .7rem; } }
+@media (max-width: 1000px) {
+  #cm-res thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #cm-res table, #cm-res tbody { display: block; width: 100%; }
+  #cm-res tr { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; padding: 9px 0; border-bottom: 1px solid var(--rule-2); }
+  #cm-res tr:last-child { border-bottom: 0; }
+  #cm-res td:not(.cm-nao-sm):not(.cm-nao-md) { display: block; border: 0; padding: 0; text-align: left; }
+  #cm-res td.cm-nome { flex: 1 1 50%; min-width: 0; order: 1; }
+  #cm-res td:nth-child(5) { order: 2; }
+  #cm-res td:nth-child(2) { flex: 1 1 100%; order: 3; }
+  #cm-res td:last-child { flex: 1 1 100%; order: 4; }
+  #cm-res td:last-child .mais-menu { right: auto; left: 0; }
+}

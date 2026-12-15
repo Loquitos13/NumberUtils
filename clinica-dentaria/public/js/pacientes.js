@@ -82,7 +82,7 @@ function escolherFoto(pid) {
 
 // ---------- ficha do paciente ----------
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
-  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros']];
+  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
 
 route('paciente', async (view, [id, tab = 'resumo']) => {
   const p = await GET(`pacientes/${id}/resumo`);
@@ -105,7 +105,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
     ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
   </div>
-  ${secTabs(FICHA_TABS.map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
+  ${secTabs(FICHA_TABS.filter(([k]) => k !== 'contactos' || podeComercial()).map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
   <div id="pf-body"></div>`;
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
   $('#pf-edit').onclick = () => editPaciente(p.id, () => render());
@@ -117,7 +117,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, proteses: tabProtesesPac, anexos: tabAnexos };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -154,7 +154,7 @@ async function tabResumo(el, p) {
       <div>${morada || '<span class="muted">Sem morada</span>'}</div>
       <dl class="kv" style="margin-top:8px"><dt>Telemóvel</dt><dd class="num">${esc(p.telemovel || '—')}</dd>${p.telefone ? `<dt>Telefone</dt><dd class="num">${esc(p.telefone)}</dd>` : ''}<dt>E-mail</dt><dd>${esc(p.email || '—')}</dd></dl>
       <div class="muted small" style="margin-top:8px">SNS: ${esc(p.sns || '—')} · CC: ${esc(p.cc || '—')}<br>Profissão: ${esc(p.profissao || '—')}</div>
-      <div class="muted small" style="margin-top:8px">Médico: ${esc(p.medico_nome || '—')}<br>1.ª visita: ${esc(p.razao_nome || '—')}<br>Criado em ${fmtDate(p.criado_em)}${p.alterado_em ? `<br>Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}` : ''}</div>
+      <div class="muted small" style="margin-top:8px">Médico: ${esc(p.medico_nome || '—')}<br>1.ª visita: ${esc(p.razao_nome || '—')}${p.origem ? `<br>Chegou por: ${esc(p.origem)}` : ''}<br>Criado em ${fmtDate(p.criado_em)}${p.alterado_em ? `<br>Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}` : ''}</div>
       ${p.contacto_emergencia || p.telefone_emergencia ? `<div style="margin-top:8px"><span class="danger bold">Emergência:</span> ${esc(p.contacto_emergencia || '')} ${esc(p.telefone_emergencia || '')}</div>` : ''}
       ${p.nacionalidade || p.idioma ? `<div class="muted small" style="margin-top:4px">${esc(p.nacionalidade || '')}${p.idioma ? ' · idioma ' + esc(p.idioma) : ''}</div>` : ''}
       ${p.agregado.length || p.titular_nome ? `<h2 style="font-size:.92rem;margin-top:14px">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}

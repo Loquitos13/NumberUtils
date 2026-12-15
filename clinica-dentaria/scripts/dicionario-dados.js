@@ -148,6 +148,7 @@ const T = {
     agregado_id: 'Agregado familiar (→ pacientes.id do titular).',
     alterado_por: 'Último utilizador que alterou a ficha (→ users.id).',
     alterado_em: 'Data e hora da última alteração.',
+    origem: 'Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal.',
   }],
   servicos: ['Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A designação de um serviço que já consta de documentos emitidos não se altera nem se apaga; desativa-se e cria-se outro.', {
     id: 'Chave interna.',
@@ -292,6 +293,12 @@ const T = {
   notas_clinicas: ['Notas clínicas.'], pacientes_medicos: ['Atribuição de pacientes a médicos (controlo de acesso do perfil médico).'], perio_exames: ['Exames periodontais.'], produtos: ['Produtos de stock (consumíveis; não são artigos de faturação).'],
   proteses: ['Trabalhos de laboratório.'], razoes_visita: ['Razões da primeira visita.'], series: ['Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`.'],
   sms_historico: ['Histórico de SMS e e-mails enviados.'], sms_modelos: ['Modelos de mensagens.'],
+  // Comercial (CRM) — sem relevância fiscal
+  contactos: ['Comercial: pessoas que contactaram a clínica e ainda não são (ou acabam de passar a ser) pacientes. Estado no funil (novo, contactado, agendado, compareceu, perdido), origem, próxima ação, consentimento RGPD (data e texto) e, depois de marcar consulta, a ficha (→ pacientes.id) e a marcação (→ marcacoes.id).'],
+  interacoes: ['Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente.'],
+  seguimentos: ['Comercial: o que a receção já tratou, adiou ou deu como perdido na lista «Hoje». Uma linha por assunto (`chave`, por exemplo `f:<marcação>` para uma falta); `ate` é a data até à qual o assunto fica fora da lista.'],
+  campanhas: ['Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando.'],
+  campanha_destinatarios: ['Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio
 const ORDEM = ['documentos', 'documento_linhas', 'pagamentos', 'series_fiscais', 'fiscal_eventos', 'pacientes', 'servicos', 'ivas', 'entidades', 'tratamentos', 'orcamentos', 'orcamento_linhas', 'users', 'sessions', 'logs', 'config'];

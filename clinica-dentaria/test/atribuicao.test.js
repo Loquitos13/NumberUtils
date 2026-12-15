@@ -228,7 +228,8 @@ test('o médico só vê as suas consultas na agenda; uma consulta sua com um pac
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
-  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */];
+  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
+  'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));
@@ -243,6 +244,11 @@ test('router: cada rota da API está classificada (com ou sem dados de pacientes
   const tabelas = D.tabelas()
     .filter(t => D.colunas(t).some(c => c.name === 'paciente_id') && src.includes(`\n  ${t}: {`));
   assert.deepEqual(tabelas.filter(t => !urls.some(u => u.startsWith(`t/${t}`))), []);
+});
+
+test('comercial: o médico e o assistente não entram (nem veem nomes de pacientes que não são seus)', async () => {
+  for (const quem of ['medA', 'medB', 'assistente']) for (const url of ['comercial/hoje', 'comercial/contactos', 'comercial/campanhas', `comercial/historico?paciente_id=${P1}`, 'comercial/indicadores'])
+    assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
 });
 
 // ---------- atribuir / retirar ----------

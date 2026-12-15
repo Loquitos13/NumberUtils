@@ -97,6 +97,12 @@ ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});
 ep('todos', 'GET', 'config/logo'); ep('admin', 'PUT', 'config/logo', undefined, { binario: true }); ep('admin', 'DELETE', 'config/logo');
 ep('todos', 'POST', `documentos/${N}/impressao`, {}); ep('todos', 'POST', `orcamentos/${N}/impressao`, {});
+// Comercial (CRM): admin e receção; médico e assistente 403 (test/comercial.test.js cobre o comportamento)
+for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/contagem'], ['POST', 'comercial/seguimento', {}], ['GET', 'comercial/contactos'], ['POST', 'comercial/contactos', {}],
+  ['GET', `comercial/contactos/${N}`], ['PUT', `comercial/contactos/${N}`, {}], ['POST', `comercial/contactos/${N}/paciente`, {}], ['POST', `comercial/contactos/${N}/agendar`, {}],
+  ['POST', 'comercial/interacoes', {}], ['GET', 'comercial/historico'], ['GET', 'comercial/origens'], ['GET', 'comercial/campanhas'], ['GET', `comercial/campanhas/${N}`],
+  ['POST', 'comercial/campanhas/previsao', {}], ['POST', 'comercial/campanhas', {}], ['GET', 'comercial/indicadores']]) ep('admin', m, url, corpo, { rececao: true });
+ep('admin', 'DELETE', `comercial/contactos/${N}`); ep('admin', 'PUT', 'comercial/origens', {});
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
