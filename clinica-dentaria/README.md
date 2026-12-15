@@ -61,6 +61,7 @@ A base de dados nova começa **vazia** (só com a tabela de tratamentos/preços,
 | **Stocks** | Produtos, armazéns, entradas/saídas/ajustes/transferências, lotes e validades, alertas de stock mínimo/ideal e validade, quantidade a encomendar |
 | **Relatórios → Listagens** | Agenda: marcações por médico, entidade, utilizador ou paciente; por confirmar; remarcações/desmarcações; faltas; ocupação da agenda; férias e ausências; lista de espera. Conta corrente: mapa de caixa (por meio de pagamento, utilizador, médico), movimentos globais, comissões (do médico que fez o ato, sobre o valor do ato, mesmo quando foi pago por adiantamento ou por uma entidade), produção, pendentes, atos por cobrar, ofertas e **a faturar a entidades** (escolhe-se a entidade e o período e emite-se uma só fatura em nome dela). Orçamentos: pendentes, aprovados, recusados, sem efeito. Tudo com subtotais, exportação para Excel (CSV) e impressão |
 | **Relatórios → Estatísticas** | Marcações por estado e médico, taxa de faltas, faturação mensal, faturação e comissões por médico, recebimentos por método, tratamentos mais realizados, razões da 1.ª visita |
+| **Comercial** (admin e receção) | **Hoje**: uma só lista de trabalho por urgência — contactos novos sem resposta, próximas ações vencidas, faltas por remarcar, pedidos de desmarcação, consultas do próximo dia útil por confirmar, lista de espera com vaga, orçamentos em aberto há mais de 7 dias (`comercial_orc_dias`) e revisões com 12 meses ou mais (5 por dia, `comercial_revisoes_dia`); cada linha tem o telefone e o e-mail clicáveis, uma ação principal e *Mais* (adiar, nota, resolvido, perdido); o número por tratar aparece no menu. **Contactos**: funil Novo → Contactado → Agendado → Compareceu ou Perdido (com motivo), origem configurável, próxima ação, consentimento RGPD; *Marcar consulta* cria ou liga a ficha do paciente (avisa de fichas parecidas) e abre a marcação; passa a *Compareceu* sozinho quando a consulta é realizada e volta à lista se faltar. **Histórico** de contactos por pessoa (também no separador *Contactos* da ficha). **Campanhas**: segmentos por filtros combináveis, lista de quem recebe e de quem fica de fora (sem consentimento ou sem contacto) antes de enviar, confirmação escrevendo o número de destinatários, máximo de 500 por envio, resultados (enviadas, falhadas, quem marcou nos 30 dias seguintes). **Indicadores**: origens, conversão do funil, tempo até à 1.ª resposta, faltas, orçamentos aceites e valor em aberto, pacientes novos por mês, recuperados por campanhas |
 | **Comunicação** | **Envio real de SMS e e-mail**: confirmação automática ao criar a marcação, **lembretes automáticos** X horas antes da consulta, avisos manuais a partir da marcação ou da agenda, aniversários, faltas, revisões; envio de faturas e recibos por e-mail; modelos com assunto e variáveis; histórico com canal, estado e erro. E-mail por SMTP (Microsoft 365, Gmail, servidor próprio); SMS pela Twilio ou por qualquer fornecedor com API HTTP. Só envia a pacientes com consentimento na ficha |
 | **Configuração** | Dados da empresa (NIF, capital social, CRC, ERS, IBAN, representante legal, região fiscal), **tabela de IVA** (taxas PT, Açores e Madeira, códigos ISE/RED/INT/NOR e motivos de isenção M01–M99, impressos nos documentos), dados da clínica e logótipo dos documentos (PNG até 300 KB), horário e dias da agenda, feriados (Páscoa, Sexta-feira Santa, Corpo de Deus e Carnaval calculados automaticamente), médicos (cor, comissão), tabela de tratamentos e preços, especialidades, gabinetes, estados das consultas, razões da 1.ª visita, entidades/seguros com desconto, laboratórios, armazéns, utilizadores e perfis, registo de atividade, cópia de segurança, **importação de pacientes (CSV)** |
 
@@ -170,6 +171,7 @@ clinica-dentaria/
 ├── db.js            Esquema da base de dados, dados iniciais e utilitários
 ├── fiscal.js        Núcleo fiscal: séries, assinatura, ATCUD, texto do QR, anulação, integridade
 ├── cobranca.js      Cobrar a consulta: pagamento, oferta, adiantamento, consultas por cobrar
+├── comercial.js     Comercial (CRM): lista de seguimento, funil de contactos, histórico, campanhas, indicadores
 ├── impressao.js     HTML de impressão dos documentos (Original, 2.ª via, e-mail)
 ├── saft.js          Exportação e verificação do SAF-T (PT) 1.04_01
 ├── qr.js            Gerador de códigos QR (SVG)
@@ -192,9 +194,9 @@ clinica-dentaria/
 ├── data/            Base de dados, anexos e pasta fiscal/ (criada automaticamente, fora do git)
 └── public/          Interface (HTML/CSS/JS sem frameworks)
     ├── index.html
-    ├── app.css
+    ├── app.css · comercial.css
     └── js/  contas · core · agenda · pacientes · anamnese · dentes · odonto · anexos · perio · financeiro (documentos, recibos, conta corrente)
-             · cobranca (janela "Cobrar" e adiantamentos) · modulos · listagens · csv · importar · config
+             · cobranca (janela "Cobrar" e adiantamentos) · comercial (CRM) · modulos · listagens · csv · importar · config
              · fiscal (Configuração › Faturação certificada e Faturação › SAF-T) · main
 ```
 

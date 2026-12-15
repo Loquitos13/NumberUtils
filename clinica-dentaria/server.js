@@ -18,6 +18,7 @@ const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
+const COMERCIAL = require('./comercial').ligar({ enviarMensagens }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -160,7 +161,7 @@ const TABLES = {
   armazens: { cols: ['nome', 'ativo'], admin: true, order: 'id' },
   produtos: { cols: ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor', 'ativo'], admin: false, order: 'nome' },
   sms_modelos: { cols: ['nome', 'assunto', 'texto', 'ativo'], admin: true, order: 'nome' },
-  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo',
+  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo', 'origem',
     'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id'], order: 'nome' },
   tratamentos: { cols: ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'iva', 'iva_id', 'notas', 'orcamento_id', 'marcacao_id'], order: 'data DESC, id DESC' },
   dentes_condicoes: { cols: ['paciente_id', 'dente', 'condicao', 'faces', 'notas', 'data'], order: 'dente' },
@@ -1671,6 +1672,7 @@ async function api(req, res, url) {
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
+    case 'comercial': return COMERCIAL.api(m, parts, body, user, q); // só admin e receção (o módulo recusa os outros perfis)
     case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res, body); // SAF-T (PT): só administradores
     case 'backup': requireAdmin(user);
       if (r1 === 'estado') return estadoCopias();

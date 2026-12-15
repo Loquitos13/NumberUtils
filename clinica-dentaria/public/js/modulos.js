@@ -3,7 +3,7 @@
 
 // ---------- início ----------
 route('inicio', async (view) => {
-  const [d, porCobrar] = await Promise.all([GET('dashboard'), GET('cobranca/pendentes').catch(() => [])]);
+  const [d, porCobrar, seg] = await Promise.all([GET('dashboard'), GET('cobranca/pendentes').catch(() => []), podeComercial() ? GET('comercial/contagem').catch(() => null) : null]);
   const hoje = d.hoje;
   const ativas = hoje.filter(m => !['INATIVAS', 'FALTAS'].includes(m.estado_categoria));
   const medico = App.user.perfil === 'medico';
@@ -15,6 +15,7 @@ route('inicio', async (view) => {
       <a class="fact" href="#/agenda"><div class="l">Marcações hoje</div><div class="v">${ativas.length}</div><div class="small muted">${hoje.filter(m => m.estado_nome === 'Presente').length} presente(s)</div></a>
       ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
         : d.faturado_hoje != null ? `<div class="fact"><div class="l">Os meus atos faturados hoje</div><div class="v ok">${eur(d.faturado_hoje)}</div></div>` : ''}
+      ${seg ? `<a class="fact" href="#/comercial"><div class="l">Seguimento comercial</div><div class="v ${seg.n ? 'danger' : ''}">${seg.n}</div><div class="small muted">contacto(s) por fazer hoje</div></a>` : ''}
       <a class="fact" href="#/proteses/atraso"><div class="l">Próteses em atraso</div><div class="v ${d.proteses_atraso ? 'danger' : ''}">${d.proteses_atraso}</div><div class="small muted">${d.proteses_clinica} na clínica p/ entrega</div></a>
       <a class="fact" href="#/stocks"><div class="l">Alertas de stock</div><div class="v ${d.stock_alertas ? 'warn' : ''}">${d.stock_alertas}</div><div class="small muted">${d.orcamentos_abertos} orçamento(s) em aberto</div></a>
     </div>
@@ -36,7 +37,7 @@ route('inicio', async (view) => {
           <div style="margin-top:8px"><a href="#/comunicacao/aniversarios">Ver aniversários</a></div></div>
         <div class="card"><h3>Atalhos</h3><div class="row">
           <button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button><button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="receberAdiantamento()">Receber adiantamento</button>
-          <button onclick="editOrcamento(null, {})">Novo orçamento</button><button onclick="lembretesAmanha()">Lembretes amanhã</button></div></div>
+          <button onclick="editOrcamento(null, {})">Novo orçamento</button>${podeComercial() ? '<button onclick="cmContacto(null)">Novo contacto</button>' : ''}<button onclick="lembretesAmanha()">Lembretes amanhã</button></div></div>
       </div></div>`;
   bindEstadoRapido(view, render);
 });
