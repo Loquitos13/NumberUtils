@@ -511,16 +511,6 @@ function seed() {
       'Odontopediatria', 'Prostodontia', 'Cirurgia Oral', 'Higiene Oral', 'Estética Dentária'];
     esp.forEach(n => run('INSERT INTO especialidades (nome) VALUES (?)', n));
 
-    const medicos = [
-      // nomes inventados e pouco comuns, de propósito: ninguém os confunde com pessoas reais
-      ['Dra. Anacleta Vilarinho', 'AV', 1, '#2563eb'], ['Dr. Belarmino Taveira', 'BT', 3, '#16a34a'],
-      ['Dra. Crisálida Montesinho', 'CM', 2, '#db2777'], ['Dr. Deodato Quintanilha', 'DQ', 4, '#ea580c'],
-      ['Hig. Eufrásia Barbalho', 'EB', 9, '#0891b2'],
-    ];
-    const demo = process.env.DEMO === '1';
-    if (demo) medicos.forEach(([n, a, e, c], i) => run(
-      'INSERT INTO medicos (nome, abreviatura, especialidade_id, cor, cedula, comissao_pct) VALUES (?,?,?,?,?,?)',
-      n, a, e, c, i < 4 ? String(10000 + i * 137) : '', i < 4 ? 40 : 30));
 
     ['Gabinete 1', 'Gabinete 2', 'Gabinete 3', 'Sala de Higiene'].forEach(n => run('INSERT INTO gabinetes (nome) VALUES (?)', n));
 
@@ -533,12 +523,6 @@ function seed() {
       const txt = `Primeiro acesso à aplicação\n\nUtilizador: admin\nPalavra-passe: ${pw}\n\nVai ser pedida uma nova palavra-passe no primeiro login. Depois disso, apague este ficheiro.\n`;
       if (!remoto) fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
       console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n${remoto ? '' : `  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`}`);
-    }
-    if (demo) {
-      // no computador da clínica a palavra-passe é o próprio login (só serve para experimentar); num alojamento, à vista da Internet, é a ADMIN_PASSWORD
-      const pwDemo = l => hashPassword(remoto ? pw : l);
-      run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?)', 'Receção', 'rececao', pwDemo('rececao'), 'rececao');
-      run('INSERT INTO users (nome, login, pass_hash, perfil, medico_id) VALUES (?,?,?,?,?)', 'Dra. Anacleta Vilarinho', 'ana', pwDemo('ana'), 'medico', 1);
     }
 
     // cores pela regra da clínica: cinzento = por acontecer, azul = em curso/feito, vermelho = alerta
@@ -583,28 +567,6 @@ function seed() {
       'INSERT INTO servicos (codigo, nome, especialidade_id, preco, iva, duracao_min, por_dente) VALUES (?,?,?,?,0,?,?)', c, n, e, p, d, pd));
 
     ['Armazém principal', 'Gabinete 1', 'Gabinete 2'].forEach(n => run('INSERT INTO armazens (nome) VALUES (?)', n));
-    if (demo) {
-    run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('Laboratório Dental Norte', '900 000 201', 'lab@example.com')");
-    run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('ProtLab Gaia', '900 000 202', 'protlab@example.com')");
-    const produtos = [
-      ['LUV-M', 'Luvas nitrilo M (caixa 100)', 'Descartáveis', 'cx', 5, 15, 6.5],
-      ['MASC', 'Máscaras cirúrgicas (caixa 50)', 'Descartáveis', 'cx', 4, 10, 4],
-      ['ANE-ART', 'Articaína 4% 1:100.000 (cx 50)', 'Anestésicos', 'cx', 2, 5, 38],
-      ['COMP-A2', 'Compósito A2 seringa 4g', 'Restauração', 'un', 3, 8, 22],
-      ['ADES', 'Adesivo universal 5ml', 'Restauração', 'un', 1, 3, 65],
-      ['LIMA-K', 'Limas K 25mm sortidas', 'Endodontia', 'cx', 2, 6, 9.5],
-      ['GUTA', 'Cones de guta-percha', 'Endodontia', 'cx', 2, 5, 12],
-      ['ALG', 'Alginato 500g', 'Impressão', 'un', 2, 4, 11],
-      ['SUT', 'Sutura 4/0', 'Cirurgia', 'cx', 1, 3, 45],
-    ];
-    produtos.forEach(([c, n, f, u, mi, id, pc]) => run(
-      'INSERT INTO produtos (codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo) VALUES (?,?,?,?,?,?,?)', c, n, f, u, mi, id, pc));
-    const hoje = new Date().toISOString().slice(0, 10);
-    const qtds = [10, 6, 3, 2, 2, 4, 1, 3, 2];
-    qtds.forEach((q, i) => run(
-      "INSERT INTO movimentos_stock (produto_id, armazem_id, tipo, qtd, data, motivo, lote, validade) VALUES (?,1,'entrada',?,?,'Stock inicial',?,?)",
-      i + 1, q, hoje, 'L' + (2400 + i), i === 2 ? addDays(hoje, 40) : addDays(hoje, 500)));
-    }
 
     const sms = [
       ['Lembrete de consulta', 'Olá {primeiro_nome}, lembramos a sua consulta na {clinica} no dia {data} às {hora} com {medico}. Responda SIM para confirmar. Obrigado!'],
@@ -615,7 +577,7 @@ function seed() {
     ];
     sms.forEach(([n, t]) => run('INSERT INTO sms_modelos (nome, texto) VALUES (?,?)', n, t));
 
-    if (demo) seedDemo();
+    if (process.env.DEMO === '1') seedDemo();
   });
 }
 
@@ -649,6 +611,41 @@ function validarNif(nif) {
 
 // Dados fictícios para demonstração
 function seedDemo() {
+    const medicos = [
+      // nomes inventados e pouco comuns, de propósito: ninguém os confunde com pessoas reais
+      ['Dra. Anacleta Vilarinho', 'AV', 1, '#2563eb'], ['Dr. Belarmino Taveira', 'BT', 3, '#16a34a'],
+      ['Dra. Crisálida Montesinho', 'CM', 2, '#db2777'], ['Dr. Deodato Quintanilha', 'DQ', 4, '#ea580c'],
+      ['Hig. Eufrásia Barbalho', 'EB', 9, '#0891b2'],
+    ];
+    medicos.forEach(([n, a, e, c], i) => run(
+      'INSERT INTO medicos (nome, abreviatura, especialidade_id, cor, cedula, comissao_pct) VALUES (?,?,?,?,?,?)',
+      n, a, e, c, i < 4 ? String(10000 + i * 137) : '', i < 4 ? 40 : 30));
+  // os dados de demonstração contam com os números 1 a 5 para os médicos: numa base que já teve médicos não servem
+  if (get('SELECT MAX(id) m FROM medicos').m !== 5) throw new Error('Dados de demonstração: esta base de dados já foi usada. Crie uma base nova.');
+      // no computador da clínica a palavra-passe é o próprio login (só serve para experimentar); num alojamento, à vista da Internet, é a ADMIN_PASSWORD
+      const pwDemo = l => hashPassword(remoto ? process.env.ADMIN_PASSWORD : l);
+      run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Receção', 'rececao', pwDemo('rececao'), 'rececao');
+      run('INSERT INTO users (nome, login, pass_hash, perfil, medico_id) VALUES (?,?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Dra. Anacleta Vilarinho', 'ana', pwDemo('ana'), 'medico', 1);
+    run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('Laboratório Dental Norte', '900 000 201', 'lab@example.com')");
+    run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('ProtLab Gaia', '900 000 202', 'protlab@example.com')");
+    const produtos = [
+      ['LUV-M', 'Luvas nitrilo M (caixa 100)', 'Descartáveis', 'cx', 5, 15, 6.5],
+      ['MASC', 'Máscaras cirúrgicas (caixa 50)', 'Descartáveis', 'cx', 4, 10, 4],
+      ['ANE-ART', 'Articaína 4% 1:100.000 (cx 50)', 'Anestésicos', 'cx', 2, 5, 38],
+      ['COMP-A2', 'Compósito A2 seringa 4g', 'Restauração', 'un', 3, 8, 22],
+      ['ADES', 'Adesivo universal 5ml', 'Restauração', 'un', 1, 3, 65],
+      ['LIMA-K', 'Limas K 25mm sortidas', 'Endodontia', 'cx', 2, 6, 9.5],
+      ['GUTA', 'Cones de guta-percha', 'Endodontia', 'cx', 2, 5, 12],
+      ['ALG', 'Alginato 500g', 'Impressão', 'un', 2, 4, 11],
+      ['SUT', 'Sutura 4/0', 'Cirurgia', 'cx', 1, 3, 45],
+    ];
+    produtos.forEach(([c, n, f, u, mi, id, pc]) => run(
+      'INSERT INTO produtos (codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo) VALUES (?,?,?,?,?,?,?)', c, n, f, u, mi, id, pc));
+    const hojeIso = new Date().toISOString().slice(0, 10);
+    const qtds = [10, 6, 3, 2, 2, 4, 1, 3, 2];
+    qtds.forEach((q, i) => run(
+      "INSERT INTO movimentos_stock (produto_id, armazem_id, tipo, qtd, data, motivo, lote, validade) VALUES (?,1,'entrada',?,?,'Stock inicial',?,?)",
+      i + 1, q, hojeIso, 'L' + (2400 + i), i === 2 ? addDays(hojeIso, 40) : addDays(hojeIso, 500)));
   // Pessoas que não existem: nomes inventados e pouco comuns, sem NIF (qualquer NIF válido pode ser o de alguém), telemóveis num prefixo
   // que não está atribuído (900) e e-mails em example.com (domínio reservado) — um lembrete enviado por engano não chega a ninguém.
   const nomes = ['Aldegundes Vilarelho', 'Belchior Taboada', 'Clotilde Sarmento-Vaz', 'Deolindo Abrunhosa', 'Eduína Corte-Real', 'Fulgêncio Pestana',
@@ -824,6 +821,15 @@ if (versaoBD() !== VERSAO) tx(() => {
     if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
   }
   run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
+});
+
+// DEMO=1 acrescentada depois de a base de dados já ter sido criada (o caso de um alojamento): os dados de demonstração entram na mesma,
+// desde que ainda não haja médicos, pacientes nem documentos. Uma vez só: fica a marca em config.
+if (process.env.DEMO === '1' && !faltaAdmin && !get("SELECT 1 FROM config WHERE chave='demo'")) tx(() => {
+  if (get("SELECT 1 FROM config WHERE chave='demo'")) return;
+  const vazia = !get('SELECT 1 FROM pacientes') && !get('SELECT 1 FROM medicos') && !get('SELECT 1 FROM documentos') && !get('SELECT 1 FROM laboratorios') && !get('SELECT 1 FROM produtos');
+  if (vazia) try { tx(seedDemo); log(null, 'dados de demonstração', 'criados'); } catch (e) { console.error(e.message); }
+  run("INSERT INTO config VALUES ('demo', ?) ON CONFLICT DO NOTHING", vazia ? '1' : '0');
 });
 
 // tratamentos sem taxa de IVA definida ficam com a taxa isenta (art. 9.º CIVA)

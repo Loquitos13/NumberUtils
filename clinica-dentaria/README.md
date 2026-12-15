@@ -103,7 +103,7 @@ A aplicação corre também como uma função *serverless* da Vercel, com os dad
 
 4. *Deploy*. Abra o endereço, entre com `admin` e a palavra-passe escolhida, e mude-a em *Conta*.
 
-Para experimentar com dados de demonstração, acrescente a variável `DEMO` com o valor `1` **antes do primeiro deploy**: os dados só são criados numa base de dados vazia. Para começar a sério, apague a variável e crie uma base de dados nova no Neon.
+Para experimentar com dados de demonstração, acrescente a variável `DEMO` com o valor `1` e faça *Redeploy*: os dados entram no arranque seguinte, desde que a base ainda não tenha médicos, pacientes nem documentos (numa base já usada não entram). Para começar a sério, apague a variável e crie uma base de dados nova no Neon.
 
 **O que o `vercel.json` define:** todos os endereços vão para a função `api/index.js` (que também serve a interface de `public/`); região `fra1`; 30 s no máximo por pedido; o Postgres embutido fica de fora do pacote (a função usa cerca de 90 MB de memória, muito abaixo do que a Vercel dá); e duas tarefas agendadas por dia, de manhã (horas UTC): `/api/cron/diario` e `/api/cron/lembretes`.
 
