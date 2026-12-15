@@ -103,6 +103,8 @@ A aplicação corre também como uma função *serverless* da Vercel, com os dad
 
 4. *Deploy*. Abra o endereço, entre com `admin` e a palavra-passe escolhida, e mude-a em *Conta*.
 
+Para experimentar com dados de demonstração, acrescente a variável `DEMO` com o valor `1` e faça *Redeploy*: os dados entram no arranque seguinte, desde que a base ainda não tenha médicos, pacientes nem documentos (numa base já usada não entram). Para começar a sério, apague a variável e crie uma base de dados nova no Neon.
+
 **O que o `vercel.json` define:** todos os endereços vão para a função `api/index.js` (que também serve a interface de `public/`); região `fra1`; 30 s no máximo por pedido; o Postgres embutido fica de fora do pacote (a função usa cerca de 90 MB de memória, muito abaixo do que a Vercel dá); e duas tarefas agendadas por dia, de manhã (horas UTC): `/api/cron/diario` e `/api/cron/lembretes`.
 
 **Limites a conhecer**
@@ -126,7 +128,7 @@ Não fizemos um deploy real nem ligámos a um Neon real a partir deste repositó
 | `DATA_DIR` | Pasta de dados: base de dados embutida (`pg/`, com os anexos e a chave fiscal lá dentro) e cópias automáticas; não se usa com `DATABASE_URL` | `data/` ao lado da aplicação |
 | `DATABASE_URL` | Ligação a um servidor Postgres (Neon). Com ela a aplicação não usa o Postgres embutido nem a pasta de dados | — (Postgres embutido) |
 | `ADMIN_PASSWORD` | Palavra-passe do `admin` criado no primeiro arranque (sem ela é aleatória e tem de ser mudada no primeiro login) | aleatória |
-| `DEMO` | `1`: o primeiro arranque cria dados fictícios (médicos, pacientes, marcações) e os utilizadores `rececao` e `ana` | — |
+| `DEMO` | `1`: o primeiro arranque (com a base de dados vazia) cria dados fictícios — 5 médicos, 24 pacientes com nomes inventados, sem NIF e com contactos que não existem, marcações, stocks — e os utilizadores `rececao` e `ana`. No computador da clínica a palavra-passe de cada um é o próprio login; na Vercel é a `ADMIN_PASSWORD` | — |
 | `CRON_SECRET` | Segredo das tarefas agendadas `/api/cron/…` (Vercel) | — |
 | `VERCEL` | Definida pela própria Vercel. Liga o comportamento "atrás de um proxy" (o mesmo de `TRUST_PROXY=1`) | — |
 | `TRUST_PROXY` | `1`: a aplicação está atrás de um proxy de confiança — usa `X-Forwarded-For` (IP do posto), `X-Forwarded-Host` (verificação da origem) e `X-Forwarded-Proto` (cookie `Secure`) | — |

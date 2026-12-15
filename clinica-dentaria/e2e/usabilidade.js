@@ -121,7 +121,7 @@ async function main() {
       await nav('#/agenda'); await toasts(); let n = 0;
       await page.locator('.col').first().locator('.slot[data-t="19:00"]').click(); n++;
       await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
-      await page.locator(`${modalTopo} [data-pac="paciente_id"]`).fill('Rita'); n++;
+      await page.locator(`${modalTopo} [data-pac="paciente_id"]`).fill('Clotilde'); n++;
       await page.waitForSelector(`${modalTopo} .ac-list b`);
       await page.keyboard.press('Enter'); n++;
       await page.locator(`${modalTopo} footer button.primary`).click(); n++;
@@ -135,11 +135,11 @@ async function main() {
       await nav('#/inicio'); let n = 0;
       await page.keyboard.press('Control+k'); n++;
       assert.equal((await ativo()).id, 'global-search', 'Ctrl+K não pôs o foco na pesquisa');
-      await page.keyboard.type('João'); n++;
+      await page.keyboard.type('Belchior'); n++;
       await page.waitForSelector('#topbar .ac-list b');
       await page.keyboard.press('Enter'); n++;
       await page.waitForFunction(() => /^#\/paciente\/\d+/.test(location.hash)); await idle();
-      assert.match(await page.locator('#view h1').first().innerText(), /João/);
+      assert.match(await page.locator('#view h1').first().innerText(), /Belchior/);
       assert.ok(n <= 3, `${n} ações`); return `${n} ações (Ctrl+K, escrever, Enter)`;
     });
 
@@ -247,7 +247,7 @@ async function main() {
       const n1 = await tabAte(a => a.id === 'btn-new-marc', 100);
       await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} [data-pac]`); await page.waitForTimeout(60);
       assert.ok((await ativo()).inModal, 'o foco não entrou no modal');
-      await page.keyboard.type('Pedro'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
+      await page.keyboard.type('Deolindo'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
       const n2 = await tabAte(a => a.name === 'hora', 30);
       await page.keyboard.type('1930');
       const n3 = await tabAte(a => a.inModal && a.tag === 'BUTTON' && a.txt === 'Guardar', 40);
@@ -434,7 +434,7 @@ async function main() {
     await check('Início › Por cobrar: ato feito fora de uma marcação tem "Cobrar" e cobra-se na mesma janela', async () => {
       await fecharModais();
       const p = await page.evaluate(async () => {
-        const p = (await GET('pacientes?limit=1&ativos=1'))[0], s = L().servicos.find(s => s.ativo && s.preco > 0 && !s.iva);
+        const p = (await GET('pacientes?limit=2&ativos=1')).at(-1), s = L().servicos.find(s => s.ativo && s.preco > 0 && !s.iva);
         await POST('t/tratamentos', { paciente_id: p.id, medico_id: L().medicos.find(m => m.ativo).id, servico_id: s.id, descricao: s.nome, preco: s.preco, iva: 0, estado: 'realizado', data: isoDate() });
         return { id: p.id, nome: p.nome, preco: s.preco };
       });

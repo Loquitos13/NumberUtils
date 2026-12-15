@@ -9,7 +9,8 @@ route('inicio', async (view) => {
   const medico = App.user.perfil === 'medico';
   const meus = medico ? hoje.filter(m => m.medico_id === App.user.medico_id) : hoje;
   view.innerHTML = `<div class="page-head"><h1>Hoje</h1><span class="muted">${dataLonga(isoDate())}</span>
-    ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}</div>
+    ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}
+    ${App.user.perfil === 'admin' ? '<span class="grow"></span><a href="#/config/painel">Painel do administrador</a>' : ''}</div>
     <div class="facts">
       <a class="fact" href="#/agenda"><div class="l">Marcações hoje</div><div class="v">${ativas.length}</div><div class="small muted">${hoje.filter(m => m.estado_nome === 'Presente').length} presente(s)</div></a>
       ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
