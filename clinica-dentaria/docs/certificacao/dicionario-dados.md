@@ -197,6 +197,7 @@ Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A de
 | `iva_id` | integer |  |  | Regime de IVA do artigo (→ ivas.id): taxa, código e motivo de isenção. |
 | `simbolo` | text |  |  | Símbolo no odontograma. |
 | `atalho` | integer |  | `0` | 1 = aparece nos atalhos do odontograma. |
+| `portal` | integer |  | `0` | 1 = o paciente pode marcar (ou pedir) este tratamento na Área do paciente; por omissão 0. |
 
 ### ivas
 
@@ -228,6 +229,7 @@ Entidades e seguros (terceiros pagadores). Para faturar a uma entidade o NIF del
 | `morada` | text |  |  | Morada da entidade; copiada para `documentos.cliente_morada` na fatura à entidade. |
 | `cod_postal` | text |  |  | Código postal da entidade (→ `documentos.cliente_cp`). |
 | `localidade` | text |  |  | Localidade da entidade (→ `documentos.cliente_localidade`). |
+| `portal` | integer |  | `0` | 1 = a entidade aparece ao paciente na Área do paciente, para indicar o seu seguro; por omissão 0. |
 
 ### tratamentos
 
@@ -423,13 +425,16 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `interacoes` | Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente. | id, contacto_id, paciente_id, tipo, direcao, texto, resultado, user_id, data |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico, portal |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
 | `pacientes_medicos` | Atribuição de pacientes a médicos (controlo de acesso do perfil médico). | paciente_id, medico_id, motivo, atribuido_por, atribuido_em, ordem |
 | `pedidos_recentes` | Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos. | chave, t, numero |
 | `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em |
+| `portal_codigos` | Área do paciente: códigos de 6 dígitos enviados por e-mail ou SMS para entrar ou para confirmar um contacto novo. Guarda o destino, o resumo (HMAC) do código (nunca o código), as tentativas e se já foi usado; valem 10 minutos e não vão na cópia de segurança. | id, destino, canal, finalidade, codigo_hash, paciente_id, sessao, tentativas, usado, t |
+| `portal_pacientes` | Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida. | paciente_id, acesso_em, entidade_id, beneficiario, seguro_em |
+| `portal_sessoes` | Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, contacto com que se entrou, ficha escolhida, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança. | token_hash, destino, canal, paciente_id, criado, visto |
 | `produtos` | Produtos de stock (consumíveis; não são artigos de faturação). | id, codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo, fornecedor, ativo |
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |

@@ -264,7 +264,9 @@ function baseUrl(doPedido) {
   return v && /^[\w.-]+$/.test(v) ? 'https://' + v : '';
 }
 const AVISO_SEM_URL = 'Falta o endereço público da aplicação (Configuração › E-mail e SMS): as mensagens saíram sem a ligação para o paciente responder.';
-const usaLinks = t => /\{link(_confirmar|_desmarcar|_cancelar)?\}/.test(t || '');
+const usaLinks = t => /\{link(_confirmar|_desmarcar|_cancelar|_area)?\}/.test(t || '');
+// Área do paciente (portal.js): só existe ligada pelo administrador e com um canal para enviar o código de entrada
+const portalLigado = c => c.portal_ativo === '1' && (emailConfigurado(c) || smsConfigurado(c));
 // uma linha do modelo com uma ligação que não existe (sem endereço público, consulta já passada, destinatário sem ficha) não se envia
 const semLinksVazios = (texto, links) => String(texto || '').split('\n').filter(l => (l.match(/\{link\w*\}/g) || []).every(v => links[v.slice(1, -1)])).join('\n');
 
@@ -330,6 +332,7 @@ async function enviarA(o) {
   const out = [], tarefas = [];
   for (const { p, extra, marcacao_id, links } of alvos) {
     if (!p) continue;
+    if (base && p.id && portalLigado(cfg)) links.link_area = `${base}/portal`; // {link_area}: a entrada da Área do paciente (pede sempre o código)
     if (base && (p.id || p.contacto_id != null)) links.link_cancelar = `${base}/c/${p.id ? token('p', p.id) : token('c', p.contacto_id)}`;
     const ctx = { nome: p.nome, primeiro_nome: (p.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone,
       email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...extra, ...links };
@@ -348,7 +351,7 @@ async function enviarA(o) {
             // no HTML as ligações são botões: as linhas do modelo que as trazem ficam só na versão de texto
             const t = modelo.texto || '', tem = v => t.includes(`{${v}}`) && links[v];
             const botoes = [(tem('link') || tem('link_confirmar')) && { texto: 'Confirmo a consulta', url: links.link_confirmar },
-              (tem('link') || tem('link_desmarcar')) && { texto: 'Não posso ir', url: links.link_desmarcar }].filter(Boolean);
+              (tem('link') || tem('link_desmarcar')) && { texto: 'Não posso ir', url: links.link_desmarcar }, tem('link_area') && { texto: 'Abrir a minha área', url: links.link_area }].filter(Boolean);
             const cancelar = marketing ? links.link_cancelar : undefined;
             await module.exports.enviarEmail(cfg, { para: destino, assunto, texto: cancelar && !t.includes('{link_cancelar}') ? `${texto}\n\nNão quero receber estas mensagens: ${cancelar}` : texto,
               html: emailHtml(cfg, { texto: renderModelo(semLinksVazios(t, {}), ctx), botoes, cancelar, logo }),
@@ -506,6 +509,7 @@ form{margin:0 0 12px}label{display:block;font-size:14px;color:#374151;margin:14p
 .ok{border-left:4px solid #1c44a0;padding:10px 12px;background:#e7ecf8;border-radius:4px}.al{border-left:4px solid #dc2626;padding:10px 12px;background:#fef2f2;border-radius:4px}
 .sep{border-top:1px solid #e5e7eb;margin:20px 0 6px}footer{font-size:13px;color:#6b7280;padding:14px 6px 0}a{color:#1c44a0}
 </style></head><body><main><div class="c"><img src="/c/logo" alt="${nome}">${corpo}</div>
+${portalLigado(cfg) && status < 400 ? '<p style="margin:14px 6px 0;font-size:14px"><a href="/portal">Abrir a minha área</a> — consultas, faturas e dados pessoais (pede um código de acesso).</p>' : ''}
 <footer>${[nome, escHtml([cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', ')), cfg.clinica_telefone && `<a href="tel:${escHtml(String(cfg.clinica_telefone).replace(/[^\d+]/g, ''))}">${escHtml(cfg.clinica_telefone)}</a>`].filter(Boolean).join(' · ')}</footer></main></body></html>`;
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
@@ -518,6 +522,26 @@ const corpoForm = req => new Promise((resolve, reject) => {
   req.on('end', () => resolve(new URLSearchParams(Buffer.concat(partes).toString('utf8'))));
   req.on('error', reject);
 });
+
+// Resposta do paciente a uma marcação futura e ativa: confirmar ou pedir para desmarcar. É o mesmo passo para a ligação da mensagem (/c/<token>)
+// e para a Área do paciente (portal.js). m: { id, estado_nome, confirmada_em, desmarcar_em, desmarcar_motivo }. → false se a ação não existe.
+function responder(m, acao, motivoBruto, via = '') {
+  // texto de quem não tem sessão: sem mudanças de linha, 300 caracteres, e sem começar por = + - @ (a lista da receção exporta-se para folha de cálculo)
+  const motivo = String(motivoBruto || '').replace(/\s+/g, ' ').replace(/^[=+\-@\s]+/, '').trim().slice(0, 300) || null;
+  const estado = nome => D.get('SELECT id FROM estados WHERE nome=? AND ativo=1', nome)?.id;
+  if (acao === 'confirmar' && (!m.confirmada_em || m.desmarcar_em)) {
+    // "Confirmada" na agenda é o estado com esse nome: só se mexe em quem ainda está por confirmar (não em quem já está presente, etc.)
+    const conf = ['Marcada', 'A Confirmar'].includes(m.estado_nome) && estado('Confirmada');
+    D.run(`UPDATE marcacoes SET confirmada_em=agora(), desmarcar_em=NULL, desmarcar_motivo=NULL${conf ? ', estado_id=' + Number(conf) : ''} WHERE id=?`, m.id);
+    D.log(null, 'resposta do paciente', `marcação=${m.id} confirmou${via}`);
+  } else if (acao === 'desmarcar' && (!m.desmarcar_em || motivo !== m.desmarcar_motivo)) {
+    // NÃO apaga nem liberta o horário: fica o pedido, a vermelho na agenda e na lista da receção, que liga e remarca
+    const volta = m.estado_nome === 'Confirmada' && estado('A Confirmar');
+    D.run(`UPDATE marcacoes SET desmarcar_em=COALESCE(desmarcar_em, agora()), desmarcar_motivo=?, confirmada_em=NULL${volta ? ', estado_id=' + Number(volta) : ''} WHERE id=?`, motivo, m.id);
+    if (!m.desmarcar_em) D.log(null, 'resposta do paciente', `marcação=${m.id} pediu para desmarcar${via}`);
+  } else if (acao !== 'confirmar' && acao !== 'desmarcar') return false;
+  return true;
+}
 
 // ip: o endereço de quem pede, como o servidor o determina para o bloqueio do login
 async function paginaPublica(req, res, url, ip) {
@@ -556,21 +580,7 @@ async function paginaPublica(req, res, url, ip) {
   if (!m || m.inicio <= dataHora(new Date()) || m.categoria !== 'OUTRAS') return invalida(); // expira no início da consulta; desmarcada/cancelada pela clínica também
   const aqui = '/c/' + partes[1];
   if (post) {
-    const acao = f.get('acao');
-    // texto de quem não tem sessão: sem mudanças de linha, 300 caracteres, e sem começar por = + - @ (a lista da receção exporta-se para folha de cálculo)
-    const motivo = String(f.get('motivo') || '').replace(/\s+/g, ' ').replace(/^[=+\-@\s]+/, '').trim().slice(0, 300) || null;
-    const estado = nome => D.get('SELECT id FROM estados WHERE nome=? AND ativo=1', nome)?.id;
-    if (acao === 'confirmar' && (!m.confirmada_em || m.desmarcar_em)) {
-      // "Confirmada" na agenda é o estado com esse nome: só se mexe em quem ainda está por confirmar (não em quem já está presente, etc.)
-      const conf = ['Marcada', 'A Confirmar'].includes(m.estado_nome) && estado('Confirmada');
-      D.run(`UPDATE marcacoes SET confirmada_em=agora(), desmarcar_em=NULL, desmarcar_motivo=NULL${conf ? ', estado_id=' + Number(conf) : ''} WHERE id=?`, m.id);
-      D.log(null, 'resposta do paciente', `marcação=${m.id} confirmou`);
-    } else if (acao === 'desmarcar' && (!m.desmarcar_em || motivo !== m.desmarcar_motivo)) {
-      // NÃO apaga nem liberta o horário: fica o pedido, a vermelho na agenda e na lista da receção, que liga e remarca
-      const volta = m.estado_nome === 'Confirmada' && estado('A Confirmar');
-      D.run(`UPDATE marcacoes SET desmarcar_em=COALESCE(desmarcar_em, agora()), desmarcar_motivo=?, confirmada_em=NULL${volta ? ', estado_id=' + Number(volta) : ''} WHERE id=?`, motivo, m.id);
-      if (!m.desmarcar_em) D.log(null, 'resposta do paciente', `marcação=${m.id} pediu para desmarcar`);
-    } else if (acao !== 'confirmar' && acao !== 'desmarcar') return invalida();
+    if (!responder(m, f.get('acao'), f.get('motivo'))) return invalida();
     res.writeHead(303, { Location: aqui, 'Cache-Control': 'no-store' }); return res.end(); // depois do POST, um GET: atualizar a página não repete nada
   }
   const [d, h] = m.inicio.split('T');
@@ -586,5 +596,5 @@ async function paginaPublica(req, res, url, ip) {
   return pagina(res, 200, cfg, corpo);
 }
 
-module.exports = { enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING };
+module.exports = { enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado };
 

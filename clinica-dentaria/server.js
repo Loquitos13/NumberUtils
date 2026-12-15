@@ -782,6 +782,15 @@ function baseDe(req) {
 }
 // o endereço de quem pede (atrás de um proxy de confiança, o que o proxy acrescentou): chave dos limites das páginas públicas
 const ipDe = req => String((TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress || '').slice(0, 100);
+// pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite do cookie)
+function origemOk(req) {
+  if (!req.headers.origin) return true;
+  let host; try { host = new URL(req.headers.origin).host; } catch { host = null; }
+  return host === String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
+}
+// Área do paciente (/portal): sessão e rotas próprias, fora de /api (portal.js)
+const PORTAL = require('./portal').ligar({ guardarMarcacao, feriadosAno, baseDe, ipDe, origemOk, readBody, TABLES,
+  seguro: req => HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') });
 
 // envio manual (ecrãs Agenda e Comunicação). canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
 const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.modelo_id ?? 0, canais: body.canais, marcacao_ids: body.marcacao_ids, paciente_ids: body.paciente_ids, enviar: body.enviar, origem: 'manual', user, base });
@@ -1133,11 +1142,7 @@ async function api(req, res, url) {
   const q = url.searchParams;
   const m = req.method;
   // pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite=Strict)
-  if (!['GET', 'HEAD'].includes(m) && req.headers.origin) {
-    let host; try { host = new URL(req.headers.origin).host; } catch { host = null; }
-    const esperado = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
-    if (host !== esperado) throw new HttpError(403, 'Origem do pedido não permitida');
-  }
+  if (!['GET', 'HEAD'].includes(m) && !origemOk(req)) throw new HttpError(403, 'Origem do pedido não permitida');
   if (parts[0] === 'cron') return cron(req, parts[1]); // tarefas agendadas: autenticam-se com CRON_SECRET, não com sessão
   // sem sessão, recusa antes de ler/analisar o corpo (não gasta CPU nem memória com pedidos anónimos)
   if (parts[0] !== 'login' && !currentUser(req)) { res.setHeader('Connection', 'close'); throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.'); }
@@ -1258,6 +1263,7 @@ async function api(req, res, url) {
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {
+      if (id && (r2_ === 'foto' || r2_ === 'portal')) return PORTAL.daFicha(m, r2_, id, body, user, res); // fotografia carregada pelo paciente; estado da Área do paciente na ficha
       if (id && r2_ === 'medicos') {
         if (!atribuiMedicos(user)) throw new HttpError(403, 'Só a receção ou o administrador atribuem médicos aos pacientes');
         if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado');
@@ -1672,6 +1678,7 @@ async function tratar(req, res) {
         { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     }
     if (url.pathname.startsWith('/c/')) return await COM.paginaPublica(req, res, url, ipDe(req)); // respostas do paciente às mensagens: sem sessão, com token
+    if (url.pathname === '/portal' || url.pathname.startsWith('/portal/')) return await PORTAL.tratar(req, res, url); // Área do paciente: sessão própria, nunca a das contas internas
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const out = await api(req, res, url);
     if (out !== undefined && !res.headersSent) send(res, 200, out);
