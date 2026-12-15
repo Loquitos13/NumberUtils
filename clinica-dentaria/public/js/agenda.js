@@ -18,7 +18,8 @@ async function feriadoDe(iso) { return (await loadFeriados(Number(iso.slice(0, 4
 
 route('agenda', async (view, params) => {
   if (params[0] && /^\d{4}-\d{2}-\d{2}$/.test(params[0])) AG.date = params[0];
-  const meds = ativos(L().medicos);
+  // o médico só vê as suas consultas: a agenda dele tem só a sua coluna
+  const souMedico = App.user.perfil === 'medico', meds = ativos(L().medicos).filter(m => !souMedico || m.id === App.user.medico_id);
   if (!AG.medicos) {
     AG.medicos = new Set(App.user.medico_id && App.user.perfil === 'medico' ? [App.user.medico_id] : meds.map(m => m.id));
   }

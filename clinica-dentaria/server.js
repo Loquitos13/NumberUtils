@@ -310,8 +310,10 @@ const AGENDA_SQL = `SELECT m.*, p.nome paciente_nome, p.telemovel paciente_telem
   FROM marcacoes m LEFT JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id
   LEFT JOIN gabinetes g ON g.id=m.gabinete_id LEFT JOIN servicos s ON s.id=m.servico_id LEFT JOIN estados e ON e.id=m.estado_id`;
 
-// agenda do médico: as marcações dos pacientes que não lhe estão atribuídos aparecem (escalonamento), mas sem notas nem telemóvel
+// agenda do médico: só as SUAS consultas (as dos outros médicos não lhe chegam, nem o nome do paciente). Uma consulta sua com um paciente
+// que não lhe está atribuído aparece, mas sem notas nem telemóvel, e não abre a ficha.
 function agendaPara(user, rows) {
+  if (restrito(user)) rows = rows.filter(r => r.medico_id === (user.medico_id ?? -1));
   COBRANCA.estados(rows); // estado da cobrança de cada marcação: por cobrar / cobrada / oferta
   if (!restrito(user)) return rows;
   const meus = new Set(all('SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?', user.medico_id ?? -1).map(r => r.paciente_id));
@@ -1465,7 +1467,9 @@ async function api(req, res, url) {
     case 'bloqueios': {
       const de = q.get('de') || today(); const ate = q.get('ate') || de;
       return all(`SELECT b.*, md.nome medico_nome FROM bloqueios b LEFT JOIN medicos md ON md.id=b.medico_id
-        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ate + 'T23:59', de + 'T00:00').map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
+        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ate + 'T23:59', de + 'T00:00')
+        .filter(b => !restrito(user) || !b.medico_id || b.medico_id === user.medico_id) // o médico vê as suas ausências e as da clínica, não as dos colegas
+        .map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
     }
     case 'espera': {
       const params = [q.get('estado') || 'aguarda'], where = soMeus(user, 'le.paciente_id', ['le.estado = ?'], params);

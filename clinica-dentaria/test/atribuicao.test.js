@@ -216,8 +216,10 @@ test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, asyn
   assert.equal((await pedido('GET', `pacientes/${P1}/resumo`, { ck: ck.medSem })).status, 403);
 });
 
-test('a agenda continua visível ao médico (escalonamento), mas a marcação de P2 não abre', async () => {
+test('o médico só vê as suas consultas na agenda; uma consulta sua com um paciente não atribuído (P2) aparece mas não abre', async () => {
   const ag = (await pedido('GET', 'agenda?de=2031-01-01&ate=2031-12-31', { ck: ck.medA })).json;
+  assert.ok(ag.length && ag.every(m => m.medico_id === MA), 'consultas de outros médicos na agenda do médico A');
+  assert.ok((await pedido('GET', 'agenda?de=2031-01-01&ate=2031-12-31', { ck: ck.rececao })).json.some(m => m.medico_id === MB), 'a receção vê as de todos');
   const m2 = ag.find(m => m.paciente_id === P2);
   assert.ok(m2, 'P2 na agenda');
   assert.equal((await pedido('GET', `marcacoes/${m2.id}`, { ck: ck.medA })).status, 403);
@@ -226,7 +228,7 @@ test('a agenda continua visível ao médico (escalonamento), mas a marcação de
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
-  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* escalonamento: visível ao médico por decisão do dono */];
+  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));
