@@ -291,7 +291,9 @@ const T = {
   laboratorios: ['Laboratórios de prótese.'], lista_espera: ['Lista de espera.'], marcacoes: ['Consultas marcadas na agenda.'], medicos: ['Médicos (cor na agenda, comissão).'], movimentos_stock: ['Entradas, saídas e ajustes de stock.'],
   notas_clinicas: ['Notas clínicas.'], pacientes_medicos: ['Atribuição de pacientes a médicos (controlo de acesso do perfil médico).'], perio_exames: ['Exames periodontais.'], produtos: ['Produtos de stock (consumíveis; não são artigos de faturação).'],
   proteses: ['Trabalhos de laboratório.'], razoes_visita: ['Razões da primeira visita.'], series: ['Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`.'],
-  sms_historico: ['Histórico de SMS e e-mails enviados.'], sms_modelos: ['Modelos de mensagens.'],
+  sms_historico: ['Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha).'], sms_modelos: ['Modelos de mensagens.'],
+  envios_automaticos: ['Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar.'],
+  cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio
 const ORDEM = ['documentos', 'documento_linhas', 'pagamentos', 'series_fiscais', 'fiscal_eventos', 'pacientes', 'servicos', 'ivas', 'entidades', 'tratamentos', 'orcamentos', 'orcamento_linhas', 'users', 'sessions', 'logs', 'config'];

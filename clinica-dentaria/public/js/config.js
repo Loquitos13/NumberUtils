@@ -41,7 +41,7 @@ const CRUD_DEFS = {
   armazens: { table: 'armazens', title: 'Armazém', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   sms: { table: 'sms_modelos', title: 'Modelo de mensagem', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'ativo', h: 'Ativo', t: 'bool' },
     { k: 'assunto', h: 'Assunto (e-mail)', span: 4 },
-    { k: 'texto', h: 'Texto (SMS e corpo do e-mail)', t: 'area', span: 4, help: 'Variáveis: {nome} {primeiro_nome} {data} {dia_semana} {hora} {medico} {servico} {gabinete} {clinica} {telefone_clinica} {email_clinica} {morada_clinica}' }] },
+    { k: 'texto', h: 'Texto (SMS e corpo do e-mail)', t: 'area', span: 4, help: 'Variáveis: {nome} {primeiro_nome} {data} {dia_semana} {hora} {medico} {servico} {gabinete} {clinica} {telefone_clinica} {email_clinica} {morada_clinica}. Ligações para o paciente responder (mensagens de uma marcação): {link} abre a página com «Confirmo» e «Não posso ir»; {link_confirmar} e {link_desmarcar} abrem-na já na resposta; {link_cancelar} deixa de receber mensagens. No e-mail as ligações aparecem como botões; uma linha cuja ligação não exista não é enviada.' }] },
   anamnese: { table: 'anamnese_perguntas', title: 'Pergunta da anamnese', cols: [{ k: 'texto', h: 'Pergunta', req: 1, span: 3 },
     { k: 'tipo', h: 'Tipo', t: 'opt', opts: [['sn', 'Sim / não'], ['texto', 'Texto'], ['escolha', 'Escolha']] },
     { k: 'opcoes', h: 'Opções (só para escolha)', span: 2, help: 'Separadas por ";". Ex.: A; B; AB; O' }, { k: 'ordem', h: 'Ordem', t: 'num' },
@@ -198,16 +198,32 @@ route('config', async (view, [sec = 'clinica']) => {
     return;
   }
   if (sec === 'mensagens') {
-    const mSel = (k) => sel(k, opts(ativos(L().sms_modelos), c[k]));
-    const canais = (k) => `${chk(k + '_sms', (c[k] || '').includes('sms'), 'SMS')}${chk(k + '_email', (c[k] || '').includes('email'), 'E-mail')}`;
+    const mSel = (k) => sel(k, opts(ativos(L().sms_modelos), c[k]), `aria-label="Modelo"`);
+    const canais = (k) => `<span class="nowrap">${chk(k + '_sms', (c[k] || '').includes('sms'), 'SMS')} ${chk(k + '_email', (c[k] || '').includes('email'), 'E-mail')}</span>`;
+    const num = (k, omissao, min) => `<input name="${k}" type="number" min="${min}" value="${esc(c[k] || omissao)}" style="width:4.5em;display:inline-block" aria-label="${k === 'lembrete_horas' ? 'Horas de antecedência' : 'Meses sem consulta'}">`;
+    // [chave de config, nome, quando]: cada automatismo tem <chave>_auto, <chave>_canais e <chave>_modelo_id
+    const AUTOS = [['confirmacao', 'Confirmação', 'Ao criar a marcação'], ['lembrete', 'Lembrete', `${num('lembrete_horas', 24, 1)} horas antes da consulta`],
+      ['falta', 'Falta à consulta', 'No dia seguinte, a quem faltou e não remarcou'], ['aniversario', 'Aniversário', 'No dia de anos'],
+      ['revisao', 'Revisão', `Aos ${num('revisao_meses', 12, 1)} meses sem consulta e sem marcação`], ['posconsulta', 'Pós-consulta', 'No dia seguinte a uma consulta realizada']];
+    // valores publicados por cada fornecedor; o que conta é o resultado de "Testar e-mail" nesta instalação
+    const SMTP = {
+      brevo: ['Brevo', 'smtp-relay.brevo.com', 587, 'starttls', 'Utilizador: o login SMTP que o Brevo mostra em «SMTP e API» (não é o e-mail da conta). Palavra-passe: uma chave SMTP criada nessa página — não serve a palavra-passe da conta nem uma chave de API. O e-mail do remetente tem de ser um endereço ou domínio validado no Brevo.'],
+      google: ['Google Workspace / Gmail', 'smtp.gmail.com', 587, 'starttls', 'Utilizador: o endereço completo. Palavra-passe: uma palavra-passe de aplicação (exige a verificação em dois passos ligada na conta); a palavra-passe normal é recusada.'],
+      m365: ['Microsoft 365', 'smtp.office365.com', 587, 'starttls', 'Utilizador: o endereço completo. O administrador do Microsoft 365 tem de permitir «SMTP autenticado» nessa caixa de correio; com verificação em dois passos é precisa uma palavra-passe de aplicação. A Microsoft está a retirar este modo de acesso: se o teste falhar, use um serviço de envio como o Brevo.'],
+      dominio: ['Alojamento do domínio', '', 465, 'ssl', 'Servidor: o que o alojamento indica (costuma ser mail.oseudominio.pt). Porta 465 com SSL/TLS ou 587 com STARTTLS. Utilizador: o endereço completo; palavra-passe: a da caixa de correio.'],
+    };
+    const fornecedorAtual = Object.keys(SMTP).find(k => SMTP[k][1] && SMTP[k][1] === c.smtp_host) || '';
     body.innerHTML = `<form class="form-grid" id="cf-msg" onsubmit="return false">
-      <div class="s4"><h2 class="h-card">E-mail (SMTP)</h2><p class="muted small" style="margin-top:0">Use os dados da conta de e-mail da clínica (ex.: Microsoft 365: smtp.office365.com, porta 587, STARTTLS; Gmail: smtp.gmail.com, porta 587, com palavra-passe de aplicação).</p></div>
+      <div class="s4"><h2 class="h-card">E-mail (SMTP)</h2></div>
+      ${fld('Fornecedor (preenche o servidor)', `<select id="smtp-forn">${optsArr([['', 'Outro / já preenchido'], ...Object.entries(SMTP).map(([k, v]) => [k, v[0]])], fornecedorAtual)}</select>`, 's2')}
+      <div class="s2 small muted" id="smtp-nota" style="align-self:end"></div>
       ${fld('Servidor SMTP', inp('smtp_host', c.smtp_host, 'placeholder="smtp.exemplo.pt"'), 's2')}${fld('Porta', inp('smtp_porta', c.smtp_porta, 'type="number"'))}
       ${fld('Segurança', sel('smtp_seguranca', optsArr([['starttls', 'STARTTLS (587)'], ['ssl', 'SSL/TLS (465)'], ['nenhuma', 'Sem cifra (não recomendado)']], c.smtp_seguranca)))}
       ${fld('Utilizador', inp('smtp_utilizador', c.smtp_utilizador, 'autocomplete="off"'))}${fld('Palavra-passe', inp('smtp_password', c.smtp_password, 'type="password" autocomplete="new-password"'))}
       ${fld('E-mail do remetente', inp('smtp_de', c.smtp_de, 'type="email"'))}${fld('Nome do remetente', inp('smtp_nome', c.smtp_nome || c.clinica_nome))}
+      <div class="s4 small muted">As respostas dos pacientes vão para o e-mail da clínica (Configuração › Clínica). Os e-mails levam o logótipo dos documentos.</div>
       <div class="s4"><h2 class="h-card" style="margin-top:6px">SMS</h2></div>
-      ${fld('Fornecedor', sel('sms_fornecedor', optsArr([['', 'Nenhum (preparar e enviar pelo telemóvel)'], ['twilio', 'Twilio'], ['http', 'Outro fornecedor (API HTTP)']], c.sms_fornecedor)), 's2')}
+      ${fld('Fornecedor', sel('sms_fornecedor', optsArr([['', 'Nenhum (preparar e enviar pelo telemóvel)'], ['twilio', 'Twilio'], ['http', 'Outro fornecedor (API HTTP)'], ['brevo', 'Brevo (preenche a API HTTP)']], c.sms_fornecedor)), 's2')}
       ${fld('Remetente (nome ou número)', inp('sms_remetente', c.sms_remetente, 'maxlength="11"'))}${fld('Indicativo por omissão', inp('sms_indicativo', c.sms_indicativo))}
       ${fld('Conta (Account SID)', inp('sms_conta', c.sms_conta), 's2 sms-twilio')}${fld('Token / chave da API', inp('sms_token', c.sms_token, 'type="password" autocomplete="new-password"'), 's2 sms-any')}
       ${fld('URL da API (use {para} {numero} {texto} {remetente} {token})', inp('sms_url', c.sms_url, 'placeholder="https://api.fornecedor.pt/sms?to={numero}&text={texto}"'), 's4 sms-http')}
@@ -215,20 +231,35 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Prefixo do token', inp('sms_auth_prefixo', c.sms_auth_prefixo, 'placeholder="Bearer"'), 'sms-http')}<div class="sms-http"></div>
       ${fld('Corpo do pedido (JSON ou formulário)', txt('sms_corpo', c.sms_corpo, 'placeholder=\'{"to":"{para}","from":"{remetente}","text":"{texto}"}\''), 's4 sms-http')}
       <div class="s4"><h2 class="h-card" style="margin-top:6px">Envios automáticos</h2></div>
-      <div class="s2">${chk('confirmacao_auto', c.confirmacao_auto === '1', 'Enviar confirmação quando se cria uma marcação')}<div style="margin:6px 0 0 22px">${canais('confirmacao_canais')}</div></div>
-      ${fld('Modelo da confirmação', mSel('confirmacao_modelo_id'), 's2')}
-      <div class="s2">${chk('lembrete_auto', c.lembrete_auto === '1', 'Enviar lembrete antes da consulta')}<div style="margin:6px 0 0 22px">${canais('lembrete_canais')}</div></div>
-      ${fld('Horas de antecedência', inp('lembrete_horas', c.lembrete_horas || 24, 'type="number" min="1"'))}${fld('Modelo do lembrete', mSel('lembrete_modelo_id'))}
-      <div class="s4 small muted">Os lembretes são verificados a cada 5 minutos enquanto o servidor estiver ligado. Só se enviam a pacientes com consentimento de SMS/e-mail na ficha.</div>
+      <div class="s4 tbl-wrap"><table class="t" id="cf-autos"><thead><tr><th>Automatismo</th><th>Quando</th><th>Canais</th><th>Modelo</th><th>Ligado</th></tr></thead><tbody>
+        ${AUTOS.map(([k, nome, quando]) => `<tr><td><b>${nome}</b></td><td style="min-width:12em">${quando}</td><td>${canais(k + '_canais')}</td><td>${mSel(k + '_modelo_id')}</td>
+          <td><label class="check"><input type="checkbox" name="${k}_auto" ${c[k + '_auto'] === '1' ? 'checked' : ''} aria-label="${nome}: ligado"></label></td></tr>`).join('')}</tbody></table></div>
+      <div class="s4" style="height:2px"></div>
+      ${fld('Endereço público da aplicação', inp('url_publica', c.url_publica, `type="url" placeholder="${esc(location.origin)}"`), 's2')}
+      ${fld('Enviar a partir das', inp('envio_de', c.envio_de || '08:00', 'type="time"'))}${fld('e até às', inp('envio_ate', c.envio_ate || '21:00', 'type="time"'))}
+      <div class="s4 small muted">O endereço público é o que os pacientes abrem a partir da mensagem para confirmar ou avisar que não podem vir (variável {link} dos modelos).
+        Vazio, usa-se o endereço com que a receção está a trabalhar; os envios agendados precisam dele preenchido para levarem a ligação.
+        Só recebem mensagens os pacientes ativos com consentimento de SMS/e-mail na ficha; cada automatismo envia uma única vez. Aniversário e revisão levam a ligação para deixar de receber.</div>
       <div class="s4 row" style="margin-top:8px"><button type="button" id="msg-test-email">Testar e-mail</button><button type="button" id="msg-test-sms">Testar SMS</button><div class="spacer"></div><button class="primary" id="msg-save">Guardar</button></div>
     </form>`;
     const form = $('#cf-msg');
+    const forn = $('#smtp-forn'), nota = () => { $('#smtp-nota').textContent = SMTP[forn.value]?.[4] || 'Use os dados de envio (SMTP) da conta de e-mail da clínica. Confirme sempre com «Testar e-mail».'; };
+    forn.onchange = () => { const v = SMTP[forn.value]; if (v) { if (v[1]) form.smtp_host.value = v[1]; form.smtp_porta.value = v[2]; form.smtp_seguranca.value = v[3]; App.dirty = true; } nota(); };
+    nota();
     const vis = () => { const v = form.sms_fornecedor.value; $$('.sms-twilio', form).forEach(x => x.classList.toggle('hidden', v !== 'twilio')); $$('.sms-http', form).forEach(x => x.classList.toggle('hidden', v !== 'http')); $$('.sms-any', form).forEach(x => x.classList.toggle('hidden', !v)); };
-    form.sms_fornecedor.onchange = vis; vis();
+    form.sms_fornecedor.onchange = () => {
+      if (form.sms_fornecedor.value === 'brevo') { // SMS transacionais do Brevo pela API HTTP genérica; a chave da API escreve-a o administrador no campo do token
+        Object.assign(form.sms_url, { value: 'https://api.brevo.com/v3/transactionalSMS/send' }); form.sms_metodo.value = 'POST'; form.sms_auth_header.value = 'api-key'; form.sms_auth_prefixo.value = '';
+        form.sms_corpo.value = '{"sender":"{remetente}","recipient":"{numero}","content":"{texto}","type":"transactional","unicodeEnabled":true}';
+        form.sms_fornecedor.value = 'http'; toast('Campos do Brevo preenchidos: falta a chave da API (campo Token) e o remetente');
+      }
+      vis();
+    };
+    vis();
     const guardar = async () => {
       const f = readForm(form);
-      for (const k of ['confirmacao_canais', 'lembrete_canais']) { f[k] = [f[k + '_sms'] && 'sms', f[k + '_email'] && 'email'].filter(Boolean).join(','); delete f[k + '_sms']; delete f[k + '_email']; }
-      f.confirmacao_auto = String(f.confirmacao_auto); f.lembrete_auto = String(f.lembrete_auto);
+      for (const [a] of AUTOS) { const k = a + '_canais'; f[k] = [f[k + '_sms'] && 'sms', f[k + '_email'] && 'email'].filter(Boolean).join(','); delete f[k + '_sms']; delete f[k + '_email']; f[a + '_auto'] = String(f[a + '_auto']); }
+      f.url_publica = String(f.url_publica || '').trim().replace(/\/+$/, '');
       await PUT('config', f); await refreshLookups(); App.dirty = false;
     };
     $('#msg-save').onclick = async () => { await act(guardar, 'Configuração guardada'); };
@@ -299,7 +330,8 @@ async function painelAdmin(body) {
     lin(!!p.copia.ultima && p.copia.dias <= 7, 'Cópia de segurança', p.copia.ultima ? `Última cópia descarregada há ${p.copia.dias} dia(s).` : 'Ainda não foi descarregada nenhuma cópia.', '#/config/backup', 'Fazer cópia'),
     p.saft.documentos ? lin(p.saft.enviado, `SAF-T de ${p.saft.mes}`, p.saft.enviado ? 'Marcado como enviado à AT.' : `${p.saft.documentos} documento(s) nesse mês. Entregue o ficheiro no Portal das Finanças e marque-o como enviado.`, '#/saft', 'Abrir') : '',
     lin(p.mensagens.email || p.mensagens.sms, 'E-mail e SMS', [p.mensagens.email ? 'E-mail configurado' : 'E-mail por configurar', p.mensagens.sms ? 'SMS configurado' : 'SMS por configurar',
-      p.mensagens.lembretes ? 'lembretes automáticos ligados' : 'lembretes automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
+      p.mensagens.automaticos ? `${p.mensagens.automaticos} envio(s) automático(s) ligado(s)` : 'envios automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
+    p.mensagens.automaticos && !p.mensagens.url_publica ? lin(false, 'Endereço público por definir', 'As mensagens automáticas saem sem a ligação para o paciente confirmar ou desmarcar.', '#/config/mensagens', 'Definir') : '',
     p.mensagens.cron ? '' : lin(false, 'Tarefas agendadas desligadas', 'Falta a variável CRON_SECRET (16 ou mais caracteres) no alojamento: sem ela não saem lembretes automáticos.', '', ''),
     u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', `${u.por_mudar_pw} utilizador(es) ainda não escolheram a sua palavra-passe.`, '#/config/utilizadores', 'Ver') : '',
     u.sem_medico ? lin(false, 'Médicos sem ficha associada', `${u.sem_medico} utilizador(es) com perfil de médico não estão ligados a um médico e não veem pacientes.`, '#/config/utilizadores', 'Corrigir') : '',

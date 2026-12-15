@@ -409,14 +409,16 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
 | `armazens` | Armazéns de stock. | id, nome, ativo |
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
+| `cancelamentos` | Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens. | id, paciente_id, contacto_id, quando |
 | `dentes_condicoes` | Condições de cada dente no odontograma. | id, paciente_id, dente, condicao, faces, notas, data |
+| `envios_automaticos` | Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar. | id, tipo, paciente_id, marcacao_id, ref, enviado_em |
 | `especialidades` | Especialidades clínicas. | id, nome, ativo, abreviatura |
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
 | `gabinetes` | Gabinetes. | id, nome, ativo |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, sem_cobranca, fecho_clinico |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
@@ -427,6 +429,6 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
-| `sms_historico` | Histórico de SMS e e-mails enviados. | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id |
+| `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |

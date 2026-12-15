@@ -7,6 +7,7 @@ const LISTAGENS = [
     ['agenda-utilizador', 'Marcações por utilizador', { tipo: 'agenda', por: 'utilizador', f: ['utilizador'] }],
     ['agenda-paciente', 'Marcações de um paciente', { tipo: 'agenda', por: 'paciente', f: ['paciente'] }],
     ['confirmar', 'Consultas por confirmar', { tipo: 'confirmar', futuro: true }],
+    ['pedidos-desmarcacao', 'Pedidos de desmarcação', { tipo: 'pedidos-desmarcacao', semDatas: true }],
     ['remarcacoes', 'Remarcações e desmarcações', { tipo: 'remarcacoes' }],
     ['faltas', 'Faltas', { tipo: 'faltas' }],
     ['ocupacao', 'Ocupação da agenda', { tipo: 'ocupacao', f: ['medico'] }],
