@@ -65,11 +65,21 @@ try {
     D.run("DELETE FROM config WHERE chave='esquema_versao'");
   });
 
+  // Os ficheiros da pasta de dados antiga vivem agora na base de dados (tabela ficheiros): a chave de assinatura das faturas, o logótipo e os
+  // anexos dos pacientes. Os originais ficam onde estão. (No alojamento, um anexo acima de 4 MB fica guardado mas não se consegue descarregar.)
+  const pasta = path.dirname(path.resolve(ficheiro)), ler = f => { try { return fs.readFileSync(path.join(pasta, f)); } catch { return null; } };
+  let nFich = 0;
+  const passar = (de, para, mime) => { const d = !D.lerFicheiro(para) && ler(de); if (d) { D.gravarFicheiro(para, d, mime); nFich++; } };
+  passar('fiscal/chave-privada.pem', 'fiscal/chave-privada.pem', 'application/x-pem-file');
+  passar('logo.png', 'logo.png', 'image/png');
+  for (const a of D.all('SELECT ficheiro, mime FROM anexos ORDER BY id')) if (!/(^|[\\/])\.\.([\\/]|$)/.test(a.ficheiro)) passar(path.join('anexos', a.ficheiro), 'anexos/' + a.ficheiro, a.mime);
+  if (D.get('SELECT 1 FROM documentos WHERE hash IS NOT NULL LIMIT 1') && !D.lerFicheiro('fiscal/chave-privada.pem')) avisos.push('há documentos assinados mas não encontrei fiscal/chave-privada.pem ao lado do ficheiro SQLite: sem essa chave não se emitem mais documentos');
+
   const w = Math.max(...resumo.map(r => r[0].length));
   console.log(`\n${'tabela'.padEnd(w)}   SQLite  Postgres`);
   for (const [t, a, b] of resumo) console.log(`${t.padEnd(w)}  ${String(a).padStart(7)}  ${String(b).padStart(8)}`);
   for (const a of avisos) console.log('aviso: ' + a);
   console.log(`\nCopiadas ${resumo.reduce((s, r) => s + r[2], 0)} linhas de ${resumo.length} tabelas para ${process.env.DATABASE_URL ? 'o servidor Postgres de DATABASE_URL' : D.DB_FILE}.`);
-  console.log('O ficheiro SQLite ficou como estava. Os outros ficheiros da pasta de dados (fiscal/, anexos/, logo.png) continuam a ser precisos.\n');
+  console.log(`O ficheiro SQLite ficou como estava. Passaram também ${nFich} ficheiro(s) da pasta de dados (chave fiscal, logótipo, anexos) para a base de dados.\n`);
 } catch (e) { console.error('\nMigração cancelada (nada foi alterado no destino): ' + e.message + '\n'); process.exitCode = 1; }
 finally { origem.close(); D.db.close(); }

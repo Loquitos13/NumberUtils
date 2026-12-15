@@ -40,7 +40,7 @@ const HOST = 'clinica.exemplo.vercel.app';
 function instancia() {
   return new Promise((res, rej) => {
     const f = spawn(process.execPath, [__filename, '--instancia'], { cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, VERCEL: '1', DATABASE_URL: url, DATA_DIR, DEMO: '1', ADMIN_PASSWORD: 'simulacao-vercel', CRON_SECRET: 'segredo-do-cron', DB_CONTAR: '1', TRUST_PROXY: '', PORT: '' } });
+      env: { ...process.env, VERCEL: '1', DATABASE_URL: url, DATA_DIR, DEMO: '1', ADMIN_PASSWORD: 'simulacao-vercel', CRON_SECRET: 'segredo-do-cron-da-simulacao', DB_CONTAR: '1', TRUST_PROXY: '', PORT: '' } });
     filhos.push(f);
     f.stdout.once('data', d => res({ ...JSON.parse(String(d)), parar: () => f.kill() }));
     f.on('exit', c => rej(new Error('a instância saiu com o código ' + c)));
@@ -89,6 +89,9 @@ async function passo(nome, f) {
     assert.equal(r.status, 200, r.txt);
     assert.match(String(r.headers['set-cookie']), /; Secure/);
     A.cookie = B.cookie = String(r.headers['set-cookie']).split(';')[0];
+    // no alojamento a palavra-passe inicial vem de ADMIN_PASSWORD e tem de ser mudada antes de mais nada
+    assert.equal((await pedir(A, 'GET', '/api/lookups')).status, 403);
+    assert.equal((await pedir(A, 'POST', '/api/password', { atual: 'simulacao-vercel', nova: 'outra-palavra-passe' }, { origin: 'https://' + HOST })).status, 200);
     for (const i of [A, B]) assert.equal((await pedir(i, 'GET', '/api/me')).json.login, 'admin');
   });
   await passo('Origin: aceita o endereço público (x-forwarded-host) e recusa outro', async () => {
@@ -139,7 +142,7 @@ async function passo(nome, f) {
   await passo('crons protegidos por CRON_SECRET (Authorization: Bearer …)', async () => {
     for (const c of ['lembretes', 'diario']) {
       assert.ok([401, 403].includes((await pedir(A, 'GET', '/api/cron/' + c, undefined, { cookie: '' })).status), c + ' sem segredo');
-      const r = await pedir(A, 'GET', '/api/cron/' + c, undefined, { cookie: '', authorization: 'Bearer segredo-do-cron' });
+      const r = await pedir(A, 'GET', '/api/cron/' + c, undefined, { cookie: '', authorization: 'Bearer segredo-do-cron-da-simulacao' });
       assert.equal(r.status, 200, `${c}: ${r.status} ${r.txt}`);
     }
   });
