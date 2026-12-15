@@ -445,7 +445,7 @@ async function enviarCampanha(body, user) {
   // cada pessoa recebe só pelos canais em que tem contacto e consentimento
   const grupos = new Map();
   for (const a of alvos.filter(x => x.tipo === 'p')) { const k = a.canais.join(','); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(a.id); }
-  for (const [k, ids] of grupos) for (const r of await S.enviarMensagens({ modelo_id: modelo.id, canais: k.split(','), paciente_ids: ids, enviar: true }, user)) res.push({ paciente_id: r.paciente_id, canal: r.canal, destino: r.destino, estado: r.estado });
+  for (const [k, ids] of grupos) for (const r of await S.enviarMensagens({ modelo_id: modelo.id, canais: k.split(','), paciente_ids: ids, enviar: true, origem: 'campanha' }, user)) res.push({ paciente_id: r.paciente_id, canal: r.canal, destino: r.destino, estado: r.estado });
   const cfg = D.getConfig();
   for (const a of alvos.filter(x => x.tipo === 'c')) res.push(...await mensagemAContacto(get('SELECT * FROM contactos WHERE id=?', a.id), modelo, a.canais, user, cfg));
   tx(() => { for (const r of res) inserir('campanha_destinatarios', { campanha_id: id, paciente_id: r.paciente_id || null, contacto_id: r.contacto_id || null, canal: r.canal, destino: r.destino, estado: r.estado }); });

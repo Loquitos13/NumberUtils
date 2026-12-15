@@ -18,7 +18,7 @@ const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
-const COMERCIAL = require('./comercial').ligar({ enviarMensagens }); // módulo Comercial (CRM): funil, seguimento, campanhas
+const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -322,7 +322,8 @@ function agendaPara(user, rows) {
   return rows;
 }
 
-function guardarMarcacao(id, body, user) {
+// base: endereço do pedido (para as ligações da confirmação automática, quando não há url_publica)
+function guardarMarcacao(id, body, user, base) {
   const o = pick(body, ['paciente_id', 'medico_id', 'gabinete_id', 'servico_id', 'inicio', 'fim', 'estado_id', 'notas', 'primeira']);
   const atual = id ? get('SELECT * FROM marcacoes WHERE id=?', id) : {};
   if (id && !atual) throw new HttpError(404, 'Marcação não encontrada');
@@ -360,7 +361,13 @@ function guardarMarcacao(id, body, user) {
   if (id && pedido && pedido !== atual.estado_id) {
     try { COBRANCA.aoMudarEstado(atual, pedido); } catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; delete o.estado_id; }
   } else if (!id && get("SELECT 1 FROM estados WHERE id=? AND categoria='REALIZADAS'", pedido) && pendente()) o.estado_id = pendente();
-  if (id && o.inicio && o.inicio !== atual.inicio) o.remarcacoes = (atual.remarcacoes || 0) + 1;
+  const cfg = D.getConfig();
+  if (id && o.inicio && o.inicio !== atual.inicio) {
+    o.remarcacoes = (atual.remarcacoes || 0) + 1;
+    // data nova: a resposta do paciente era para a data antiga, e o lembrete volta a contar (regra do lembrete, em comunicacao.js)
+    Object.assign(o, { confirmada_em: null, desmarcar_em: null, desmarcar_motivo: null, lembrete_em: COM.lembreteAoMarcar(cfg, o.inicio) ? agora() : null });
+  }
+  if (!id && COM.lembreteAoMarcar(cfg, o.inicio)) o.lembrete_em = agora(); // marcada já dentro da antecedência: não leva lembrete
   o.alterado_por = user.id; o.alterado_em = agora();
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
   else {
@@ -369,10 +376,9 @@ function guardarMarcacao(id, body, user) {
       try { COBRANCA.aoMudarEstado(get('SELECT * FROM marcacoes WHERE id=?', id), pedido); update('marcacoes', id, { estado_id: pedido }); }
       catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; }
     }
-    const cfg = D.getConfig();
     if (cfg.confirmacao_auto === '1' && cfg.confirmacao_modelo_id && !body.sem_aviso) {
       const mid = id;
-      setImmediate(() => enviarMensagens({ modelo_id: Number(cfg.confirmacao_modelo_id), canais: (cfg.confirmacao_canais || 'sms').split(','), marcacao_ids: [mid], enviar: true }, user)
+      setImmediate(() => COM.enviarA({ modelo_id: Number(cfg.confirmacao_modelo_id), canais: (cfg.confirmacao_canais || 'sms').split(','), marcacao_ids: [mid], origem: 'confirmacao', user, base })
         .catch(e => console.error('confirmação automática:', e.message)));
     }
   }
@@ -765,85 +771,24 @@ function estatisticas(q, user) {
 // ---------- SMS ----------
 const SEGREDOS = ['smtp_password', 'sms_token'];
 const MASCARA = '••••••••';
-function cfgPublica() { const c = D.getConfig(); for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA; return c; }
-const emailConfigurado = c => !!(c.smtp_host && c.smtp_de);
-const smsConfigurado = c => !!c.sms_fornecedor;
+function cfgPublica() { const c = D.getConfig(); for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA; delete c.links_segredo; return c; }
+const { emailConfigurado, smsConfigurado } = COM;
 
-function contextoMarcacao(m, cfg) {
-  const [d, h] = m.inicio.split('T');
-  const dt = new Date(m.inicio);
-  return { data: d.split('-').reverse().join('/'), hora: h, dia_semana: ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'][dt.getDay()],
-    medico: m.medico_nome || '', servico: m.servico_nome || '', gabinete: m.gabinete_nome || '' };
+// endereço com que o pedido chegou (https://host): serve as ligações das mensagens quando a config url_publica está vazia
+function baseDe(req) {
+  const host = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim();
+  const https_ = HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
+  return /^[\w.-]+(:\d+)?$/.test(host) ? `${https_ ? 'https' : 'http'}://${host}` : '';
 }
+// o endereço de quem pede (atrás de um proxy de confiança, o que o proxy acrescentou): chave dos limites das páginas públicas
+const ipDe = req => String((TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress || '').slice(0, 100);
 
-// canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
-async function enviarMensagens(body, user) {
-  const modelo = get('SELECT * FROM sms_modelos WHERE id=?', Number(body.modelo_id) || 0);
-  if (!modelo) throw new HttpError(400, 'Escolha um modelo de mensagem');
-  const cfg = D.getConfig();
-  const canais = (lista(body.canais).length ? body.canais : ['sms']).filter(c => c === 'sms' || c === 'email');
-  const alvos = [];
-  for (const mid of lista(body.marcacao_ids)) {
-    const m = get(`${AGENDA_SQL} WHERE m.id=?`, mid); if (!m) continue;
-    alvos.push({ p: get('SELECT * FROM pacientes WHERE id=?', m.paciente_id), extra: contextoMarcacao(m, cfg), marcacao_id: m.id });
-  }
-  for (const pid of lista(body.paciente_ids)) { const p = get('SELECT * FROM pacientes WHERE id=?', pid); if (p) alvos.push({ p, extra: {} }); }
-  const out = []; const tarefas = [];
-  for (const { p, extra, marcacao_id } of alvos) {
-    const ctx = { nome: p.nome, primeiro_nome: (p.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone,
-      email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...extra };
-    const texto = COM.renderModelo(modelo.texto, ctx);
-    const assunto = COM.renderModelo(modelo.assunto || modelo.nome, ctx);
-    for (const canal of canais) tarefas.push(async () => {
-      const destino = canal === 'sms' ? (p.telemovel || p.telefone || '') : (p.email || '');
-      let estado, erro = null;
-      if (!destino) estado = canal === 'sms' ? 'sem número' : 'sem e-mail';
-      else if (canal === 'sms' ? !p.sms_ok : !p.email_ok) estado = 'sem consentimento';
-      else if (body.enviar === false || !(canal === 'sms' ? smsConfigurado(cfg) : emailConfigurado(cfg))) estado = 'preparado';
-      else {
-        try {
-          if (canal === 'sms') await COM.enviarSMS(cfg, { para: destino, texto });
-          else await COM.enviarEmail(cfg, { para: destino, assunto, texto, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">${escHtml(texto).replace(/\n/g, '<br>')}</div>` });
-          estado = 'enviado';
-        } catch (e) { estado = 'erro'; erro = e.message; }
-      }
-      run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id) VALUES (?,?,?,agora(),?,?,?,?,?)",
-        p.id, destino, canal === 'email' ? `${assunto}\n\n${texto}` : texto, estado, user ? user.id : null, canal, erro, marcacao_id || null);
-      out.push({ paciente_id: p.id, nome: p.nome, canal, destino, telefone: canal === 'sms' ? destino : '', texto, assunto, estado, erro });
-    });
-  }
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(5, tarefas.length) }, async () => { while (i < tarefas.length) await tarefas[i++](); }));
-  return out;
-}
+// envio manual (ecrãs Agenda e Comunicação). canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
+const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.modelo_id ?? 0, canais: body.canais, marcacao_ids: body.marcacao_ids, paciente_ids: body.paciente_ids, enviar: body.enviar, origem: 'manual', user, base });
 
-// lembretes automáticos: a cada 5 minutos no processo permanente (setInterval) ou pelo cron do alojamento (GET /api/cron/lembretes).
-// Duas execuções ao mesmo tempo (duas instâncias, dois crons) não enviam a dobrar: cada marcação é marcada na base de dados antes de enviar,
-// e só envia quem a conseguiu marcar (o UPDATE … WHERE lembrete_em IS NULL é atómico). → número de marcações com lembrete enviado nesta execução
-let lembretesAtivos = false; // só poupa trabalho dentro do mesmo processo; quem garante é a marca na base de dados
-async function lembretesAutomaticos() {
-  const cfg = D.getConfig();
-  if (cfg.lembrete_auto !== '1' || !cfg.lembrete_modelo_id || lembretesAtivos) return 0;
-  const canais = (cfg.lembrete_canais || 'sms').split(',').filter(c => (c === 'sms' && smsConfigurado(cfg)) || (c === 'email' && emailConfigurado(cfg)));
-  if (!canais.length) return 0; // sem fornecedor configurado: não gastar o lembrete
-  lembretesAtivos = true;
-  let n = 0;
-  try {
-    const horas = Number(cfg.lembrete_horas) || 24;
-    const agoraD = new Date(); const lim = new Date(agoraD.getTime() + horas * 3600e3);
-    const f = d => `${dataLocal(d)}T${horaLocal(d)}`;
-    const ids = all(`SELECT m.id FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio > ? AND m.inicio <= ? AND m.lembrete_em IS NULL
-      AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS') ORDER BY m.inicio, m.id`, f(agoraD), f(lim)).map(r => r.id);
-    for (const id of ids) {
-      if (!run("UPDATE marcacoes SET lembrete_em=agora() WHERE id=? AND lembrete_em IS NULL", id).changes) continue; // outra execução ficou com ela
-      await enviarMensagens({ modelo_id: Number(cfg.lembrete_modelo_id), canais, marcacao_ids: [id], enviar: true }, null);
-      n++;
-    }
-    if (n) D.log(null, 'lembretes automáticos', `${n} marcação(ões)`);
-  } catch (e) { console.error('lembretes:', e.message); }
-  finally { lembretesAtivos = false; }
-  return n;
-}
+// mensagens automáticas (lembretes, faltas, aniversários, revisões, pós-consulta): a cada 5 minutos no processo permanente (setInterval) ou
+// pelo cron do alojamento (GET /api/cron/lembretes). As regras estão em comunicacao.js. → número de lembretes enviados nesta execução
+const lembretesAutomaticos = async opcoes => (await COM.automaticos(opcoes)).lembretes;
 
 // ---------- tarefas agendadas pelo alojamento (modo remoto: não há processo permanente para os setInterval) ----------
 // GET /api/cron/lembretes e GET /api/cron/diario, com Authorization: Bearer <CRON_SECRET> (é o que o cron da Vercel envia). Sem sessão: a rota
@@ -857,7 +802,8 @@ function exigirCron(req) {
 async function cron(req, tarefa) {
   if (req.method !== 'GET') throw new HttpError(405, 'Método não suportado');
   exigirCron(req);
-  if (tarefa === 'lembretes') return { ok: true, lembretes: await lembretesAutomaticos() };
+  // diario: o cron pode correr uma só vez por dia (janela do lembrete até ao fim do dia); 22 s de envios, que o pedido tem 30
+  if (tarefa === 'lembretes') return { ok: true, ...await COM.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
     const v = FISCAL.verificar({ completo: false }), t = Date.now();
     return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada },
@@ -1030,6 +976,11 @@ function listagem(tipo, q, user) {
       const where = ['m.inicio BETWEEN ? AND ?', "e.nome IN ('Marcada','A Confirmar')"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id'); soMeus(user, 'm.paciente_id', where, params);
       const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
       return { titulo: 'Consultas por confirmar', cols: agCols, rows };
+    }
+    case 'pedidos-desmarcacao': { // o paciente respondeu "não posso ir" pela ligação da mensagem: a receção liga e remarca (ou desmarca)
+      const where = ['m.desmarcar_em IS NOT NULL', 'm.inicio > ?', "COALESCE(e.categoria,'OUTRAS') = 'OUTRAS'"], params = [agora().replace(' ', 'T')]; filtro(where, params, 'm.medico_id', 'medico_id'); soMeus(user, 'm.paciente_id', where, params);
+      const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
+      return { titulo: 'Pedidos de desmarcação', cols: [...agCols.slice(0, 4), { k: 'desmarcar_motivo', h: 'Motivo' }, { k: 'desmarcar_em', h: 'Pedido em' }], rows };
     }
     case 'remarcacoes': {
       const where = ['m.inicio BETWEEN ? AND ?', "(m.remarcacoes > 0 OR e.categoria='INATIVAS')"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id'); soMeus(user, 'm.paciente_id', where, params);
@@ -1245,7 +1196,7 @@ async function api(req, res, url) {
       if (m === 'GET') return cfgPublica();
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
-      if (Object.keys(body).some(k => /^(backup_|saft_|instalado_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
+      if (Object.keys(body).some(k => /^(backup_|saft_|instalado_|links_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
       // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
       if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
@@ -1423,8 +1374,8 @@ async function api(req, res, url) {
     }
     case 'marcacoes': {
       if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
-      if (m === 'POST') return guardarMarcacao(null, body, user);
-      if (m === 'PUT' && id) return guardarMarcacao(id, body, user);
+      if (m === 'POST') return guardarMarcacao(null, body, user, baseDe(req));
+      if (m === 'PUT' && id) return guardarMarcacao(id, body, user, baseDe(req));
       if (m === 'DELETE' && id) {
         // consulta com fecho clínico, "sem cobrança" ou atos feitos: apagá-la fazia desaparecer o que está por cobrar
         if (!isAdmin(user) && get("SELECT 1 FROM marcacoes m WHERE m.id=? AND (m.fecho_clinico IS NOT NULL OR m.sem_cobranca IS NOT NULL OR EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado'))", id)) {
@@ -1599,9 +1550,13 @@ async function api(req, res, url) {
       return rows.filter(r => md(de) <= md(ate) ? (md(r.data_nasc) >= md(de) && md(r.data_nasc) <= md(ate)) : (md(r.data_nasc) >= md(de) || md(r.data_nasc) <= md(ate)));
     }
     case 'sms': {
-      if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user);
+      if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user, baseDe(req));
       if (r1 === 'historico') {
         const params = [], where = soMeus(user, 'h.paciente_id', [], params);
+        // filtros: origem (manual, confirmacao, lembrete, falta, aniversario, revisao, posconsulta, campanha…) e resultado
+        const RES = { enviado: ['enviado'], falhou: ['erro'], 'sem-consentimento': ['sem consentimento'], 'sem-contacto': ['sem número', 'sem e-mail'], preparado: ['preparado'] }[q.get('resultado')];
+        if (q.get('origem')) { where.push("COALESCE(h.origem,'manual') = ?"); params.push(q.get('origem')); }
+        if (RES) { where.push(`h.estado IN (${RES.map(() => '?').join(',')})`); params.push(...RES); }
         return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params);
       }
       if (r1 === 'teste' && m === 'POST') {
@@ -1609,7 +1564,7 @@ async function api(req, res, url) {
         const cfg = D.getConfig();
         if (!(body.canal === 'email' ? emailConfigurado(cfg) : smsConfigurado(cfg))) throw new HttpError(400, `Configure primeiro o envio de ${body.canal === 'email' ? 'e-mail (SMTP)' : 'SMS'}`);
         try {
-          if (body.canal === 'email') await COM.enviarEmail(cfg, { para: body.para, assunto: 'Teste de e-mail — ' + (cfg.clinica_nome || 'Clínica'), texto: 'Se recebeu esta mensagem, o envio de e-mail está a funcionar.' });
+          if (body.canal === 'email') await COM.emailDeTeste(cfg, body.para); // com o aspeto das mensagens a sério (logótipo, botões)
           else await COM.enviarSMS(cfg, { para: body.para, texto: 'Teste de SMS — ' + (cfg.clinica_nome || 'Clínica') });
         } catch (e) { throw new HttpError(502, 'O envio falhou: ' + e.message); } // o admin precisa do motivo para corrigir a configuração
         return { ok: true };
@@ -1626,6 +1581,7 @@ async function api(req, res, url) {
       return {
         ambito,
         hoje: agendaPara(user, marc),
+        pedidos_desmarcacao: listagem('pedidos-desmarcacao', new URLSearchParams(), user).rows.map(r => ({ id: r.id, paciente_nome: r.paciente_nome, telemovel: r.telemovel, inicio: r.inicio, motivo: r.desmarcar_motivo })),
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
@@ -1651,7 +1607,7 @@ async function api(req, res, url) {
           falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
         copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
         saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
-        mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
+        mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, automaticos: COM.AUTOMATISMOS.filter(k => c[k + '_auto'] === '1').length, url_publica: !!COM.baseUrl(baseDe(req)), cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
         utilizadores: { ativos: n('SELECT COUNT(*) n FROM users WHERE ativo=1'), por_mudar_pw: n('SELECT COUNT(*) n FROM users WHERE ativo=1 AND trocar_pw=1'),
           sem_medico: n("SELECT COUNT(*) n FROM users WHERE ativo=1 AND perfil='medico' AND medico_id IS NULL"),
           falhados_24h: n("SELECT COUNT(*) n FROM logs WHERE acao='login falhado' AND data > agora('-24 hours')"),
@@ -1715,6 +1671,7 @@ async function tratar(req, res) {
       return send(res, 503, `<!doctype html><html lang="pt"><meta charset="utf-8"><title>Configuração em falta</title><body style="font-family:sans-serif;max-width:40em;margin:15vh auto;padding:0 1em"><h1>Configuração em falta</h1><p>${MSG_FALTA_ADMIN}</p></body></html>`,
         { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     }
+    if (url.pathname.startsWith('/c/')) return await COM.paginaPublica(req, res, url, ipDe(req)); // respostas do paciente às mensagens: sem sessão, com token
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const out = await api(req, res, url);
     if (out !== undefined && !res.headersSent) send(res, 200, out);

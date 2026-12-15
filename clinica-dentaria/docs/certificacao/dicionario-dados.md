@@ -412,8 +412,10 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
 | `campanha_destinatarios` | Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`. | id, campanha_id, paciente_id, contacto_id, canal, destino, estado |
 | `campanhas` | Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando. | id, nome, segmento, modelo_id, canais, excluidos, user_id, criado_em |
+| `cancelamentos` | Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens. | id, paciente_id, contacto_id, quando |
 | `contactos` | Comercial: pessoas que contactaram a clínica e ainda não são (ou acabam de passar a ser) pacientes. Estado no funil (novo, contactado, agendado, compareceu, perdido), origem, próxima ação, consentimento RGPD (data e texto) e, depois de marcar consulta, a ficha (→ pacientes.id) e a marcação (→ marcacoes.id). | id, nome, telemovel, email, origem, recomendado_por, interesse, notas, responsavel_id, proxima_data, proxima_acao, consent_data, consent_texto, estado, perdido_motivo, paciente_id, marcacao_id, criado_por, criado_em, alterado_em |
 | `dentes_condicoes` | Condições de cada dente no odontograma. | id, paciente_id, dente, condicao, faces, notas, data |
+| `envios_automaticos` | Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar. | id, tipo, paciente_id, marcacao_id, ref, enviado_em |
 | `especialidades` | Especialidades clínicas. | id, nome, ativo, abreviatura |
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
@@ -421,7 +423,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `interacoes` | Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente. | id, contacto_id, paciente_id, tipo, direcao, texto, resultado, user_id, data |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, sem_cobranca, fecho_clinico |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
@@ -433,6 +435,6 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |
 | `seguimentos` | Comercial: o que a receção já tratou, adiou ou deu como perdido na lista «Hoje». Uma linha por assunto (`chave`, por exemplo `f:<marcação>` para uma falta); `ate` é a data até à qual o assunto fica fora da lista. | id, chave, estado, ate, nota, titulo, user_id, data |
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
-| `sms_historico` | Histórico de SMS e e-mails enviados. | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id |
+| `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |

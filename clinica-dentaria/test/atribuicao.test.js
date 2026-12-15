@@ -364,12 +364,13 @@ test('agregado familiar: o médico não lê a família de pacientes que não sã
 test('listagens do médico: só pacientes atribuídos, mesmo em linhas com o nome dele (ex.: depois de retirada a atribuição)', async () => {
   const est = D.get("SELECT id FROM estados WHERE nome='Marcada'").id;
   D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id, notas, remarcacoes) VALUES (?,?,?,?,?,?,1)', P2, MA, `${DIA(-2)}T11:00`, `${DIA(-2)}T11:30`, est, 'x');
+  D.run("INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id, desmarcar_em) VALUES (?,?,?,?,?,'2031-01-01 10:00')", P2, MA, `${DIA(400)}T11:00`, `${DIA(400)}T11:30`, est); // pediu para desmarcar
   D.run('INSERT INTO lista_espera (paciente_id, medico_id) VALUES (?,?)', P2, MA);
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco) VALUES (?,?,'Exo','realizado',?,20)", P2, MA, HOJE);
   await ok('POST', 'orcamentos', { paciente_id: P2, medico_id: MA, data: HOJE, linhas: [{ descricao: 'Ato', preco: 1, iva_id: ISE }] });
   await ok('POST', 'documentos', { tipo: 'FR', paciente_id: P2, medico_id: MA, linhas: [{ descricao: 'Ato', preco: 1, iva_id: ISE }] });
   const falhas = [];
-  for (const t of ['agenda', 'confirmar', 'remarcacoes', 'espera', 'caixa', 'comissoes', 'producao', 'orcamentos', 'movimentos']) {
+  for (const t of ['agenda', 'confirmar', 'remarcacoes', 'pedidos-desmarcacao', 'espera', 'caixa', 'comissoes', 'producao', 'orcamentos', 'movimentos']) {
     const url = `listagens/${t}?de=${DIA(-30)}&ate=${HOJE}`;
     if (!(await pedido('GET', url, { ck: ck.rececao })).texto.includes('Segredo')) falhas.push(`${t}: teste sem efeito`);
     const r = await pedido('GET', url, { ck: ck.medA });
