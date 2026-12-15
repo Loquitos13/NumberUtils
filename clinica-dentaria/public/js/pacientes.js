@@ -116,9 +116,9 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
       ${p.saldo.saldo > 0 ? `<button type="button" id="pf-saldo" class="ghost right" title="Receber pagamento" aria-label="Saldo em dívida ${eur(p.saldo.saldo)}: receber pagamento">` : '<div class="right">'}<div class="muted small">Saldo</div><div class="bold ${p.saldo.saldo > 0 ? 'danger' : 'ok'}" style="font-size:1.2rem">${eur(p.saldo.saldo)}</div>${p.saldo.saldo > 0 ? '</button>' : '</div>'}
       <div class="row" style="flex-wrap:nowrap"><button id="pf-edit">Editar</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
-          <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button></div></details></div>
+          <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button>${p.foto ? '<button role="menuitem" id="pf-foto-rm">Remover foto</button>' : ''}</div></details></div>
     </div>
-    ${alertasHtml(p)}
+    ${alertasHtml(p)}<div id="pf-portal"></div>
     ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}" style="margin:10px 0 0">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
     ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
@@ -132,6 +132,8 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   $('#pf-esp').onclick = () => editEspera(null, { id: p.id, nome: p.nome });
   $('#pf-foto').onclick = () => escolherFoto(p.id);
   $('#pf-print').onclick = () => imprimirFicha(p);
+  if ($('#pf-foto-rm')) $('#pf-foto-rm').onclick = () => act(async () => { await PUT('t/pacientes/' + p.id, { foto: null }); render(); }, 'Foto removida');
+  portalNaFicha(p);
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,

@@ -158,6 +158,7 @@ const T = {
     preco: 'Preço de tabela sem IVA.',
     iva: 'Taxa de IVA em percentagem.',
     duracao_min: 'Duração prevista em minutos (agenda).',
+    portal: '1 = o paciente pode marcar (ou pedir) este tratamento na Área do paciente; por omissão 0.',
     por_dente: '1 = o ato regista-se por dente.',
     ativo: '1 = disponível para novos registos.',
     iva_id: 'Regime de IVA do artigo (→ ivas.id): taxa, código e motivo de isenção.',
@@ -213,7 +214,8 @@ const T = {
     nome: 'Nome da entidade; copiado para `documentos.cliente_nome` quando o documento lhe é faturado.',
     nif: 'NIF da entidade.',
     desconto_pct: 'Desconto de tabela aplicado aos pacientes da entidade, em percentagem.',
-    comparticipacao_pct: 'Parte do valor do ato paga pela entidade (terceiro pagador), em percentagem; 0 = não comparticipa. O paciente é faturado pelo resto e a parte da entidade fica em `entidade_atos`.',
+portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o seu seguro; por omissão 0.',
+        comparticipacao_pct: 'Parte do valor do ato paga pela entidade (terceiro pagador), em percentagem; 0 = não comparticipa. O paciente é faturado pelo resto e a parte da entidade fica em `entidade_atos`.',
     morada: 'Morada da entidade; copiada para `documentos.cliente_morada` na fatura à entidade.',
     cod_postal: 'Código postal da entidade (→ `documentos.cliente_cp`).',
     localidade: 'Localidade da entidade (→ `documentos.cliente_localidade`).',
@@ -321,6 +323,10 @@ const T = {
   campanhas: ['Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando.'],
   campanha_destinatarios: ['Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`.'],
   envios_automaticos: ['Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar.'],
+  // Área do paciente (portal) — sem relevância fiscal
+  portal_codigos: ['Área do paciente: códigos de 6 dígitos enviados por e-mail ou SMS para entrar ou para confirmar um contacto novo. Guarda o destino, o resumo (HMAC) do código (nunca o código), as tentativas e se já foi usado; valem 10 minutos e não vão na cópia de segurança.'],
+  portal_sessoes: ['Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, contacto com que se entrou, ficha escolhida, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança.'],
+  portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio
