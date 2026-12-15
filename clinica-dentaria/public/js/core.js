@@ -27,7 +27,8 @@ function idade(dn) {
 const DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 const DIAS_C = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
-function dataLonga(iso) { const d = new Date(iso + 'T12:00:00'); return `${DIAS[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()]} de ${d.getFullYear()}`; }
+function dataLonga(iso) { const d = new Date(iso + 'T12:00:00'); return `${DIAS[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()].toLowerCase()} de ${d.getFullYear()}`; }
+const pl = (n, um, varios = um + 's') => `${n} ${n === 1 ? um : varios}`; // "1 presente", "3 presentes"
 function byId(list, id) { return (list || []).find(x => String(x.id) === String(id)); }
 function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
@@ -179,7 +180,11 @@ function modal({ title, body = '', size = '', buttons = [], onOpen, onClose, sem
       catch (e) { toast(e.message, true); marcarInvalido(bodyEl, e.message); }
       finally { btn.disabled = false; }
     })();
-    foot.appendChild(btn);
+    if (!b.mais) { foot.appendChild(btn); continue; }
+    // mais: true → ação secundária, dentro de um menu "Mais ⋯" à esquerda do rodapé
+    let menu = $('.mais-menu', foot);
+    if (!menu) { foot.insertAdjacentHTML('afterbegin', '<details class="mais" style="margin-right:auto"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu"></div></details>'); menu = $('.mais-menu', foot); }
+    btn.setAttribute('role', 'menuitem'); menu.insertBefore(btn, /\bdanger\b/.test(btn.className) ? null : $('.danger', menu)); // as destrutivas ficam no fim
   }
   if (!buttons.length) foot.remove();
   $('[data-x]', bg).onclick = dismiss;
@@ -208,6 +213,7 @@ function marcarInvalido(root, msg) {
   f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', er.id);
   // limpa ao editar; a linha fica reservada (visibility) para o formulário não saltar enquanto se escreve
   f.addEventListener('input', () => { f.removeAttribute('aria-invalid'); f.removeAttribute('aria-describedby'); er.classList.add('limpo'); }, { once: true });
+  const fechado = f.closest('details:not([open])'); if (fechado) fechado.open = true; // campo dentro de uma secção recolhida: abre-a
   f.focus();
 }
 // Esc, X ou fundo valem como Cancelar (a promessa resolve sempre; a 1.ª resposta é a que conta)
@@ -440,9 +446,9 @@ function hbars(rows, { label = 'nome', value = 'n', color, fmt = v => v } = {}) 
 
 // ---------- separadores de secção (links) ----------
 const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/cheques', 'Cheques-dentista'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
-const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas']];
+const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas'], ['#/mensagens', 'Mensagens', () => !podeComercial()]]; // quem tem Comercial vê as mensagens lá
 function secTabs(items, active) {
-  return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || App.user.perfil === i[2]).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
+  return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || (typeof i[2] === 'function' ? i[2]() : App.user.perfil === i[2])).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 }
 
 // ---------- router ----------
@@ -452,7 +458,7 @@ let renderSeq = 0, lastHash = location.hash;
 async function render() {
   const [name, ...params] = location.hash.replace(/^#\/?/, '').split('/');
   const r = App.routes[name || 'inicio'] || App.routes.inicio;
-  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
+  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
   App.current = name; App.dirty = false; lastHash = location.hash;
@@ -473,6 +479,8 @@ async function render() {
     clearTimeout(t);
     if (my === renderSeq) {
       view.removeAttribute('aria-busy'); if (bar) bar.classList.remove('on');
+      // separadores numa linha que desliza (telemóvel): o separador aberto fica à vista
+      for (const at of $$('.tabs .active', view)) { const nv = at.closest('.tabs'); if (nv.scrollWidth > nv.clientWidth) nv.scrollLeft = at.offsetLeft - (nv.clientWidth - at.offsetWidth) / 2; }
       // título do separador = título da página (2.4.2)
       const h1 = $('h1', view), clin = (App.L && App.L.config.clinica_nome) || 'Clínica';
       const tt = h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '';
@@ -494,9 +502,33 @@ window.addEventListener('hashchange', async () => {
   fecharModais(); render();
 });
 
+// menu aberto dentro de uma caixa com deslocamento (tabelas): passa a posição fixa junto ao botão, para não ficar cortado; abre para cima se não couber em baixo
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!d.matches?.('details.mais')) return;
+  const menu = $('.mais-menu', d); if (!menu) return;
+  menu.style.cssText = '';
+  if (!d.open) return;
+  // há alguma caixa com deslocamento entre o menu e a página?
+  let corta = false; for (let p = d.parentElement; p && p.id !== 'main' && p !== document.body; p = p.parentElement) { const cs = getComputedStyle(p); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { corta = true; break; } }
+  if (!corta) return;
+  const r = $('summary', d).getBoundingClientRect(), h = menu.offsetHeight, w = menu.offsetWidth;
+  const top = r.bottom + 4 + h > innerHeight - 4 ? Math.max(4, r.top - 4 - h) : r.bottom + 4;
+  menu.style.cssText = `position:fixed;top:${top}px;left:${Math.max(4, Math.min(r.right - w, innerWidth - w - 4))}px;right:auto`;
+}, true);
+document.addEventListener('scroll', e => { if (e.target.closest?.('.mais-menu')) return; for (const d of $$('details.mais[open]')) if ($('.mais-menu', d).style.position === 'fixed') d.open = false; }, true);
 // menus "Mais ⋯" (<details class="mais">): fecham com clique fora, ao escolher uma opção ou com Esc
 document.addEventListener('click', e => {
   for (const d of $$('details.mais[open]')) if (!d.contains(e.target) || e.target.closest('.mais-menu button, .mais-menu a')) d.open = false;
+});
+// setas dentro do menu (role="menu"): ↓ no botão abre e entra no 1.º item; ↑/↓ percorrem os itens; Home/End vão aos extremos
+document.addEventListener('keydown', e => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  const d = e.target.closest?.('details.mais'); if (!d) return;
+  const itens = $$('.mais-menu > button:not([disabled]), .mais-menu > a', d); if (!itens.length) return;
+  if (e.target.matches('summary')) { if (e.key !== 'ArrowDown') return; d.open = true; e.preventDefault(); return itens[0].focus(); }
+  const i = itens.indexOf(e.target); if (i < 0) return;
+  e.preventDefault();
+  itens[e.key === 'Home' ? 0 : e.key === 'End' ? itens.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length].focus();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;

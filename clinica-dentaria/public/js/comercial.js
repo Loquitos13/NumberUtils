@@ -3,12 +3,12 @@
 
 const podeComercial = () => ['admin', 'rececao'].includes(App.user?.perfil);
 const CM = { filtro: '', estado: 'abertos', q: '', periodo: 'trimestre' };
-const CM_TABS = [['hoje', 'Hoje'], ['contactos', 'Contactos'], ['campanhas', 'Campanhas'], ['indicadores', 'Indicadores']];
+const CM_TABS = [['hoje', 'Hoje'], ['contactos', 'Contactos'], ['campanhas', 'Campanhas'], ['indicadores', 'Indicadores'], ['mensagens', 'Mensagens']];
 // vermelho = por fazer, azul = feito, cinzento = neutro
 const CM_ESTADOS = { novo: ['Novo', 'danger'], contactado: ['Contactado', ''], agendado: ['Agendado', 'info'], compareceu: ['Compareceu', 'ok'], perdido: ['Perdido', ''] };
 const CM_TIPOS = { chamada: 'Chamada', sms: 'SMS', email: 'E-mail', presencial: 'Presencial', nota: 'Nota' };
 const CM_RESULTADOS = ['Atendeu', 'Não atendeu', 'Deixou mensagem', 'Sem interesse'];
-const CM_ACOES = { ligar: 'Já liguei', marcar: 'Marcar', mensagem: 'Enviar mensagem', confirmar: 'Confirmada', abrir: 'Abrir marcação' };
+const CM_ACOES = { ligar: 'Já liguei', marcar: 'Marcar', mensagem: 'Enviar mensagem', confirmar: 'Já confirmou', abrir: 'Abrir marcação' };
 const CM_FILTROS = [['contactos', 'Contactos'], ['agenda', 'Agenda'], ['faltas', 'Faltas'], ['orcamentos', 'Orçamentos'], ['revisao', 'Revisões']];
 
 const cmTel = t => t ? `<a class="num nowrap" href="tel:${esc(String(t).replace(/\s/g, ''))}">${esc(t)}</a>` : '';
@@ -32,17 +32,20 @@ async function comercialContador(n) {
   a.title = n ? `Comercial — ${n} por fazer` : 'Comercial';
 }
 
-route('comercial', async (view, [sub = 'hoje']) => {
+route('comercial', async (view, [sub = 'hoje', a = '', b = '']) => {
   if (!podeComercial()) { view.innerHTML = '<div class="card"><h1>Comercial</h1><p>Esta área é da receção e do administrador.</p></div>'; return; }
   if (!CM_TABS.some(([k]) => k === sub)) sub = 'hoje';
   view.innerHTML = `<div class="page-head"><h1>Comercial</h1><div class="spacer"></div>
-      ${sub === 'campanhas' ? '<button class="primary" id="cm-nova-camp">Nova campanha</button>' : sub === 'indicadores' ? '<span id="cm-head-per"></span>' : '<button class="primary" id="cm-novo">Novo contacto</button>'}</div>
+      ${sub === 'campanhas' ? '<button class="primary" id="cm-nova-camp">Nova campanha</button>' : sub === 'indicadores' ? '<span id="cm-head-per"></span>' : sub === 'mensagens' ? '' : '<button class="primary" id="cm-novo">Novo contacto</button>'}</div>
     <div class="subnav">${CM_TABS.map(([k, l]) => `<button class="${k === sub ? 'active' : ''}" ${k === sub ? 'aria-current="page"' : ''} data-s="${k}">${l}${k === 'hoje' ? ' <span class="badge danger" id="cm-tab-n" hidden></span>' : ''}</button>`).join('')}</div>
     <div id="cm-body"></div>`;
   $$('.subnav button', view).forEach(b => b.onclick = () => go('#/comercial/' + b.dataset.s));
   if ($('#cm-novo')) $('#cm-novo').onclick = () => cmContacto(null);
   if ($('#cm-nova-camp')) $('#cm-nova-camp').onclick = () => cmNovaCampanha();
-  await { hoje: cmHoje, contactos: cmContactos, campanhas: cmCampanhas, indicadores: cmIndicadores }[sub]($('#cm-body'));
+  // Mensagens: o histórico de tudo o que saiu (manual, automático, campanhas); os filtros vão no endereço
+  await { hoje: cmHoje, contactos: cmContactos, campanhas: cmCampanhas, indicadores: cmIndicadores, mensagens: el => { el.className = 'card'; return mensagensHistorico(el, a, b, '#/comercial/mensagens'); } }[sub]($('#cm-body'));
+  // #/comercial/campanhas/<segmento>: abre logo a campanha com esse segmento (o endereço volta ao da lista, para não reabrir ao redesenhar)
+  if (sub === 'campanhas' && a) { history.replaceState(null, '', '#/comercial/campanhas'); lastHash = location.hash; const n = CM_PRESETS.findIndex(p => p[0] === a); if (n >= 0) cmNovaCampanha(n); }
   if (sub !== 'hoje') comercialContador().then(() => { const n = $('#nav .cm-n'), t = $('#cm-tab-n'); if (t && n && !n.hidden) { t.textContent = n.textContent; t.hidden = false; } });
 });
 
@@ -313,20 +316,22 @@ async function cmMarcarContacto(c) {
 }
 
 // ---------- Campanhas ----------
-const CM_PRESETS = [['Sem consulta há 12 meses', { sem_consulta_meses: 12 }], ['Aniversariantes do mês', () => ({ aniversario_mes: new Date().getMonth() + 1 })],
-  ['Com orçamento em aberto', { orcamento_aberto: 1 }], ['Faltaram e não remarcaram', { faltou: 1 }], ['Contactos do funil', { publico: 'contactos' }]];
+// segmentos de partida: [chave no endereço, rótulo, filtros, modelo de mensagem sugerido]
+const CM_PRESETS = [['revisao', 'Sem consulta há 1 ano', { sem_consulta_meses: 12 }, 'Revisão anual'],
+  ['aniversarios', 'Aniversários dos próximos 7 dias', () => ({ aniversario_de: isoDate(), aniversario_ate: addDays(isoDate(), 7) }), 'Aniversário'],
+  ['faltas', 'Faltaram e não remarcaram', { faltou: 1 }, 'Falta à consulta'], ['orcamentos', 'Com orçamento em aberto', { orcamento_aberto: 1 }], ['contactos', 'Contactos do funil', { publico: 'contactos' }]];
 function cmSegTxt(s) {
   if (typeof s === 'string') { try { s = JSON.parse(s); } catch { s = {}; } }
   s = s || {};
   if (s.publico === 'contactos') return ['Contactos do funil', s.estado && CM_ESTADOS[s.estado]?.[0], s.origem].filter(Boolean).join(' · ');
-  return [s.sem_consulta_meses && `sem consulta há ${s.sem_consulta_meses} meses`, s.aniversario_mes && `aniversário em ${MESES[s.aniversario_mes - 1]?.toLowerCase()}`, s.orcamento_aberto && 'com orçamento em aberto',
+  return [s.sem_consulta_meses && `sem consulta há ${s.sem_consulta_meses} meses`, s.aniversario_mes && `aniversário em ${MESES[s.aniversario_mes - 1]?.toLowerCase()}`, s.aniversario_de && `aniversário de ${fmtDate(s.aniversario_de).slice(0, 5)} a ${fmtDate(s.aniversario_ate || s.aniversario_de).slice(0, 5)}`, s.orcamento_aberto && 'com orçamento em aberto',
     s.faltou && 'faltaram e não remarcaram', s.servico_id && `fizeram ${byId(L().servicos, s.servico_id)?.nome || 'tratamento'}`, s.medico_id && byId(L().medicos, s.medico_id)?.nome,
     (s.idade_min != null && s.idade_min !== '' || s.idade_max != null && s.idade_max !== '') && `idade ${s.idade_min || 0}–${s.idade_max || '…'}`].filter(Boolean).join(' · ') || 'Todos os pacientes ativos';
 }
 const cmCanais = c => String(c || '').split(',').map(x => x === 'email' ? 'E-mail' : 'SMS').join(' + ');
 async function cmCampanhas(body) {
   const rows = await GET('comercial/campanhas');
-  const presets = `<div class="row cm-presets">${CM_PRESETS.map(([l], n) => `<button type="button" data-preset="${n}">${l}</button>`).join('')}</div>`;
+  const presets = `<div class="row cm-presets">${CM_PRESETS.map(([, l], n) => `<button type="button" data-preset="${n}">${l}</button>`).join('')}</div>`;
   body.innerHTML = !rows.length ? `<div class="card">${cmVazio('Ainda não enviou campanhas', 'Escolha a quem quer falar; vê a lista e a contagem antes de enviar, e depois quantos marcaram consulta.', presets)}</div>`
     : `<div class="card cm-card"><div class="small muted" style="margin-bottom:6px">Comece por um segmento:</div>${presets}</div>
       <div class="card cm-card">${table(rows, [
@@ -344,7 +349,7 @@ async function cmVerCampanha(id) {
     <div class="facts"><div class="fact"><div class="l">Enviadas</div><div class="v">${k.enviados}</div>${k.preparados ? `<div class="small">${k.preparados} preparadas, por enviar</div>` : ''}</div>
       <div class="fact"><div class="l">Falhadas</div><div class="v ${k.falhados ? 'danger' : ''}">${k.falhados}</div></div>
       <div class="fact"><div class="l">Ficaram de fora</div><div class="v">${k.excluidos || 0}</div><div class="small">sem consentimento ou contacto</div></div>
-      <div class="fact"><div class="l">Marcaram em 30 dias</div><div class="v ok">${k.marcaram}</div><div class="small">de ${k.destinatarios} pessoa(s)</div></div></div>
+      <div class="fact"><div class="l">Marcaram em 30 dias</div><div class="v ok">${k.marcaram}</div><div class="small">de ${pl(k.destinatarios, 'pessoa')}</div></div></div>
     <div class="tbl-wrap" style="max-height:44vh">${table(k.lista, [{ h: 'Pessoa', f: d => d.paciente_id ? `<a href="#/paciente/${d.paciente_id}">${esc(d.nome)}</a>` : esc(d.nome) }, { h: 'Canal', f: d => d.canal === 'email' ? 'E-mail' : 'SMS' },
     { h: 'Destino', f: d => `<span class="num">${esc(d.destino)}</span>` }, { h: 'Estado', f: d => `<span class="st ${EST_MSG[d.estado] || ''}">${esc(d.estado)}</span>` },
     { h: 'Marcou consulta', f: d => d.marcou ? '<span class="badge ok">marcou</span>' : '' }], { empty: 'Sem destinatários' })}</div>`, buttons: [{ label: 'Fechar' }] });
@@ -352,9 +357,9 @@ async function cmVerCampanha(id) {
 async function cmNovaCampanha(preset) {
   const lk = L(), modelos = ativos(lk.sms_modelos);
   const [est, origens] = await Promise.all([GET('sms/estado').catch(() => ({ email: false, sms: false })), GET('comercial/origens')]);
-  const p = preset == null ? null : CM_PRESETS[preset], s0 = p ? (typeof p[1] === 'function' ? p[1]() : p[1]) : {};
-  const mdef = modelos.find(m => m.nome === (s0.aniversario_mes ? 'Aniversário' : s0.faltou ? 'Falta à consulta' : 'Revisão anual')) || modelos[0];
-  const hoje = new Date();
+  const p = preset == null ? null : CM_PRESETS[preset], s0 = p ? (typeof p[2] === 'function' ? p[2]() : p[2]) : {};
+  const mdef = modelos.find(m => m.nome === (p?.[3] || 'Revisão anual')) || modelos[0];
+  const hoje = new Date(), fora = new Set(); // fora: pessoas desmarcadas à mão na lista ("p12", "c3")
   let prev = null;
   modal({ title: 'Nova campanha', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
       <div class="s4"><label class="f">1. A quem</label><div class="cm-seg" role="radiogroup" aria-label="Público">
@@ -362,11 +367,11 @@ async function cmNovaCampanha(preset) {
         <label><input type="radio" name="publico" value="contactos" ${s0.publico === 'contactos' ? 'checked' : ''}><span>Contactos do funil</span></label></div></div>
       <div class="s4 form-grid" data-pub="pacientes">
         ${fld('Sem consulta há (meses)', inp('sem_consulta_meses', s0.sem_consulta_meses, 'type="number" min="1" max="120" placeholder="—"'))}
-        ${fld('Aniversário em', sel('aniversario_mes', `<option value="">—</option>${optsArr(MESES.map((m, n) => [n + 1, m]), s0.aniversario_mes)}`))}
         ${fld('Fizeram o tratamento', sel('servico_id', opts(lk.servicos, s0.servico_id, { empty: '—', only: x => x.ativo })))}
-        ${fld('Médico', sel('medico_id', opts(lk.medicos, s0.medico_id, { empty: '—', only: x => x.ativo })))}
-        ${fld('Idade — de', inp('idade_min', '', 'type="number" min="0" max="120" placeholder="—"'))}${fld('até', inp('idade_max', '', 'type="number" min="0" max="120" placeholder="—"'))}
-        <div class="s2" style="align-self:end;padding-bottom:6px">${chk('orcamento_aberto', s0.orcamento_aberto, 'Com orçamento em aberto')} ${chk('faltou', s0.faltou, 'Faltaram e não remarcaram')}</div>
+        ${fld('Médico', sel('medico_id', opts(lk.medicos, s0.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
+        ${fld('Aniversário — de', inp('aniversario_de', s0.aniversario_de, 'type="date"'))}${fld('até', inp('aniversario_ate', s0.aniversario_ate, 'type="date" aria-label="Aniversário até"'))}
+        ${fld('Idade — de', inp('idade_min', '', 'type="number" min="0" max="120" placeholder="—"'))}${fld('até', inp('idade_max', '', 'type="number" min="0" max="120" placeholder="—" aria-label="Idade até"'))}
+        <div class="s4">${chk('orcamento_aberto', s0.orcamento_aberto, 'Com orçamento em aberto')} ${chk('faltou', s0.faltou, 'Faltaram e não remarcaram')}</div>
       </div>
       <div class="s4 form-grid" data-pub="contactos">
         ${fld('Estado no funil', sel('estado', `<option value="">Em aberto</option>${optsArr(Object.entries(CM_ESTADOS).map(([e, [l]]) => [e, l]), s0.estado)}`), 's2')}
@@ -375,7 +380,7 @@ async function cmNovaCampanha(preset) {
       <div class="s4" id="cm-prev" aria-live="polite"></div>
       ${fld('2. Mensagem (modelo)', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')} ${chk('c_email', 0, 'E-mail')}</div></div>
-      ${fld('3. Nome da campanha', inp('nome', `${p ? p[0] : 'Campanha'} — ${MESES[hoje.getMonth()].toLowerCase()} ${hoje.getFullYear()}`, 'required maxlength="120"'), 's4')}
+      ${fld('3. Nome da campanha', inp('nome', `${p ? p[1] : 'Campanha'} — ${MESES[hoje.getMonth()].toLowerCase()} ${hoje.getFullYear()}`, 'required maxlength="120"'), 's4')}
       <div class="s4 small muted">${est.sms ? 'SMS: envio ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas no histórico, não saem sozinhas.'} ${est.email ? 'E-mail: envio ativo.' : 'E-mail: não configurado.'}
         Os modelos editam-se em Configuração.</div>
     </form>`,
@@ -394,27 +399,37 @@ async function cmNovaCampanha(preset) {
       if (!f.canais.length) { el.innerHTML = '<div class="alert">Escolha SMS e/ou e-mail.</div>'; btn.textContent = 'Enviar'; return; }
       let r; try { r = await POST('comercial/campanhas/previsao', f); } catch (e) { if (my === seq) el.innerHTML = `<div class="alert danger">${esc(e.message)}</div>`; return; }
       if (my !== seq) return;
-      prev = r; btn.disabled = !r.enviaveis || r.enviaveis > r.limite; btn.textContent = r.enviaveis ? `Enviar a ${r.enviaveis} pessoa${r.enviaveis > 1 ? 's' : ''}…` : 'Enviar';
-      el.innerHTML = `<div class="cm-prev-n"><b class="num">${r.enviaveis}</b> ${r.enviaveis === 1 ? 'pessoa vai receber' : 'pessoas vão receber'}
-          ${r.sem_consentimento ? `<span class="badge">${r.sem_consentimento} sem consentimento</span>` : ''}${r.sem_contacto ? ` <span class="badge">${r.sem_contacto} sem contacto</span>` : ''}
-          ${r.total && (r.sem_consentimento || r.sem_contacto) ? '<span class="small muted">ficam de fora</span>' : ''}</div>
-        ${r.enviaveis > r.limite ? `<div class="alert danger">O máximo por envio é ${r.limite}. Aperte os filtros e envie por partes.</div>` : ''}
-        ${r.total ? `<div class="tbl-wrap cm-prev-lista">${table(r.lista, [{ h: 'Pessoa', f: x => esc(x.nome) }, { h: 'Porquê', f: x => `<span class="small">${esc(x.info)}</span>` },
-    { h: 'Recebe em', f: x => x.fora ? `<span class="badge">${esc(x.fora)} — fica de fora</span>` : `<span class="num">${esc(x.destino)}</span>` }], { rowCls: x => x.fora ? 'off' : '' })}</div>` : '<div class="empty">Ninguém corresponde a estes filtros.</div>'}`;
+      prev = r;
+      el.innerHTML = `<div class="cm-prev-n" id="cm-prev-n"></div>
+        ${r.total ? `<div class="tbl-wrap cm-prev-lista">${table(r.lista, [{ h: '', sr: 'Enviar', f: x => x.fora ? '' : `<input type="checkbox" data-fica="${x.tipo}${x.id}" ${fora.has(x.tipo + x.id) ? '' : 'checked'} aria-label="Enviar a ${esc(x.nome)}">` },
+    { h: 'Pessoa', f: x => esc(x.nome) }, { h: 'Porquê', f: x => `<span class="small">${esc(x.info)}</span>` },
+    { h: 'Recebe em', f: x => x.fora ? `<span class="badge">${esc(x.fora)} — fica de fora</span>` : `<span class="num">${esc(x.destino)}</span>` }], { rowCls: x => x.fora ? 'off' : '' })}</div>` : '<div class="empty">Ninguém corresponde a estes filtros. Alargue as datas ou tire um filtro.</div>'}`;
+      contar();
     };
+    // quantas pessoas recebem, depois de tirar as desmarcadas à mão
+    const contar = () => {
+      const r = prev; if (!r) return;
+      const tiradas = r.lista.filter(x => !x.fora && fora.has(x.tipo + x.id)).length, n = r.enviaveis - tiradas;
+      prev.n = n; prev.excluir = r.lista.filter(x => !x.fora && fora.has(x.tipo + x.id)).map(x => x.tipo + x.id);
+      btn.disabled = !n || n > r.limite; btn.textContent = n ? `Enviar a ${n} pessoa${n > 1 ? 's' : ''}…` : 'Enviar';
+      $('#cm-prev-n', form).innerHTML = `<b class="num">${n}</b> ${n === 1 ? 'pessoa vai receber' : 'pessoas vão receber'}
+        ${tiradas ? `<span class="badge">${tiradas} desmarcada${tiradas > 1 ? 's' : ''}</span>` : ''}${r.sem_consentimento ? ` <span class="badge">${r.sem_consentimento} sem consentimento</span>` : ''}${r.sem_contacto ? ` <span class="badge">${r.sem_contacto} sem contacto</span>` : ''}
+        ${n > r.limite ? `<div class="alert danger">O máximo por envio é ${r.limite}. Aperte os filtros e envie por partes.</div>` : ''}`;
+    };
+    form.addEventListener('change', e => { const k = e.target.dataset.fica; if (!k) return; e.stopImmediatePropagation(); fora[e.target.checked ? 'delete' : 'add'](k); contar(); });
     form.addEventListener('change', atualizar); form.addEventListener('input', debounce(e => { if (e.target.type === 'number') atualizar(); }, 350));
     atualizar();
   },
   buttons: [{ label: 'Cancelar' }, { label: 'Enviar', cls: 'primary', onClick: async ctx => {
     const f = $('form', ctx.body)._ler();
-    if (!prev || !prev.enviaveis) throw new Error('Ninguém neste segmento pode receber a mensagem');
+    if (!prev || !prev.n) throw new Error('Ninguém neste segmento pode receber a mensagem');
     if (!f.nome.trim()) throw new Error('Dê um nome à campanha');
-    const n = prev.enviaveis;
+    const n = prev.n;
     const escrito = await promptDlg('Confirmar envio', `Vai enviar ${cmCanais(f.canais.join(','))} a ${n} pessoa${n > 1 ? 's' : ''}. Para confirmar, escreva o número ${n}:`);
     if (escrito === null) return false;
     if (String(escrito).trim() !== String(n)) throw new Error(`Envio não confirmado: tinha de escrever ${n}`);
-    const k = await POST('comercial/campanhas', { ...f, confirmar: n });
-    toast(`Campanha enviada: ${k.enviados} enviada(s)${k.preparados ? `, ${k.preparados} preparada(s)` : ''}${k.falhados ? `, ${k.falhados} falhada(s)` : ''}`);
+    const k = await POST('comercial/campanhas', { ...f, excluir: prev.excluir, confirmar: n });
+    toast(`Campanha: ${pl(k.enviados, 'mensagem enviada', 'mensagens enviadas')}${k.preparados ? `, ${pl(k.preparados, 'preparada')}` : ''}${k.falhados ? `, ${pl(k.falhados, 'falhada')}` : ''}`);
     if (App.current === 'comercial') render();
     cmVerCampanha(k.id);
   } }] });

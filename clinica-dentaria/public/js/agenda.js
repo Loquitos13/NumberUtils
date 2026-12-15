@@ -157,15 +157,14 @@ async function drawAgenda() {
 
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));
-    body.innerHTML = `<div class="card">${table(rows, [
-      { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
-      { h: 'Paciente', f: m => `${esc(m.paciente_nome)} <span class="muted small nowrap">n.º ${esc(m.paciente_numero)}</span>${m.paciente_telemovel ? `<div class="small muted num">${esc(m.paciente_telemovel)}</div>` : ''}` },
-      { h: 'Médico', cls: 'nowrap', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` },
-      { h: 'Gabinete', cls: 'nowrap', f: m => esc(m.gabinete_nome) },
-      { h: 'Serviço', f: m => esc(m.servico_nome) },
-      { h: 'Estado', cls: 'nowrap', f: estadoBadge },
-      { h: '', cls: 'right nowrap', f: m => estadoRapido(m) },
-    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia' })}</div>
+    body.innerHTML = `<div class="card fichas-sm">${table(rows, [
+      { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
+      { h: 'Paciente', cls: 'f-quem', f: m => `<b>${esc(m.paciente_nome)}</b><div class="small muted num">n.º ${esc(m.paciente_numero)}${m.paciente_telemovel ? ' · ' + esc(m.paciente_telemovel) : ''}</div>` },
+      { h: 'Médico', cls: 'f-sub', f: m => `<span class="ag-med"><span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}</span>${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
+      { h: 'Serviço', cls: 'f-sub', f: m => esc(m.servico_nome) },
+      { h: 'Estado', cls: 'f-est', f: estadoBadge },
+      { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) },
+    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia.', caption: 'Marcações do dia' })}</div>
     ${bloqs.length ? `<div class="card"><h2 style="font-size:.92rem">Bloqueios / ausências</h2>${bloqs.map(b => `<div class="row" style="padding:4px 0"><span class="badge danger">${esc(b.tipo_nome)}</span> ${esc(b.medico_nome || 'Todos os médicos')} · ${fmtDT(b.inicio)} → ${fmtDT(b.fim)} ${esc(b.motivo || '')}<button class="ghost sm icon" data-bl="${b.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button></div>`).join('')}</div>` : ''}`;
     $$('[data-bl]', body).forEach(x => x.onclick = () => editBloqueio(byId(bloqs, x.dataset.bl)));
     bindEstadoRapido(body);
@@ -397,8 +396,16 @@ function estadoRapido(m, { consulta = true } = {}) {
   // Presente/Faltou só enquanto a marcação está por acontecer (não depois de presente, em consulta, concluída, faltou ou desmarcada)
   if (m.nao_atribuido) return '';
   const porVir = m.estado_categoria === 'OUTRAS' && m.estado_id !== pres?.id && m.estado_nome !== 'Em consulta' && m.cobranca?.estado !== 'por_cobrar';
-  return `<span class="nowrap">${consulta ? `${cobrancaAcao(m)}<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a> ` : ''}${porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : ''}
-    ${porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : ''}</span>`;
+  const bPres = porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : '';
+  const bFalt = porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : '';
+  if (!consulta) return `<span class="nowrap">${bPres} ${bFalt}</span>`; // janela da marcação: os dois lado a lado
+  // listas (Início, agenda em lista): UMA ação principal por linha, o resto em "Mais ⋯".
+  // Receção: enquanto o paciente não chegou, a ação é marcar a chegada; depois (e sempre para o médico) é abrir a consulta; por cobrar, é cobrar.
+  const abrir = (cls = '') => `<a class="btn sm ${cls}" ${cls ? '' : 'role="menuitem"'} href="#/consulta/${m.id}">Abrir consulta</a>`;
+  const cobrar = cobrancaAcao(m), medico = App.user.perfil === 'medico';
+  const principal = cobrar || (bPres && !medico ? bPres.replace('class="sm"', 'class="sm acao"').replace('>Presente<', '>Marcar presente<') : abrir('acao'));
+  const resto = [cobrar || (bPres && !medico) ? abrir() : '', medico ? bPres : '', bFalt].filter(Boolean).map(b => b.replace('<button class="sm"', '<button role="menuitem"')).join('');
+  return `<span class="linha-acoes">${principal}${resto ? `<details class="mais"><summary class="btn sm" aria-label="Mais ações para ${esc(m.paciente_nome)}">Mais ⋯</summary><div class="mais-menu" role="menu">${resto}</div></details>` : ''}</span>`;
 }
 function bindEstadoRapido(root, after = drawAgenda) {
   $$('[data-est]', root).forEach(b => b.onclick = async () => {
@@ -410,6 +417,14 @@ function bindEstadoRapido(root, after = drawAgenda) {
 // marcação de um paciente que não está atribuído ao médico: vê-se na agenda (esbatida, sem notas), mas não abre
 const avisoAlheia = m => toast(`${m.paciente_nome}: este paciente não lhe está atribuído. Peça à receção para o atribuir.`, true);
 const abrirMarcacao = m => m.nao_atribuido ? avisoAlheia(m) : openMarcacao({ id: m.id });
+
+// remarcar: escolher a nova hora diretamente na grelha da agenda (rato, teclado ou tablet)
+function remarcarNaGrelha(m) {
+  AG.remarcar = m; AG.date = m.inicio.slice(0, 10);
+  if (AG.mode === 'lista') AG.mode = 'dia';
+  if (AG.mode === 'semana') AG.medicoSemana = m.medico_id; else AG.medicos?.add(m.medico_id);
+  go('#/agenda/' + AG.date);
+}
 
 // ---------- modal de marcação ----------
 async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, duracao, servico_id, notas, onSaved } = {}) {
@@ -444,19 +459,14 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     <div class="s4 small muted" id="mk-info"></div>
   </form>`;
   const buttons = [];
-  if (m) buttons.push({ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => {
+  if (m) buttons.push({ label: 'Eliminar marcação', cls: 'danger', mais: true, onClick: async () => {
     if (!await confirmDlg('Eliminar definitivamente esta marcação? (Para manter histórico, altere o estado para Desmarcada.)', 'Eliminar', true)) return false;
     await DEL('marcacoes/' + m.id); toast('Marcação eliminada'); refreshCurrent();
   } });
   if (m && cobravel(m)) buttons.push({ label: cobValor(m.cobranca) ? `Cobrar ${eur(cobValor(m.cobranca))}` : 'Cobrar', onClick: () => { cobrarConsulta(m.id); } });
   if (m) buttons.push({ label: 'Abrir consulta', onClick: () => go('#/consulta/' + m.id) });
-  if (m) buttons.push({ label: 'Avisar paciente', onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
-  if (m) buttons.push({ label: 'Remarcar', onClick: () => { // escolher a nova hora diretamente na grelha (teclado/tablet)
-    AG.remarcar = m; AG.date = m.inicio.slice(0, 10);
-    if (AG.mode === 'lista') AG.mode = 'dia';
-    if (AG.mode === 'semana') AG.medicoSemana = m.medico_id; else AG.medicos?.add(m.medico_id);
-    go('#/agenda/' + AG.date);
-  } });
+  if (m) buttons.push({ label: 'Avisar paciente', mais: true, onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
+  if (m) buttons.push({ label: 'Remarcar', onClick: () => remarcarNaGrelha(m) });
   buttons.push({ label: 'Cancelar' });
   buttons.push({ label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
@@ -637,10 +647,10 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
     const f = readForm($('form', c.body));
     const canais = [f.c_sms && 'sms', f.c_email && 'email'].filter(Boolean);
     if (!canais.length) throw new Error('Escolha SMS e/ou e-mail');
-    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${(alvo.marcacao_ids || alvo.paciente_ids || []).length} destinatário(s)?`, 'Enviar')) return false;
+    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${pl((alvo.marcacao_ids || alvo.paciente_ids || []).length, 'destinatário')}?`, 'Enviar')) return false;
     const r = await POST(enviar ? 'sms/enviar' : 'sms/preparar', { ...alvo, modelo_id: Number(f.modelo_id), canais });
     $('#sms-res', c.body).innerHTML = smsResultado(r); bindSmsResultado(c.body);
-    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${ok} enviada(s)${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
+    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${pl(ok, 'enviada')}${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
     return false;
   }
 }

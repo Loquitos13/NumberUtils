@@ -327,7 +327,7 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
       { h: 'Faturado', cls: 'right', f: r => eur(r.faturado) }, { h: 'Pago', cls: 'right', f: r => eur(r.pago) },
       { h: 'Saldo', cls: 'right', f: r => `<b class="${r.saldo > 0 ? 'danger' : 'ok'}">${eur(r.saldo)}</b>` }];
     body.innerHTML = `<div class="card"><div class="row end" style="margin-bottom:8px"><span class="muted">Total em dívida: <b class="danger">${eur(rows.filter(r => r.saldo > 0).reduce((s, r) => s + r.saldo, 0))}</b></span><button class="sm" id="dv-csv">Exportar</button></div>
-      ${table(rows, cols, { onClick: r => go(`#/paciente/${r.id}/cc`), empty: 'Nenhum paciente com saldo pendente' })}</div>`;
+      ${table(rows, cols, { onClick: r => go(`#/paciente/${r.id}/cc`), empty: 'Ninguém deve nada: não há saldos por pagar.' })}</div>`;
     $('#dv-csv').onclick = () => downloadCSV('saldos-pacientes', rows, cols);
     return;
   }
@@ -339,8 +339,8 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
       <div class="facts">${st.kpi.faturado == null ? '' : `<div class="fact"><div class="l">${st.ambito === 'medico' ? 'Os meus atos faturados' : 'Faturado'}</div><div class="v">${eur(st.kpi.faturado)}</div></div>`}
       ${st.kpi.recebido == null ? '' : `<div class="fact"><div class="l">Recebido</div><div class="v ok">${eur(st.kpi.recebido)}</div></div>`}
       <div class="fact"><div class="l">${st.ambito === 'clinica' ? 'Documentos' : 'Documentos dos meus pacientes'}</div><div class="v">${docs.length}</div></div></div>
-      ${st.ambito === 'clinica' ? `<h2 class="h-card">Recebimentos por método</h2>${hbars(st.recebMetodo, { label: 'metodo', value: 'total', fmt: eur })}` : ''}
-      <h2 class="h-card" style="margin-top:16px">Documentos do dia</h2>${docsTable(docs)}</div>`;
+      ${st.ambito === 'clinica' ? `<h2 class="h-card">Recebimentos por método</h2>${st.recebMetodo.length ? hbars(st.recebMetodo, { label: 'metodo', value: 'total', fmt: eur }) : '<div class="muted">Ainda não entrou nenhum pagamento neste dia.</div>'}` : ''}
+      <h2 class="h-card" style="margin-top:16px">Documentos do dia</h2>${docs.length ? docsTable(docs) : '<div class="muted">Sem documentos emitidos neste dia.</div>'}</div>`;
     $('#cx-d').onchange = e => { if (e.target.value) go('#/faturacao/caixa/' + e.target.value); };
     bindDocsTable(body);
     $('#cx-print').onclick = () => printHTML(`<div class="doc"><div class="dh">${cabecalhoClinica()}<div><h2>Fecho de caixa</h2>${fmtDate(de)}</div></div>
@@ -358,7 +358,8 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
     const docs = await GET(`documentos?de=${q.de}&ate=${q.ate}&tipo=${q.tipo}`);
     const ativos = docs.filter(d => d.estado === 'emitido');
     const tot = ativos.reduce((s, d) => s + (DEBITO.includes(d.tipo) ? d.total : d.tipo === 'NC' ? -d.total : 0), 0);
-    $('#fx-list').innerHTML = docsTable(docs) + `<div class="row end" style="margin-top:8px"><span>${docs.length} documento(s) · Total faturado (líq. NC): <b>${eur(tot)}</b></span></div>`;
+    $('#fx-list').innerHTML = docs.length ? docsTable(docs) + `<div class="row end" style="margin-top:8px"><span>${pl(docs.length, 'documento')} · Total faturado (líq. NC): <b>${eur(tot)}</b></span></div>`
+      : `<div class="empty">Sem documentos entre ${fmtDate(q.de)} e ${fmtDate(q.ate)}${q.tipo ? ' deste tipo' : ''}. Alargue as datas ou emita um documento novo.</div>`;
     bindDocsTable($('#fx-list'));
     $('#fx-csv').onclick = () => downloadCSV('documentos', docs, DOC_COLS);
   };
