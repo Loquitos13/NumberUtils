@@ -1,14 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "npm ci --omit=dev",
-  "buildCommand": "",
   "regions": ["fra1"],
   "build": { "env": { "NODEJS_HELPERS": "0" } },
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "memory": 1024,
       "includeFiles": "{public/**,package.json}",
       "excludeFiles": "node_modules/@electric-sql/**"
     }

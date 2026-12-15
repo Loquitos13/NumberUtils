@@ -728,7 +728,7 @@ function repor() {
 // (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
 const DDL = () => [SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
 const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc'].join('\n')).digest('hex').slice(0, 12);
-const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } }; // sem tabela config: base vazia
+const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch (e) { if (e.code === 'INDISPONIVEL') throw e; return null; } }; // sem tabela config: base vazia
 // Numa transação: ou fica tudo ou nada, e duas instâncias que arranquem ao mesmo tempo sobre uma base por criar (Vercel) não se atropelam —
 // a segunda espera na fila das transações e, quando entra, já encontra a versão certa.
 if (versaoBD() !== VERSAO) tx(() => {

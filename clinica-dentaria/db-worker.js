@@ -3,6 +3,9 @@
 // Um worker thread faz as queries e a thread principal espera por cada resposta com Atomics.wait.
 // Este ficheiro é as duas metades: na thread principal exporta abrir(dir); no worker é o ciclo que fala com a base de dados.
 // Só aqui se sabe qual é o backend: PGlite (Postgres embutido, grava em <dir>/pg) ou, com DATABASE_URL, um Postgres real (driver pg).
+// O que é igual nos dois, e os testes verificam nos dois (npm test e npm run test:pg): tipos devolvidos (int8/numeric → Number, boolean → 0/1,
+// bytea → Buffer), parâmetros (texto, números, null, Buffer), códigos SQLSTATE e mensagens de erro, várias instruções num só pedido.
+// O PGlite só se carrega (import dinâmico) quando não há DATABASE_URL: na Vercel não pesa no arranque a frio.
 const { Worker, MessageChannel, receiveMessageOnPort, isMainThread, workerData } = require('node:worker_threads');
 const path = require('node:path');
 const fs = require('node:fs');

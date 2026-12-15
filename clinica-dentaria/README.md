@@ -1,13 +1,14 @@
 # Gestão de Clínica de Medicina Dentária
 
-Aplicação web completa para gerir uma clínica dentária: corre num computador da clínica (servidor) e é usada no browser de qualquer posto da rede local, incluindo tablets.
+Aplicação web completa para gerir uma clínica dentária, usada no browser de qualquer posto, incluindo tablets. Há duas maneiras de a ter a funcionar:
 
-Só precisa do [Node.js](https://nodejs.org) 22.13 ou superior e de duas bibliotecas, instaladas com `npm install` (o `iniciar.bat` fá-lo no primeiro arranque): a base de dados é Postgres embutido ([PGlite](https://pglite.dev)), guardada na pasta `data/pg`.
+- **Num computador da clínica** (servidor na rede local): só precisa do [Node.js](https://nodejs.org) 22 e de duas bibliotecas, instaladas com `npm install` (o `iniciar.bat` fá-lo no primeiro arranque). A base de dados é Postgres embutido ([PGlite](https://pglite.dev)), guardada na pasta `data/pg`. Ver *Instalar e iniciar*.
+- **Alojada na Internet**, na Vercel com uma base de dados Postgres do Neon. Ver *Alojar na Vercel + Neon*.
 
 ## Instalar e iniciar
 
 ### Windows
-1. Instale o Node.js LTS (versão 22 ou superior) a partir de https://nodejs.org.
+1. Instale o Node.js 22 (LTS) a partir de https://nodejs.org.
 2. Copie a pasta `clinica-dentaria` para o computador que vai funcionar como servidor (ex.: `C:\ClinicaDentaria`).
 3. Faça duplo clique em **`iniciar.bat`**. O browser abre em `http://localhost:3000`.
 4. Nos outros postos, abra o endereço que aparece na janela do servidor (ex.: `http://192.168.1.20:3000`).
@@ -18,7 +19,12 @@ cd clinica-dentaria
 npm install          # só da primeira vez
 npm start            # ou: node server.js
 ```
-Variáveis opcionais: `PORT=8080` (porta) e `DATA_DIR=/caminho` (pasta da base de dados).
+Variáveis opcionais: `PORT=8080` (porta) e `DATA_DIR=/caminho` (pasta da base de dados); a lista completa está em *Variáveis de ambiente*.
+
+### A base de dados local (Postgres embutido)
+- **Um só processo por pasta de dados.** O Postgres embutido não aguenta dois programas sobre a mesma pasta: um segundo `node server.js` (ou um script) com a mesma `data/` recusa-se a arrancar com a mensagem "já está aberta por outro processo". Pare o servidor antes de correr scripts sobre os dados.
+- **Gasta mais memória e é mais lento do que o SQLite das versões anteriores**, sem que isso se note numa clínica. Medido no mesmo computador, com os dados de demonstração (SQLite → Postgres embutido): memória do servidor parado 69 MB → 329 MB; arranque 0,3 s → 0,4 s (o primeiro de todos, que cria a base de dados, 2,6 s); abrir a agenda do dia 1,8 ms → 7,2 ms; abrir uma ficha 2,4 ms → 11,5 ms; emitir uma fatura-recibo 4,7 ms → 13,6 ms. Conte com 512 MB de memória livres no computador servidor.
+- **Vem de uma versão anterior (ficheiro `data/clinica.db`)?** Com o servidor parado, corra uma vez `node scripts/migrar-sqlite.js data/clinica.db`: copia todas as tabelas para `data/pg` dentro de uma transação, acerta os contadores e confere as contagens (se alguma coisa falhar, não fica nada a meio). O ficheiro `clinica.db` não é alterado: guarde-o como cópia de segurança. Depois arranque normalmente; as palavras-passe, os documentos e a numeração continuam os mesmos.
 
 ### Primeiro acesso
 No primeiro arranque a app cria o utilizador **`admin`** com uma **palavra-passe aleatória**, que aparece na janela do servidor e fica guardada em `data/PRIMEIRO-ACESSO.txt`. No primeiro login é obrigatório escolher uma palavra-passe nova (mínimo 8 caracteres); o ficheiro é apagado nesse momento. Depois, em *Configuração → Utilizadores*, crie as contas da equipa — cada pessoa define a sua palavra-passe no primeiro acesso.
@@ -33,6 +39,7 @@ A base de dados nova começa **vazia** (só com a tabela de tratamentos/preços,
 
 ### Testes
 `npm test` corre os testes automáticos (`node --test`, cada ficheiro de `test/` com a sua base de dados temporária): núcleo fiscal (assinatura, séries, ATCUD, QR, imutabilidade, integridade), impressão dos documentos, SAF-T (validado no XSD quando o `xmllint` está instalado, e no XSD 1.1 quando há `python3` com `xmlschema`), modo de produção de ponta a ponta, pedidos repetidos, cobrança da consulta e adiantamentos, recibos e saldos, agenda, permissões e atribuição de pacientes, login, cópia de segurança, importação, dicionário de dados e estrutura do cliente.
+`npm run test:pg` corre os mesmos testes contra um servidor Postgres a sério em vez do embutido: `TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm run test:pg` (o utilizador tem de poder criar bases de dados: cada ficheiro de teste usa a sua, apagada no fim; `TEST_DATABASE_LOCALE=en_US.UTF-8` cria-as com essa collation). `node scripts/simular-vercel.js` (com `DATABASE_URL` para o mesmo servidor) simula o alojamento na Vercel: duas instâncias sobre a mesma base, arranque a frio e numeração em paralelo. `node scripts/medir-queries.js` mostra quantas idas à base de dados custa cada pedido.
 `npm run e2e` corre os testes de usabilidade no browser (precisa do Playwright instalado à parte); `npm run stress` corre o teste de carga e ataques contra um servidor temporário e termina com OK ou com a lista do que falhou.
 
 ## Módulos
@@ -74,6 +81,63 @@ Passo a passo com o [mkcert](https://github.com/FiloSottile/mkcert) (cria uma "a
 
 **Verificar:** no browser deve aparecer o **cadeado** junto ao endereço, sem avisos; clique nele → *A ligação é segura*. Se aparecer "A ligação não é privada", a CA não está instalada nesse posto ou o endereço usado não consta do certificado (repita o passo 3 com esse IP/nome). Com HTTPS ativo, o cookie de sessão só segue por ligação cifrada e o browser memoriza durante um ano que deve usar https (HSTS). Para voltar a HTTP, apague os dois ficheiros de `data\` — e, num posto que já tenha memorizado o HSTS, limpe-o no browser.
 
+## Alojar na Vercel + Neon
+
+A aplicação corre também como uma função *serverless* da Vercel, com os dados num Postgres do [Neon](https://neon.tech). Nada fica guardado no disco da Vercel: com `DATABASE_URL` definida, a aplicação não usa a pasta `data/`. O computador da clínica deixa de ser preciso; os postos abrem o endereço `https://….vercel.app` (ou o domínio da clínica).
+
+**1. Base de dados (Neon)**
+1. Crie um projeto em https://console.neon.tech, na região **AWS Europe (Frankfurt), `eu-central-1`**: é a mesma onde a função vai correr (`fra1`), e cada ida à base de dados fica em 2 a 5 ms. Noutra região a aplicação funciona, mas cada ecrã demora várias vezes mais.
+2. Em *Connect*, copie a ligação com **Connection pooling ligado** (o anfitrião tem `-pooler` no nome e a ligação acaba em `?sslmode=require`). É esse o valor de `DATABASE_URL`.
+3. Não é preciso criar tabelas: o primeiro arranque cria tudo. A base tem de ser UTF8 (é o que o Neon cria); a collation escolhida não interessa — a aplicação ordena e compara o texto sempre da mesma maneira.
+
+**2. Projeto (Vercel)**
+1. *Add New… → Project*, importe o repositório.
+2. **Root Directory:** `clinica-dentaria`. **Framework Preset:** *Other*. *Build Command*, *Output Directory* e *Install Command*: em branco (o `vercel.json` trata disso). A versão do Node (22) vem do `package.json`.
+3. Em *Environment Variables* (ambiente *Production*):
+
+   | Variável | Valor |
+   |---|---|
+   | `DATABASE_URL` | a ligação *pooled* do Neon (passo anterior) |
+   | `ADMIN_PASSWORD` | a palavra-passe do utilizador `admin` criado no primeiro arranque (mínimo 8 caracteres; aqui não há janela do servidor para a mostrar) |
+   | `CRON_SECRET` | um segredo aleatório com 16 ou mais caracteres: a Vercel envia-o em cada tarefa agendada (`Authorization: Bearer …`) e a aplicação recusa as que não o trouxerem |
+
+4. *Deploy*. Abra o endereço, entre com `admin` e a palavra-passe escolhida, e mude-a em *Conta*.
+
+**O que o `vercel.json` define:** todos os endereços vão para a função `api/index.js` (que também serve a interface de `public/`); região `fra1`; 30 s no máximo por pedido; o Postgres embutido fica de fora do pacote (a função usa cerca de 90 MB de memória, muito abaixo do que a Vercel dá); e duas tarefas agendadas por dia, de manhã (horas UTC): `/api/cron/diario` e `/api/cron/lembretes`.
+
+**Limites a conhecer**
+- **4,5 MB por pedido e por resposta** (limite da Vercel): um anexo maior do que isso não sobe, e uma cópia de segurança ou um SAF-T maiores do que isso não descem. No computador da clínica o limite dos anexos é 20 MB.
+- **Tarefas agendadas:** no plano Hobby da Vercel cada uma corre no máximo uma vez por dia, a uma hora aproximada. Os lembretes automáticos saem portanto uma vez por dia, de manhã. No plano Pro pode pô-los de 10 em 10 minutos: no `vercel.json`, troque o `schedule` de `/api/cron/lembretes` por `*/10 * * * *`.
+- **Primeira abertura lenta:** o Neon suspende a base de dados ao fim de alguns minutos sem uso (plano gratuito) e a Vercel desliga a função quando não há pedidos. O primeiro pedido depois de uma pausa espera que as duas acordem (1 a 2 segundos, por vezes mais); os seguintes são imediatos. Se a base não responder em 10 s (ligação) ou 20 s (instrução), o pedido termina com "Base de dados indisponível" — basta repetir.
+- **Várias instâncias:** a Vercel pode ter várias cópias da função a correr ao mesmo tempo. As operações que gravam fazem fila na base de dados (uma de cada vez, como no computador da clínica), por isso a numeração dos documentos não tem falhas nem repetições.
+- **Fuso horário:** a aplicação trabalha sempre na hora de Lisboa, mesmo com o relógio da Vercel em UTC.
+- **Acesso:** a aplicação fica na Internet. Use palavras-passe fortes para todos os utilizadores; o bloqueio por tentativas falhadas usa o endereço real de cada posto (`X-Forwarded-For`).
+
+**Trazer os dados de uma instalação local**
+- De uma versão antiga com SQLite: no computador da clínica, com o servidor parado, `DATABASE_URL="postgres://…" node scripts/migrar-sqlite.js data/clinica.db` copia todas as tabelas para o Neon (a base de destino tem de estar por estrear; `--substituir` apaga o que lá houver).
+
+Não fizemos um deploy real nem ligámos a um Neon real a partir deste repositório: o caminho foi testado com um servidor Postgres 16 local (com TLS e bases criadas com collations `C` e `en_US.UTF-8`) e com `scripts/simular-vercel.js`.
+
+## Variáveis de ambiente
+
+| Variável | Para quê | Por omissão |
+|---|---|---|
+| `PORT` | Porta do servidor (só no computador da clínica) | `3000` |
+| `DATA_DIR` | Pasta de dados: base de dados embutida (`pg/`), anexos, chave fiscal, cópias | `data/` ao lado da aplicação |
+| `DATABASE_URL` | Ligação a um servidor Postgres (Neon). Com ela a aplicação não usa o Postgres embutido nem a pasta de dados | — (Postgres embutido) |
+| `ADMIN_PASSWORD` | Palavra-passe do `admin` criado no primeiro arranque (sem ela é aleatória e tem de ser mudada no primeiro login) | aleatória |
+| `DEMO` | `1`: o primeiro arranque cria dados fictícios (médicos, pacientes, marcações) e os utilizadores `rececao` e `ana` | — |
+| `CRON_SECRET` | Segredo das tarefas agendadas `/api/cron/…` (Vercel) | — |
+| `VERCEL` | Definida pela própria Vercel. Liga o comportamento "atrás de um proxy" (o mesmo de `TRUST_PROXY=1`) | — |
+| `TRUST_PROXY` | `1`: a aplicação está atrás de um proxy de confiança — usa `X-Forwarded-For` (IP do posto), `X-Forwarded-Host` (verificação da origem) e `X-Forwarded-Proto` (cookie `Secure`) | — |
+| `HTTPS_CERT`, `HTTPS_KEY` | Caminhos do certificado e da chave para HTTPS (em alternativa a `data/certificado.pem` e `data/chave.pem`) | — |
+| `HTTP_REDIRECT_PORT` | Com HTTPS: porta onde quem escreve `http://` é mandado para `https://` | — |
+| `REPETIDO_MS` | Janela (ms) em que um pedido de gravação repetido (duplo clique) é recusado; `0` desliga | `10000` |
+| `DB_CONTAR` | `1` (diagnóstico): cada resposta leva o cabeçalho `X-DB-Queries` com o número de idas à base de dados | — |
+| `TEST_DATABASE_URL`, `TEST_DATABASE_LOCALE` | Só para `npm run test:pg` (ver *Testes*) | — |
+
+O teste de carga (`stress/ataque.js`) e a simulação da Vercel (`scripts/simular-vercel.js`) têm variáveis próprias, descritas no cabeçalho de cada ficheiro.
+
 ## Notas importantes
 
 - **Faturação:** ver a secção *Faturação certificada* abaixo. Enquanto a AT não atribuir o número de certificado, os documentos emitidos pela aplicação **não têm validade fiscal** e as faturas oficiais continuam a ser emitidas num programa certificado. A aplicação não comunica com a AT por webservice: as séries registam-se à mão no Portal das Finanças e as faturas comunicam-se pelo ficheiro SAF-T mensal.
@@ -113,10 +177,13 @@ clinica-dentaria/
 ├── anexos.js        Ficheiros do paciente (upload, download, apagar)
 ├── importar.js      Importação de pacientes a partir de CSV
 ├── zip.js           Escritor ZIP mínimo (cópia de segurança)
-├── db-worker.js     Ponte síncrona para o Postgres (PGlite embutido)
+├── db-worker.js     Ponte síncrona para o Postgres (PGlite embutido ou, com DATABASE_URL, um servidor Postgres)
+├── api/index.js     Entrada na Vercel (a função serverless que recebe todos os pedidos)
+├── vercel.json      Configuração da Vercel: rotas, região, duração, tarefas agendadas
 ├── iniciar.bat      Arranque no Windows
 ├── docs/            Especificações e documentação da certificação (docs/certificacao/)
-├── scripts/         dicionario-dados.js (gera o dicionário de dados)
+├── scripts/         dicionario-dados.js (gera o dicionário de dados) · migrar-sqlite.js (dados de uma versão antiga → Postgres)
+│                    · testar-pg.js (npm run test:pg) · simular-vercel.js · medir-queries.js
 ├── test/            Testes automáticos (npm test)
 ├── e2e/             Testes de usabilidade no browser (npm run e2e)
 ├── stress/          Teste de carga e ataques (npm run stress)
