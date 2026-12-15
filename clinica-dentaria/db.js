@@ -56,8 +56,8 @@ function pg(sql) {
   eq("SELECT a FROM logs WHERE x=? AND y='?' ORDER BY a, b DESC, f(c, d) LIMIT ?", "SELECT a FROM logs WHERE x=$1 AND y='?' ORDER BY a NULLS FIRST, b DESC NULLS LAST, f(c, d) NULLS FIRST LIMIT $2");
   eq('SELECT (SELECT x FROM users ORDER BY y DESC), z FROM logs l ORDER BY l.id DESC, id, n', 'SELECT (SELECT x FROM users ORDER BY y DESC NULLS LAST), z FROM logs l ORDER BY l.id DESC, id, n NULLS FIRST');
 }
-// parâmetros como no node:sqlite: só texto, números, null (um NaN grava-se como NULL) e bytes (Buffer, para as colunas BYTEA);
-// o resto é erro de quem chama, igual em qualquer backend
+// parâmetros como no node:sqlite: só texto, números, null e Buffer (bytea); um NaN grava-se como NULL. O resto (undefined, boolean, Date,
+// arrays, objetos) é erro de quem chama, igual em qualquer backend: cada driver convertia-os à sua maneira
 function prm(p) {
   return p.map(v => {
     if (v === null || typeof v === 'string' || v instanceof Uint8Array) return v;
@@ -72,17 +72,20 @@ const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese
 function run(sql, ...p) {
   const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
   const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
+  if (/\bconfig\b/.test(sql)) cfgMemo = null;
   const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), prm(p));
   return { changes: r.n, lastInsertRowid: comId && r.rows.length ? r.rows.at(-1).id : 0 };
 }
 // o que resta do "handle" do SQLite que módulos, testes e scripts usam diretamente
 const db = {
-  exec(sql) { P.q(sql, [], { multi: true }); },
+  exec(sql) { cfgMemo = null; P.q(sql, [], { multi: true }); },
   prepare: sql => ({ all: (...p) => all(sql, ...p), get: (...p) => get(sql, ...p), run: (...p) => run(sql, ...p) }),
   close() { P.fechar(); },
   get isTransaction() { return P.tx > 0; },
+  get instrucoes() { return P.n; }, // idas à base de dados até agora (DB_CONTAR=1 mostra as de cada pedido)
 };
 
+let cfgMemo = null; // ver getConfig()
 // aposCommit: funções a correr só depois de a transação ficar gravada (ex.: o estado fiscal fora da BD); um ROLLBACK esquece-as
 const aposCommit = [];
 // As transações de escrita ficam em fila entre instâncias (pg_advisory_xact_lock), como no SQLite: é o que protege a numeração
@@ -93,13 +96,15 @@ function tx(fn) {
     const sp = 'tx' + P.tx;
     ctl('SAVEPOINT ' + sp); P.tx++;
     try { const r = fn(); P.tx--; ctl('RELEASE ' + sp); return r; }
-    catch (e) { P.tx--; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
+    catch (e) { P.tx--; cfgMemo = null; ctl(`ROLLBACK TO ${sp}; RELEASE ${sp}`); throw e; }
   }
-  ctl('BEGIN; SELECT pg_advisory_xact_lock(363)');
+  P.perdida = false;
+  P.inicio = 'BEGIN; SELECT pg_advisory_xact_lock(363)'; // segue com a primeira instrução (db-worker.js); sem instruções, não chega a abrir
   P.tx = 1;
   let r;
-  try { r = fn(); P.tx = 0; ctl('COMMIT'); }
-  catch (e) { P.tx = 0; aposCommit.length = 0; try { ctl('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } throw e; }
+  const fim = sql => { if (P.inicio) P.inicio = null; else ctl(sql); };
+  try { r = fn(); fim('COMMIT'); P.tx = 0; } // com a ligação perdida a meio, o COMMIT recusa-se (não há nada gravado)
+  catch (e) { aposCommit.length = 0; cfgMemo = null; try { if (!P.perdida) fim('ROLLBACK'); } catch { /* a ligação caiu: não há o que desfazer */ } P.inicio = null; P.tx = 0; throw e; }
   for (const f of aposCommit.splice(0)) f();
   return r;
 }
@@ -389,12 +394,24 @@ function triggersFiscais() {
     ['fiscal_entato_upd', 'entidade_atos', 'UPDATE', '', 'Comparticipação da entidade: o registo não se altera'],
     ['fiscal_entato_del', 'entidade_atos', 'DELETE', '', 'Comparticipação da entidade: o registo não se apaga'],
   ];
-  db.exec(T.map(([nome, tabela, evento, cond, msg]) => `
-    CREATE OR REPLACE FUNCTION ${nome}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  const corpo = ([, , evento, cond, msg]) => ` BEGIN
       IF ${cond || 'TRUE'} THEN RAISE EXCEPTION '${msg}'; END IF;
-      RETURN ${evento === 'DELETE' ? 'OLD' : 'NEW'}; END $f$;
-    DROP TRIGGER IF EXISTS ${nome} ON ${tabela};
-    CREATE TRIGGER ${nome} BEFORE ${evento} ON ${tabela} FOR EACH ROW EXECUTE FUNCTION ${nome}();`).join(''));
+      RETURN ${evento === 'DELETE' ? 'OLD' : 'NEW'}; END `;
+  // Chama-se em cada arranque (repõe o que alguém tenha tirado ou trocado), mas só mexe quando é preciso: uma leitura compara o que lá está
+  // (tabela, evento, ativo, corpo da função) com o que devia estar. Criá-los sempre eram dezenas de instruções de DDL por arranque a frio, e
+  // duas instâncias a fazê-lo ao mesmo tempo num Postgres a sério dão "tuple concurrently updated".
+  const BITS = { INSERT: 7, DELETE: 11, UPDATE: 19 }; // pg_trigger.tgtype de BEFORE … FOR EACH ROW
+  const emDia = () => {
+    const ha = new Map(all("SELECT t.tgname, c.relname, t.tgtype, t.tgenabled, p.prosrc FROM pg_class c, pg_trigger t, pg_proc p WHERE t.tgrelid=c.oid AND p.oid=t.tgfoid AND NOT t.tgisinternal AND t.tgname LIKE 'fiscal%'").map(r => [r.tgname, r]));
+    return ha.size === T.length && T.every(t => { const h = ha.get(t[0]); return h && h.relname === t[1] && h.tgtype === BITS[t[2]] && h.tgenabled === 'O' && h.prosrc === corpo(t); });
+  };
+  if (emDia()) return;
+  tx(() => {
+    if (!emDia()) db.exec(T.map(t => `
+    CREATE OR REPLACE FUNCTION ${t[0]}() RETURNS trigger LANGUAGE plpgsql AS $f$${corpo(t)}$f$;
+    DROP TRIGGER IF EXISTS ${t[0]} ON ${t[1]};
+    CREATE TRIGGER ${t[0]} BEFORE ${t[2]} ON ${t[1]} FOR EACH ROW EXECUTE FUNCTION ${t[0]}();`).join(''));
+  });
 }
 // índices: sem eles cada pesquisa por paciente percorre a tabela toda
 const INDICES = `
@@ -513,8 +530,8 @@ function seed() {
     run('INSERT INTO users (nome, login, pass_hash, perfil, trocar_pw) VALUES (?,?,?,?,?)', 'Administrador', 'admin', hashPassword(pw), 'admin', process.env.ADMIN_PASSWORD && !remoto ? 0 : 1);
     if (!process.env.ADMIN_PASSWORD) {
       const txt = `Primeiro acesso à aplicação\n\nUtilizador: admin\nPalavra-passe: ${pw}\n\nVai ser pedida uma nova palavra-passe no primeiro login. Depois disso, apague este ficheiro.\n`;
-      fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
-      console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`);
+      if (!remoto) fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
+      console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n${remoto ? '' : `  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`}`);
     }
     if (demo) {
       run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?)', 'Receção', 'rececao', hashPassword('rececao'), 'rececao');
@@ -725,16 +742,25 @@ function repor() {
 // ---------- esquema, migrações e dados iniciais ----------
 // Só correm quando o esquema gravado não é o deste código (base nova, versão anterior): um arranque normal não paga dezenas de CREATE/ALTER.
 // A versão é o resumo do próprio código do esquema: mudar uma tabela, uma migração ou um trigger muda-a sem ninguém ter de se lembrar.
-const VERSAO = crypto.createHash('sha1').update([SCHEMA, SCHEMA2, INDICES, ...MIGRACOES, triggersFiscais, seed].join('\n')).digest('hex').slice(0, 12);
+// O texto ordena-se e compara-se byte a byte (COLLATE "C") em todas as colunas, seja qual for a collation com que a base de dados foi criada
+// (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
+const DDL = () => [SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
+const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc'].join('\n')).digest('hex').slice(0, 12);
 let faltaAdmin = false; // modo remoto, base vazia e sem ADMIN_PASSWORD: não há como dar a primeira palavra-passe a ninguém (o server.js responde 503 a tudo)
-const versaoBD = (() => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch { return null; } })(); // sem tabela config: base vazia
-if (versaoBD !== VERSAO) (() => {
+const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch (e) { if (e.code === 'INDISPONIVEL') throw e; return null; } }; // sem tabela config: base vazia
+// Numa transação: ou fica tudo ou nada, e duas instâncias que arranquem ao mesmo tempo sobre uma base por criar (Vercel) não se atropelam —
+// a segunda espera na fila das transações e, quando entra, já encontra a versão certa.
+if (versaoBD() !== VERSAO) tx(() => {
+  if (versaoBD() === VERSAO) return;
   const existe = (t, c) => !!get("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?", t, c);
   // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
   const anamneseNova = !existe('anamnese_perguntas', 'id');
   // documentos que já existiam antes da faturação certificada ficam marcados como legado (uma só vez: quando a coluna é criada)
   const fiscalNovo = !existe('documentos', 'legado');
-  db.exec([SCHEMA, SCHEMA2, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n'));
+  db.exec(DDL());
+  // minusc(): minúsculas com acentos (Á → á) seja qual for a base — as colunas são "C", onde lower() só conhece ASCII
+  const cc = get(`SELECT CASE WHEN to_regcollation('pg_c_utf8') IS NOT NULL THEN 'pg_c_utf8' WHEN to_regcollation('"und-x-icu"') IS NOT NULL THEN 'und-x-icu' ELSE 'default' END c`).c;
+  db.exec(`CREATE OR REPLACE FUNCTION minusc(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $f$ SELECT lower(t COLLATE "${cc}") $f$`);
   if (remoto && !process.env.ADMIN_PASSWORD && !get('SELECT 1 FROM users')) { faltaAdmin = true; return; } // fica por semear: o arranque seguinte, já com a variável, continua daqui
   if (!remoto && !get('SELECT 1 FROM users') && fs.existsSync(F_REPOR)) repor();
   if (fiscalNovo) db.exec('UPDATE documentos SET legado=1');
@@ -784,12 +810,13 @@ if (versaoBD !== VERSAO) (() => {
     run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
   }
 
+  // contas cuja palavra-passe é o próprio login (dados antigos, cópias repostas, importações) têm de a mudar. Só aqui, e não em cada arranque:
+  // é um scrypt por utilizador (dezenas de ms cada), e a aplicação já não deixa criar nem escolher uma palavra-passe assim.
+  for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
+    if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
+  }
   run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
-})();
-
-for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
-  if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
-}
+});
 
 // tratamentos sem taxa de IVA definida ficam com a taxa isenta (art. 9.º CIVA)
 run("UPDATE servicos SET iva_id=(SELECT id FROM ivas WHERE codigo='ISE' AND ativo=1 ORDER BY id LIMIT 1) WHERE iva_id IS NULL AND COALESCE(iva,0)=0");
@@ -813,10 +840,15 @@ const apagarFicheiro = caminho => run('DELETE FROM ficheiros WHERE caminho=?', c
 // sem o conteúdo: [{ caminho, mime, tamanho, criado_em }] dos caminhos que começam por `prefixo`, por ordem
 const listarFicheiros = (prefixo = '') => all('SELECT caminho, mime, tamanho, criado_em FROM ficheiros WHERE starts_with(caminho, ?) ORDER BY caminho', prefixo);
 
+// Lê-se várias vezes no mesmo pedido (seis numa cobrança, cada uma uma ida à base de dados): a leitura vale até ao fim do turno síncrono
+// em curso (um pedido não cede a vez a outro a meio) ou até alguém escrever na tabela (run/exec) ou desfazer uma transação.
 function getConfig() {
-  const o = {};
-  for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = r.valor;
-  return o;
+  if (!cfgMemo) {
+    const o = {};
+    for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = r.valor;
+    cfgMemo = o; queueMicrotask(() => { cfgMemo = null; });
+  }
+  return { ...cfgMemo };
 }
 
 function log(userId, acao, detalhe) {

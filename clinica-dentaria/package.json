@@ -8,10 +8,11 @@
     "start": "node server.js",
     "test": "node --test",
     "e2e": "node e2e/usabilidade.js",
-    "stress": "node stress/ataque.js"
+    "stress": "node stress/ataque.js",
+    "test:pg": "node scripts/testar-pg.js"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": "22.x"
   },
   "license": "UNLICENSED",
   "dependencies": {

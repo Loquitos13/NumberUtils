@@ -22,7 +22,7 @@ const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
 // atrás de um proxy todos os postos têm o IP do proxy: o bloqueio de login passa a usar o endereço que o proxy acrescenta ao X-Forwarded-For
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const TRUST_PROXY = process.env.TRUST_PROXY === '1' || !!process.env.VERCEL; // na Vercel há sempre o proxy dela à frente
 const PUBLIC = path.join(__dirname, 'public');
 // HTTPS opcional: HTTPS_CERT/HTTPS_KEY (caminhos) ou data/certificado.pem + data/chave.pem (só no modo local: no remoto não se toca em DATA_DIR
 // e o TLS é do alojamento); sem eles, HTTP como sempre
@@ -79,6 +79,10 @@ function parseCookies(req) {
 
 // ---------- autenticação ----------
 function currentUser(req) {
+  if (req.utilizador !== undefined) return req.utilizador; // já se leu neste pedido (cada leitura é uma ida à base de dados)
+  return (req.utilizador = lerUtilizador(req));
+}
+function lerUtilizador(req) {
   const t = parseCookies(req).sid;
   if (!t) return null;
   // formacao: modo de formação desta sessão (só o admin liga); vive na linha da sessão, igual para todas as instâncias, e acaba com ela
@@ -410,9 +414,12 @@ const SQL_COMISSAO = `SELECT d.data, d.numero, d.paciente_id, l.descricao, COALE
 // Taxa de IVA de uma linha: tem de existir ativa na tabela de IVA (a taxa não é do cliente). Com serviço manda o IVA do serviço
 // (doServico=false nas notas de crédito/débito, que repetem a taxa do documento de origem).
 function resolveIva(l, doServico = true) {
-  const s = doServico && l.servico_id ? get('SELECT nome, iva, iva_id FROM servicos WHERE id=?', Number(l.servico_id) || 0) : null;
+  // o serviço e a sua taxa de IVA numa só leitura (s_*: colunas do serviço; o resto é a linha de ivas, se existir ativa)
+  const { s_id, s_nome, s_iva, s_iva_id, ...doSv } = (doServico && l.servico_id && get(`SELECT s.id s_id, s.nome s_nome, s.iva s_iva, s.iva_id s_iva_id, v.*
+    FROM servicos s LEFT JOIN ivas v ON v.id=s.iva_id AND v.ativo=1 WHERE s.id=?`, Number(l.servico_id) || 0)) || {};
+  const s = s_id ? { nome: s_nome, iva: s_iva, iva_id: s_iva_id } : null;
   const ivaId = s ? s.iva_id : l.iva_id && (Number(l.iva_id) || -1), taxa = Number(s ? s.iva : l.iva) || 0;
-  const v = ivaId ? get('SELECT * FROM ivas WHERE id=? AND ativo=1', ivaId)
+  const v = s && ivaId ? (doSv.id != null ? doSv : undefined) : ivaId ? get('SELECT * FROM ivas WHERE id=? AND ativo=1', ivaId)
     : get("SELECT * FROM ivas WHERE ativo=1 AND taxa=? ORDER BY CASE regiao WHEN 'PT' THEN 0 ELSE 1 END, id LIMIT 1", taxa);
   if (!v) throw new HttpError(400, `Taxa de IVA de "${String(s?.nome || l.descricao || '').slice(0, 60)}" não existe (ou está inativa) na tabela de IVA: escolha uma taxa em Configuração › Tabelas › IVA`);
   return v;
@@ -558,17 +565,21 @@ function anularDocumento(id, user, motivo) {
 const escHtml = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function docComLinhas(id) {
   const d = get(`SELECT d.*, p.nome paciente_nome, p.nif paciente_nif, p.morada paciente_morada, p.cod_postal paciente_cp, p.localidade paciente_localidade,
-    p.numero paciente_numero, md.nome medico_nome, e.nome entidade_nome, u.nome user_nome
+    p.numero paciente_numero, md.nome medico_nome, e.nome entidade_nome, u.nome user_nome,
+    (SELECT COALESCE(SUM(valor),0) FROM pagamentos WHERE documento_id=d.id AND estado='ativo') x_pago,
+    (SELECT COALESCE(SUM(total),0) FROM documentos WHERE ref_documento_id=d.id AND tipo='NC' AND estado='emitido') x_creditado,
+    (SELECT numero FROM documentos WHERE id=d.ref_documento_id) x_ref_numero
     FROM documentos d LEFT JOIN pacientes p ON p.id=d.paciente_id LEFT JOIN medicos md ON md.id=d.medico_id LEFT JOIN entidades e ON e.id=d.entidade_id
     LEFT JOIN users u ON u.id=d.user_id WHERE d.id=?`, id);
   if (!d) throw new HttpError(404, 'Documento não encontrado');
+  const { x_pago, x_creditado, x_ref_numero } = d; delete d.x_pago; delete d.x_creditado; delete d.x_ref_numero;
   d.linhas = all('SELECT * FROM documento_linhas WHERE documento_id=? ORDER BY id', id);
   d.pagamentos = all("SELECT * FROM pagamentos WHERE recibo_id=? OR documento_id=? ORDER BY id", id, id);
   d.tipo_nome = TIPOS_DOC[d.tipo] || d.tipo;
-  d.pago = r2(get("SELECT COALESCE(SUM(valor),0) v FROM pagamentos WHERE documento_id=? AND estado='ativo'", id).v);
-  d.creditado = r2(get("SELECT COALESCE(SUM(total),0) v FROM documentos WHERE ref_documento_id=? AND tipo='NC' AND estado='emitido'", id).v);
+  d.pago = r2(x_pago);
+  d.creditado = r2(x_creditado);
   d.em_divida = DEBITO.includes(d.tipo) && d.estado === 'emitido' ? r2(d.total - d.pago - d.creditado) : 0;
-  d.ref_numero = d.ref_documento_id ? get('SELECT numero FROM documentos WHERE id=?', d.ref_documento_id)?.numero : null;
+  d.ref_numero = d.ref_documento_id ? x_ref_numero ?? undefined : null;
   return d;
 }
 
@@ -1315,8 +1326,8 @@ async function api(req, res, url) {
         const s = (q.get('q') || '').trim();
         const where = []; const params = [];
         if (s) {
-          const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o ILIKE a percorrer a tabela durante segundos
-          where.push('(p.nome ILIKE ? OR p.nif ILIKE ? OR p.telemovel ILIKE ? OR p.telefone ILIKE ? OR p.email ILIKE ? OR CAST(p.numero AS TEXT) = ?)');
+          const like = `%${s.slice(0, 100)}%`; // um termo enorme punha o LIKE a percorrer a tabela durante segundos
+          where.push(`(${['nome', 'nif', 'telemovel', 'telefone', 'email'].map(c => `minusc(p.${c}) LIKE minusc(?)`).join(' OR ')} OR CAST(p.numero AS TEXT) = ?)`); // minusc: sem distinguir maiúsculas, com acentos, em qualquer base
           params.push(like, like, like, like, like, s);
         }
         if (q.get('ativos') !== '0') where.push('p.ativo=1');
@@ -1658,7 +1669,10 @@ function serveStatic(req, res, url) {
 
 // modo remoto, base de dados vazia e sem ADMIN_PASSWORD (db.js: faltaAdmin): não há utilizadores nem forma de dar a primeira palavra-passe
 const MSG_FALTA_ADMIN = 'A aplicação ainda não foi configurada: defina ADMIN_PASSWORD nas variáveis de ambiente do alojamento e volte a abrir.';
+// DB_CONTAR=1 (diagnóstico): cada resposta leva em X-DB-Queries quantas idas à base de dados o pedido fez (com o Neon, cada uma é uma ida à rede)
+const CONTAR = process.env.DB_CONTAR === '1';
 async function tratar(req, res) {
+  if (CONTAR) { const n0 = D.db.instrucoes, wh = res.writeHead; res.writeHead = function (...a) { res.setHeader('X-DB-Queries', D.db.instrucoes - n0); return wh.apply(res, a); }; }
   if (HTTPS) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -1728,4 +1742,5 @@ if (require.main === module) {
   }).listen(RED, '0.0.0.0', () => console.log(`  Redireciona http://…:${RED} para https\n`));
 }
 
-module.exports = { tratar, lembretesAutomaticos, server, pascoa, r2, copiaAutomatica, verificarAoFechar };
+// handler: a função (req, res) sem servidor nem listen — é o que api/index.js entrega à Vercel
+module.exports = { tratar, handler: tratar, lembretesAutomaticos, server, pascoa, r2, copiaAutomatica, verificarAoFechar };
