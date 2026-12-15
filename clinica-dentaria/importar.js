@@ -64,7 +64,7 @@ function validarLinha(o, nomes) {
 function importarPacientes(body, user) {
   if (typeof body.csv !== 'string' || !body.csv) throw erro400('Falta o ficheiro CSV');
   const mapa = Array.isArray(body.mapa) ? body.mapa : [];
-  const cols = D.all('PRAGMA table_info(pacientes)').map(c => c.name).filter(c => !NAO_MAPEAVEIS.includes(c)).concat(Object.keys(POR_NOME));
+  const cols = D.colunas('pacientes').map(c => c.name).filter(c => !NAO_MAPEAVEIS.includes(c)).concat(Object.keys(POR_NOME));
   const fora = mapa.filter(c => c && !cols.includes(c));
   if (fora.length) throw erro400('Campo desconhecido: ' + fora.join(', '));
   if (!mapa.includes('nome')) throw erro400('Associe uma coluna ao nome');
@@ -72,7 +72,7 @@ function importarPacientes(body, user) {
   try { [, ...dados] = parseCsv(lerCsv(body.csv)); } catch (e) { throw erro400(e.message); }
   const iNum = mapa.indexOf('numero');
   const nomes = Object.fromEntries(Object.entries(POR_NOME).map(([k, [, , sql]]) => [k, nomesPara(sql)]));
-  const alterado_em = D.get("SELECT strftime('%Y-%m-%d %H:%M','now','localtime') t").t;
+  const alterado_em = D.get("SELECT substr(agora(),1,16) t").t;
   const out = { criados: 0, ignorados: 0, erros: [] };
   try {
     D.tx(() => {
@@ -92,7 +92,7 @@ function importarPacientes(body, user) {
         Object.assign(o, { alterado_por: user.id, alterado_em });
         const pid = D.run(`INSERT INTO pacientes (${Object.keys(o).join(',')}) VALUES (${Object.keys(o).map(() => '?').join(',')})`, ...Object.values(o)).lastInsertRowid;
         // o médico da ficha fica atribuído ao paciente (só assim o perfil médico o vê)
-        if (o.medico_id) D.run("INSERT OR IGNORE INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,'Médico assistente',?)", pid, o.medico_id, user.id);
+        if (o.medico_id) D.run("INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo, atribuido_por) VALUES (?,?,'Médico assistente',?) ON CONFLICT DO NOTHING", pid, o.medico_id, user.id);
         out.criados++;
       });
       if (body.simular) throw SIMULACAO; // desfaz tudo: a simulação conta exatamente o que a importação faria

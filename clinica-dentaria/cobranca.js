@@ -88,7 +88,7 @@ function estadoDe(m, feitos, de = desde()) {
 function estados(rows) {
   if (!rows.length) return rows;
   const porMarc = new Map(), de = desde();
-  for (const t of all(`${SQL_T} WHERE t.estado='realizado' AND t.marcacao_id IN (${rows.map(r => Number(r.id) || 0).join(',')})`)) {
+  for (const t of all(`${SQL_T} WHERE t.estado='realizado' AND t.marcacao_id IN (${rows.map(r => Number(r.id) || 0).join(',')}) ORDER BY t.id`)) {
     if (!porMarc.has(t.marcacao_id)) porMarc.set(t.marcacao_id, []);
     porMarc.get(t.marcacao_id).push(t);
   }
@@ -263,7 +263,7 @@ function concluir(mid, user) {
   const m = estados([marcacao(mid)])[0];
   if (m.estado_categoria !== 'OUTRAS' || ['por_cobrar', 'sem_atos'].includes(m.cobranca.estado)) return m.cobranca.estado;
   const e = get("SELECT id FROM estados WHERE nome='Concluída' AND categoria='REALIZADAS'") || get("SELECT id FROM estados WHERE categoria='REALIZADAS' AND ativo=1 ORDER BY ordem LIMIT 1");
-  if (e) run("UPDATE marcacoes SET estado_id=?, alterado_por=?, alterado_em=strftime('%Y-%m-%d %H:%M','now','localtime') WHERE id=?", e.id, user.id, mid);
+  if (e) run("UPDATE marcacoes SET estado_id=?, alterado_por=?, alterado_em=substr(agora(),1,16) WHERE id=?", e.id, user.id, mid);
   return m.cobranca.estado;
 }
 
@@ -355,11 +355,11 @@ function cobrar(alvo, b, user) {
     if (!user.formacao) { // os documentos de formação não mexem nos atos
       for (const l of [...faturar, ...ofertas]) {
         const of = l.oferta_motivo;
-        run(`UPDATE tratamentos SET documento_id=?, oferta_motivo=?, oferta_por=?, oferta_em=${of ? "strftime('%Y-%m-%d %H:%M','now','localtime')" : 'NULL'} WHERE id=?`,
+        run(`UPDATE tratamentos SET documento_id=?, oferta_motivo=?, oferta_por=?, oferta_em=${of ? "substr(agora(),1,16)" : 'NULL'} WHERE id=?`,
           faturar.includes(l) || naFatura.length ? docs[0] : null, of, of ? user.id : null, l.tratamento_id);
         // abates de uma cobrança anterior entretanto desfeita: a tabela só leva inserções, por isso anulam-se com o simétrico
         run(`INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) SELECT adiantamento_id, documento_id, tratamento_id, -SUM(valor)
-          FROM adiantamento_abates WHERE tratamento_id=? GROUP BY adiantamento_id, documento_id HAVING ABS(SUM(valor)) > 0.004`, l.tratamento_id);
+          FROM adiantamento_abates WHERE tratamento_id=? GROUP BY adiantamento_id, documento_id, tratamento_id HAVING ABS(SUM(valor)) > 0.004`, l.tratamento_id);
       }
       for (const a of abates) run('INSERT INTO adiantamento_abates (adiantamento_id, documento_id, tratamento_id, valor) VALUES (?,?,?,?)', a.adiantamento.id, docs[0], a.tratamento_id, a.valor);
       for (const l of comp) run('INSERT INTO entidade_atos (entidade_id, tratamento_id, documento_id, valor) VALUES (?,?,?,?)', c.paciente.entidade_id, l.tratamento_id, docs[0], l.comparticipacao);
@@ -415,7 +415,7 @@ function aoMudarEstado(m, estadoId) {
   if (String(m.inicio || '9') < desde()) return; // consulta anterior à cobrança obrigatória
   const c = estados([{ ...m }])[0].cobranca;
   if (!['por_cobrar', 'sem_atos'].includes(c.estado)) return;
-  run("UPDATE marcacoes SET fecho_clinico=COALESCE(fecho_clinico, strftime('%Y-%m-%d %H:%M','now','localtime')) WHERE id=?", m.id);
+  run("UPDATE marcacoes SET fecho_clinico=COALESCE(fecho_clinico, substr(agora(),1,16)) WHERE id=?", m.id);
   const v = estados([{ ...m, fecho_clinico: 1 }])[0].cobranca.valor;
   throw erro(409, `${v > 0 ? `Falta cobrar ${dec(v)} € (ou marcar como oferta)` : 'Falta cobrar a consulta ou indicar o motivo de não haver cobrança'}. A consulta fica "Por cobrar" na receção e passa a Concluída quando for cobrada.`, 'por_cobrar');
 }
@@ -435,7 +435,7 @@ function pendentes(user) {
   const p2_ = [de], w2 = S.soMeus(user, 'm.paciente_id', ['m.fecho_clinico IS NOT NULL', 'm.sem_cobranca IS NULL', 'm.inicio >= ?',
     "NOT EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado')"], p2_);
   for (const m of all(`SELECT m.id, m.paciente_id, m.servico_id, m.inicio, p.nome paciente_nome, md.nome medico_nome, s.nome servico_nome FROM marcacoes m
-    JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id WHERE ${w2.join(' AND ')}`, ...p2_)) {
+    JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id WHERE ${w2.join(' AND ')} ORDER BY m.id`, ...p2_)) {
     grupos.set('m' + m.id, { marcacao_id: m.id, paciente_id: m.paciente_id, paciente_nome: m.paciente_nome, medico_nome: m.medico_nome, data: m.inicio.slice(0, 10),
       atos: [m.servico_nome || 'Consulta'], valor: proposta(m.servico_id, m.paciente_id)?.total || 0 });
   }
@@ -487,7 +487,7 @@ function api(m, [r0, r1, r2_], body, user, q) {
 // liga as costuras do server.js; no 1.º arranque com cobrança fixa a data a partir da qual ela é obrigatória
 function ligar(s) {
   S = s;
-  run('INSERT OR IGNORE INTO config (chave, valor) VALUES (?,?)', 'cobranca_desde', hoje());
+  run('INSERT INTO config (chave, valor) VALUES (?,?) ON CONFLICT DO NOTHING', 'cobranca_desde', hoje());
   return module.exports;
 }
 

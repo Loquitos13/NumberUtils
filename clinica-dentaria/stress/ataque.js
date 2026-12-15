@@ -45,7 +45,9 @@ function semear() {
       }
     }
   });
+  const n = D.get('SELECT COUNT(*) n FROM marcacoes').n;
   D.db.close();
+  return n;
 }
 
 // ---------- servidor filho ----------
@@ -84,8 +86,8 @@ function registar(nome, res, okFn = r => r.status >= 200 && r.status < 300) {
 const notas = [];
 
 async function main() {
-  const t = Date.now(); semear();
-  { const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(path.join(dir, 'clinica.db')); notas.push(`dados: ${NPAC} pacientes + ${db.prepare('SELECT COUNT(*) n FROM marcacoes').get().n} marcações (${ANOS} anos) em ${Date.now() - t} ms`); db.close(); }
+  const t = Date.now(), nMarc = semear();
+  notas.push(`dados: ${NPAC} pacientes + ${nMarc} marcações (${ANOS} anos) em ${Date.now() - t} ms`);
   console.log(notas[0]);
   await arrancar(); console.log(`servidor filho pid ${filho.pid} porta ${port}, RSS ${rss().rss.toFixed(0)} MB`);
   const login = async () => (await pedido('POST', 'login', { corpo: { login: 'admin', password: 'stress-admin-pw' } })).headers['set-cookie'][0].split(';')[0];
@@ -121,7 +123,7 @@ async function main() {
   for (const [n, r] of Object.entries(porOp)) registar(`mistura ${USERS} utiliz.: ${n}`, r, x => (x.status >= 200 && x.status < 300) || (x.status === 409 && (n === 'criar marcação' || n === 'emitir FR'))); // FR: o mesmo paciente sorteado duas vezes em 10 s pede confirmação (pedido repetido)
   const tot = Object.values(porOp).flat(); notas.push(`mistura: ${tot.length} pedidos em ${DUR} s = ${(tot.length / DUR).toFixed(0)} pedidos/s, RSS ${rss().rss.toFixed(0)} MB`);
 
-  // 2. endpoints pesados com NPAC pacientes (> LENTO_MS bloqueia o event loop: o node:sqlite é síncrono)
+  // 2. endpoints pesados com NPAC pacientes (> LENTO_MS bloqueia o event loop: a base de dados é síncrona)
   const ano = hoje().slice(0, 4);
   const pesados = ['pacientes?q=a', 'pacientes?q=silva', 'pacientes?q=9', 'pacientes?limit=100000', 'pacientes?limit=-1', 't/pacientes', 'devedores',
     `listagens/ocupacao?de=${ano}-01-01&ate=${ano}-12-31`, `listagens/agenda?de=${ano}-01-01&ate=${ano}-12-31`,
@@ -178,12 +180,13 @@ async function main() {
   registar('JSON 4,9 MB com 300k chaves sem sessão', [await pedido('POST', 'notas', { corpo: Object.fromEntries(Array.from({ length: 300000 }, (_, i) => ['k' + i, i])) })], abuso);
 
   // 6. memória do Map de falhas de login (uma entrada por IP, nunca removida) + tamanho dos logs
-  const m0 = rss(); const nIps = 5000; const logs0 = fs.statSync(path.join(dir, 'clinica.db')).size;
+  const m0 = rss(); const nIps = 5000; const tamBD = () => fs.readdirSync(path.join(dir, 'pg'), { recursive: true }).reduce((s, f) => s + fs.statSync(path.join(dir, 'pg', f)).size, 0); // a pasta do Postgres embutido
+  const logs0 = tamBD();
   const falh = [];
   for (let i = 0; i < nIps; i += 50) falh.push(...await Promise.all(Array.from({ length: 50 }, (_, k) => pedido('POST', 'login', { ip: `127.1.${(i + k) >> 8}.${((i + k) & 255) || 1}`, corpo: { login: 'nao-existe-' + 'x'.repeat(2000), password: 'x' } }))));
   // o mesmo login vindo de muitos IPs fica atrasado por conta (429, até 5 s) — é o comportamento pretendido
   registar(`${nIps} logins falhados de IPs distintos → 401/429`, falh, r => r.status === 401 || r.status === 429);
-  notas.push(`falhas Map: RSS ${m0.rss.toFixed(0)} → ${rss().rss.toFixed(0)} MB com ${nIps} IPs; logs/BD +${((fs.statSync(path.join(dir, 'clinica.db')).size + (fs.existsSync(path.join(dir, 'clinica.db-wal')) ? fs.statSync(path.join(dir, 'clinica.db-wal')).size : 0) - logs0) / 1e6).toFixed(1)} MB (login de 2 KB cortado a 100 caracteres no log)`);
+  notas.push(`falhas Map: RSS ${m0.rss.toFixed(0)} → ${rss().rss.toFixed(0)} MB com ${nIps} IPs; logs/BD +${((tamBD() - logs0) / 1e6).toFixed(1)} MB (login de 2 KB cortado a 100 caracteres no log)`);
 
   // ---------- resumo ----------
   const f = n => n.toFixed(0).padStart(6);

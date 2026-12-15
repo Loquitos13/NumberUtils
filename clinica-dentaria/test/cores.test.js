@@ -10,6 +10,7 @@ test('estados antigos com a cor de origem passam às novas; cores personalizadas
   const D = require('../db');
   D.run("UPDATE estados SET cor='#16a34a' WHERE nome='Presente'");
   D.run("UPDATE estados SET cor='#123456' WHERE nome='Urgente'");
+  D.run("DELETE FROM config WHERE chave='esquema_versao'"); // base de uma versão anterior: as migrações só correm quando o esquema gravado não é o do código
   delete require.cache[require.resolve('../db')];
   const D2 = require('../db');
   const cor = n => D2.get('SELECT cor FROM estados WHERE nome=?', n).cor;

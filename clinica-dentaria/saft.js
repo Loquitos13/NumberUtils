@@ -75,7 +75,7 @@ function ler(p) {
   if (producao && !cert) prob('erro', `N.º de certificado do programa em falta (${ondeF})`);
   if (!producao) prob('aviso', 'Programa em preparação (ainda sem certificado da AT): este ficheiro serve para testar e não para entregar no e-Fatura');
 
-  const DO_PERIODO = 'd.legado IS NOT 1 AND COALESCE(d.formacao,0)=0 AND d.ambiente=? AND d.data BETWEEN ? AND ?', pp = [producao ? 'producao' : 'preparacao', per.de, per.ate];
+  const DO_PERIODO = 'd.legado IS DISTINCT FROM 1 AND COALESCE(d.formacao,0)=0 AND d.ambiente=? AND d.data BETWEEN ? AND ?', pp = [producao ? 'producao' : 'preparacao', per.de, per.ate];
   const docs = all(`SELECT d.*, u.login login, ua.login login_estado FROM documentos d LEFT JOIN users u ON u.id=d.user_id LEFT JOIN users ua ON ua.id=d.estado_por
     WHERE ${DO_PERIODO} ORDER BY d.tipo, d.serie_id, d.seq`, ...pp);
   // linhas e pagamentos do período inteiro em duas consultas, agrupados em memória por documento (em vez de duas ou três consultas por documento)
@@ -91,13 +91,13 @@ function ler(p) {
   const fora = [...refs].filter(n => !(n in dataDe));
   for (let i = 0; i < fora.length; i += 500) {
     const lote = fora.slice(i, i + 500);
-    for (const r of all(`SELECT numero, data FROM documentos WHERE legado IS NOT 1 AND numero IN (${lote.map(() => '?').join(',')})`, ...lote)) dataDe[r.numero] = r.data;
+    for (const r of all(`SELECT numero, data FROM documentos WHERE legado IS DISTINCT FROM 1 AND numero IN (${lote.map(() => '?').join(',')})`, ...lote)) dataDe[r.numero] = r.data;
   }
-  const dataDoc = numero => numero && (dataDe[numero] ??= get('SELECT data FROM documentos WHERE numero=? AND legado IS NOT 1', numero)?.data || null);
+  const dataDoc = numero => numero && (dataDe[numero] ??= get('SELECT data FROM documentos WHERE numero=? AND legado IS DISTINCT FROM 1', numero)?.data || null);
   // orçamentos já faturados (ainda que em parte): há fatura que os refere (índice documentos(origem)) ou tratamentos deles já faturados. Só se houver orçamentos no período.
   const faturadoEm = new Map(), marca = (k, em) => { if (em && !(faturadoEm.get(k) <= em)) faturadoEm.set(k, em); };
   if (docs.some(d => F.CLASSES[d.tipo] === 'WD')) {
-    const FATURA = "f.estado='emitido' AND f.legado IS NOT 1 AND COALESCE(f.formacao,0)=0 AND f.tipo IN ('FT','FS','FR')";
+    const FATURA = "f.estado='emitido' AND f.legado IS DISTINCT FROM 1 AND COALESCE(f.formacao,0)=0 AND f.tipo IN ('FT','FS','FR')";
     for (const r of all(`SELECT f.origem k, MIN(f.system_entry_date) em FROM documentos f WHERE f.origem IS NOT NULL AND ${FATURA} GROUP BY f.origem`)) for (const k of r.k.split('; ')) marca(k, r.em);
     for (const r of all(`SELECT o.documento_id k, MIN(f.system_entry_date) em FROM orcamentos o JOIN tratamentos t ON t.orcamento_id=o.id JOIN documentos f ON f.id=t.documento_id
       WHERE o.documento_id IS NOT NULL AND ${FATURA} GROUP BY o.documento_id`)) marca(numeroDe[r.k], r.em);

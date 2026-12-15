@@ -99,7 +99,7 @@ const novo = {
   anexo: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.pdf`, { ck: ck.admin, corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
   orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
   documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
-  sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', datetime('now'), 'preparado')", p).lastInsertRowid),
+  sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', agora(), 'preparado')", p).lastInsertRowid),
 };
 const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' };
 
@@ -238,8 +238,8 @@ test('router: cada rota da API está classificada (com ou sem dados de pacientes
   const faltam = casos.filter(c => !SEM_PACIENTE.includes(c) && !urls.some(u => u.split(/[/?]/)[0] === c));
   assert.deepEqual(faltam, [], 'rotas com pacientes fora da matriz');
   // todas as tabelas do CRUD genérico com paciente_id estão na matriz
-  const tabelas = D.all("SELECT m.name FROM sqlite_master m WHERE m.type='table'").map(t => t.name)
-    .filter(t => D.all(`PRAGMA table_info(${t})`).some(c => c.name === 'paciente_id') && src.includes(`\n  ${t}: {`));
+  const tabelas = D.tabelas()
+    .filter(t => D.colunas(t).some(c => c.name === 'paciente_id') && src.includes(`\n  ${t}: {`));
   assert.deepEqual(tabelas.filter(t => !urls.some(u => u.startsWith(`t/${t}`))), []);
 });
 
@@ -399,7 +399,7 @@ test('migração: base antiga fica com as atribuições semeadas; reabrir não d
     { env: { ...process.env, DATA_DIR: d2, ADMIN_PASSWORD: 'x', DEMO: '' }, encoding: 'utf8' }).trim();
   try {
     // base "antiga": sem a tabela, com médicos em fichas, marcações e tratamentos
-    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos'); D.run("DELETE FROM config WHERE chave='atrib_seed_v2'");
+    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos'); D.run("DELETE FROM config WHERE chave IN ('atrib_seed_v2','esquema_versao')");
       for (const n of ['M1','M2','M3']) D.run('INSERT INTO medicos (nome) VALUES (?)', n);
       for (const n of ['A','B']) D.run('INSERT INTO pacientes (nome) VALUES (?)', n);
       D.run('UPDATE pacientes SET medico_id=1 WHERE id=1');
@@ -418,7 +418,7 @@ test('migração: base antiga fica com as atribuições semeadas; reabrir não d
     assert.equal(JSON.parse(pares()).length, 7, 'reabrir: nem duplica nem repõe a retirada');
     // base migrada pela 1.ª versão (só fichas, marcações e tratamentos, sem a marca): o complemento corre uma vez
     // e não repõe o que a receção retirou entretanto (fica no log)
-    corre(`D.run("DELETE FROM config WHERE chave='atrib_seed_v2'"); D.run('DELETE FROM pacientes_medicos WHERE medico_id > 3');
+    corre(`D.run("DELETE FROM config WHERE chave IN ('atrib_seed_v2','esquema_versao')"); D.run('DELETE FROM pacientes_medicos WHERE medico_id > 3');
       D.run("INSERT INTO pacientes_medicos (paciente_id, medico_id, motivo) VALUES (2,3,'migração')");
       D.run('DELETE FROM pacientes_medicos WHERE paciente_id=1 AND medico_id=1'); D.log(1, 'retirar médico', 'paciente=1 medico=1');
       D.run('DELETE FROM pacientes_medicos WHERE paciente_id=1 AND medico_id=6'); D.log(1, 'retirar médico', 'paciente=1 medico=6')`);

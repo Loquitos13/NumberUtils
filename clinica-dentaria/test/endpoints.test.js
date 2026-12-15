@@ -45,9 +45,10 @@ before(async () => {
     if (perfil !== 'trocar') assert.equal((await pedido('POST', '/api/password', { ck: ck[perfil], corpo: { atual: 'provisoria1', nova: 'nova-pw-' + perfil } })).status, 200);
   }
   ck.expirada = 'sid=sessao-expirada-teste';
-  D.run("INSERT INTO sessions VALUES ('sessao-expirada-teste', 1, datetime('now','localtime','-13 hours'))");
+  D.run("INSERT INTO sessions VALUES ('sessao-expirada-teste', 1, agora('-13 hours'))");
   ck.nenhuma = undefined;
-  D.run("INSERT INTO pacientes (id, numero, nome) VALUES (1, 1, 'Paciente da matriz')"); // as leituras pacientes/1/... têm de encontrar a ficha
+  D.run("INSERT INTO pacientes (id, numero, nome) VALUES (1, 1, 'Paciente da matriz')"); D.get("SELECT setval(pg_get_serial_sequence('pacientes','id'), 1)"); // id explícito: a sequência do Postgres não avança sozinha
+  // as leituras pacientes/1/... têm de encontrar a ficha
   MD = JSON.parse((await pedido('POST', '/api/t/medicos', { ck: ck.admin, corpo: { nome: 'Dr. Matriz' } })).texto).id;
   D.run("UPDATE users SET medico_id=? WHERE login='u_medico'", MD);
   assert.equal((await pedido('POST', '/api/pacientes/1/medicos', { ck: ck.admin, corpo: { medico_id: MD } })).status, 200);

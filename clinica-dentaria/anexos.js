@@ -1,12 +1,14 @@
 'use strict';
-// Ficheiros do paciente (RX, fotos, documentos): guardados em DATA_DIR/anexos/<paciente>/<aleatório>.<ext>
+// Ficheiros do paciente (RX, fotos, documentos): o conteúdo fica na base de dados (tabela ficheiros, caminho anexos/<paciente>/<aleatório>.<ext>)
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const D = require('./db');
 
-const DIR = path.join(D.DATA_DIR, 'anexos');
-const LIMITE = 20 * 1024 * 1024;
+const PREFIXO = 'anexos/';
+// No modo remoto o alojamento (Vercel) corta os pedidos acima de ~4,5 MB antes de chegarem aqui: o limite baixa para 4 MB, com uma mensagem que o diz.
+const LIMITE = D.remoto ? 4 * 1024 * 1024 : 20 * 1024 * 1024;
+const MSG_LIMITE = D.remoto ? 'Ficheiro demasiado grande: neste alojamento o limite é 4 MB por ficheiro' : null; // local: a mensagem de sempre do servidor
 const CATEGORIAS = ['RX', 'Foto intraoral', 'Consentimento', 'Relatório', 'Outro'];
 // o tipo vem dos primeiros bytes, nunca da extensão
 const TIPOS = [
@@ -29,46 +31,38 @@ async function carregar(pid, q, user, lerCorpo) {
   if (!D.get('SELECT id FROM pacientes WHERE id=?', pid)) throw erro(404, 'Paciente não encontrado');
   const o = { categoria: q.get('categoria') || 'Outro', descricao: q.get('descricao') || null, dente: q.get('dente') || null, data: q.get('data') || null };
   validar(o);
-  const buf = await lerCorpo();
+  let buf; try { buf = await lerCorpo(); } catch (e) { if (e.status === 413 && MSG_LIMITE) e.message = MSG_LIMITE; throw e; }
   if (!buf.length) throw erro(400, 'Ficheiro vazio');
   const tipo = TIPOS.find(t => t.ok(buf));
   if (!tipo) throw erro(415, 'Tipo de ficheiro não aceite (JPG, PNG, WebP ou PDF)');
   const ficheiro = `${pid}/${crypto.randomBytes(16).toString('hex')}.${tipo.ext}`;
-  fs.mkdirSync(path.join(DIR, String(pid)), { recursive: true });
   const nome = String(q.get('nome') || `ficheiro.${tipo.ext}`).replace(/[\\/\0-\x1f]/g, '_').slice(0, 200);
-  // ficheiro primeiro, registo depois: se o INSERT falhar, apaga-se o ficheiro e não fica nada órfão
-  fs.writeFileSync(path.join(DIR, ficheiro), buf);
-  let id;
-  try {
-    id = Number(D.run(`INSERT INTO anexos (paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por)
+  // conteúdo e registo na mesma transação: ou ficam os dois ou nenhum
+  const id = D.tx(() => {
+    D.gravarFicheiro(PREFIXO + ficheiro, buf, tipo.mime);
+    return Number(D.run(`INSERT INTO anexos (paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por)
       VALUES (?,?,?,?,?,?,?,?,?,?)`, pid, nome, ficheiro, tipo.mime, buf.length, o.categoria, o.descricao, o.dente, o.data, user.id).lastInsertRowid);
-  } catch (e) { fs.rmSync(path.join(DIR, ficheiro), { force: true }); throw e; }
+  });
   D.log(user.id, 'carregar anexo', `id=${id} paciente=${pid}`);
   return D.get('SELECT * FROM anexos WHERE id=?', id);
-}
-
-// caminho absoluto, garantidamente dentro de anexos/
-function caminho(a) {
-  const f = path.resolve(DIR, a.ficheiro);
-  if (!f.startsWith(DIR + path.sep)) throw erro(403, 'Caminho inválido');
-  return f;
 }
 
 function servir(res, id) {
   const a = D.get('SELECT * FROM anexos WHERE id=?', id);
   if (!a) throw erro(404, 'Ficheiro não encontrado');
-  const f = caminho(a);
-  if (!fs.existsSync(f)) throw erro(404, 'Ficheiro em falta no disco');
+  // o caminho é uma chave, não um caminho de disco: "../" não leva a lado nenhum, só deixa de corresponder a uma linha
+  const f = D.lerFicheiro(PREFIXO + a.ficheiro);
+  if (!f) throw erro(404, 'Ficheiro em falta');
   const ascii = a.nome_original.replace(/[^\x20-\x7e]|["\\]/g, '_');
-  // o nome no disco é aleatório e nunca é reescrito: o conteúdo de um id não muda
-  res.writeHead(200, { 'Content-Type': a.mime, 'Content-Length': fs.statSync(f).size, 'X-Content-Type-Options': 'nosniff',
+  // o caminho é aleatório e nunca é reescrito: o conteúdo de um id não muda
+  res.writeHead(200, { 'Content-Type': a.mime, 'Content-Length': f.conteudo.length, 'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, max-age=31536000, immutable',
     'Content-Disposition': `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(a.nome_original)}` });
-  fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
+  res.end(f.conteudo);
 }
 
 // ligação ao CRUD genérico: não se cria por aí; o PUT é normalizado aqui; o DELETE (só administrador)
-// é feito aqui e devolve a resposta: apaga o registo e só depois o ficheiro
+// é feito aqui e devolve a resposta: apaga o registo e o conteúdo
 function antesCrud(method, id, o, user) {
   if (method === 'POST') throw erro(405, 'Use o carregamento de ficheiros');
   if (method === 'PUT') validar(o);
@@ -76,12 +70,30 @@ function antesCrud(method, id, o, user) {
     if (user.perfil !== 'admin') throw erro(403, 'Apenas administradores podem eliminar ficheiros');
     const a = D.get('SELECT * FROM anexos WHERE id=?', id);
     if (!a) throw erro(404, 'Não encontrado');
-    const f = caminho(a);
-    D.run('DELETE FROM anexos WHERE id=?', id);
+    D.tx(() => { D.run('DELETE FROM anexos WHERE id=?', id); D.apagarFicheiro(PREFIXO + a.ficheiro); });
     D.log(user.id, 'eliminar anexos', `id=${id}`);
-    fs.rmSync(f, { force: true });
     return { ok: true };
   }
 }
 
-module.exports = { carregar, servir, antesCrud, CATEGORIAS, LIMITE };
+// Instalação local com anexos ainda em disco (versão anterior, ou cópia de segurança reposta na pasta de dados): passam para a base de dados
+// e saem do disco (só depois de gravados). Só os que têm registo: um ficheiro sem registo é lixo de um carregamento antigo que falhou.
+function migrarDoDisco() {
+  if (D.remoto) return 0;
+  const DIR = path.join(D.DATA_DIR, 'anexos');
+  if (!fs.existsSync(DIR)) return 0;
+  const ja = new Set(D.listarFicheiros(PREFIXO).map(f => f.caminho));
+  let n = 0;
+  for (const a of D.all('SELECT ficheiro, mime FROM anexos ORDER BY id')) {
+    const f = path.resolve(DIR, a.ficheiro);
+    if (ja.has(PREFIXO + a.ficheiro) || !f.startsWith(DIR + path.sep)) continue;
+    let dados; try { dados = fs.readFileSync(f); } catch { continue; } // em falta no disco: fica como estava (404 ao abrir)
+    D.gravarFicheiro(PREFIXO + a.ficheiro, dados, a.mime);
+    fs.rmSync(f, { force: true }); n++;
+  }
+  if (n) D.log(null, 'anexos passados para a base de dados', `${n} ficheiro(s)`);
+  return n;
+}
+migrarDoDisco();
+
+module.exports = { carregar, servir, antesCrud, migrarDoDisco, CATEGORIAS, LIMITE };

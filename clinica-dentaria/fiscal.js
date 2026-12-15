@@ -9,6 +9,9 @@ const crypto = require('node:crypto');
 const D = require('./db');
 const { all, get, run } = D;
 
+// A chave privada vive na base de dados (tabela ficheiros, com este caminho: é o nome com que vai na cópia de segurança).
+// DIR só existe no modo local: guarda a testemunha das séries (estado.json) e é de onde se importa a chave de uma instalação antiga ou reposta.
+const C_CHAVE = 'fiscal/chave-privada.pem';
 const DIR = path.join(D.DATA_DIR, 'fiscal');
 const F_CHAVE = path.join(DIR, 'chave-privada.pem'), F_ESTADO = path.join(DIR, 'estado.json');
 
@@ -64,19 +67,29 @@ function ins(tabela, o) {
 
 // ---------- chave ----------
 let chave; // KeyObject da chave privada: nunca sai deste módulo (nem para respostas, nem para o log)
+// Quem lê a linha da chave: só esta função e a cópia de segurança do administrador (server.js, escreverCopia). A tabela ficheiros não está
+// no CRUD genérico, nem nas listagens, nem no clinica.sql. Quem tem a base de dados tem a chave — como antes quem tinha a pasta de dados.
 function chavePrivada() {
   if (chave) return chave;
-  if (!fs.existsSync(F_CHAVE)) {
-    // com documentos já assinados, gerar outra chave tornava-os inverificáveis: fica em falta até se repor a pasta fiscal/
-    if (get('SELECT 1 FROM documentos WHERE hash IS NOT NULL AND legado IS NOT 1 LIMIT 1')) return null;
-    fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }); // 1024 bits: Despacho 8632/2014
-    fs.writeFileSync(F_CHAVE, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
-    const v = (Number(cfg().fiscal_chave_versao) || 0) + 1;
-    setCfg('fiscal_chave_versao', v); evento(null, 'chave gerada', `versão ${v} (RSA 1024)`);
-  }
-  try { fs.chmodSync(F_CHAVE, 0o600); } catch { /* Windows: as permissões são as da pasta */ }
-  return (chave = crypto.createPrivateKey(fs.readFileSync(F_CHAVE)));
+  let pem = D.lerFicheiro(C_CHAVE)?.conteudo;
+  // Criar é dentro de uma transação: o pg_advisory_xact_lock põe as instâncias em fila e a segunda já encontra a chave da primeira
+  // (duas chaves = documentos assinados por uma que se perdeu).
+  if (!pem) pem = emTx(() => {
+    let p = D.lerFicheiro(C_CHAVE)?.conteudo;
+    if (p) return p;
+    // instalação local anterior à chave na base de dados, ou cópia de segurança reposta na pasta de dados: importa-se (o ficheiro fica onde está)
+    if (!D.remoto && fs.existsSync(F_CHAVE)) p = fs.readFileSync(F_CHAVE);
+    else {
+      // com documentos já assinados, gerar outra chave tornava-os inverificáveis: fica em falta até se repor a da cópia de segurança
+      if (get('SELECT 1 FROM documentos WHERE hash IS NOT NULL AND legado IS DISTINCT FROM 1 LIMIT 1')) return null;
+      p = Buffer.from(crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs8', format: 'pem' })); // 1024 bits: Despacho 8632/2014
+      const v = (Number(cfg().fiscal_chave_versao) || 0) + 1;
+      setCfg('fiscal_chave_versao', v); evento(null, 'chave gerada', `versão ${v} (RSA 1024)`);
+    }
+    D.gravarFicheiro(C_CHAVE, p, 'application/x-pem-file');
+    return p;
+  });
+  return pem ? (chave = crypto.createPrivateKey(pem)) : null;
 }
 const chavePublica = () => { const k = chavePrivada(); return k && crypto.createPublicKey(k); };
 function chavePublicaPem() {
@@ -183,7 +196,7 @@ function alterarSerie(id, b, user) {
 function identificadorLivre(tipo, base) {
   for (let n = 0; ; n++) {
     const ident = n ? `${base}.R${n}` : base;
-    if (!get('SELECT 1 FROM series_fiscais WHERE tipo_doc=? AND identificador=?', tipo, ident)) return ident;
+    if (!get('SELECT 1 FROM series_fiscais WHERE tipo_doc=? AND lower(identificador)=lower(?)', tipo, ident)) return ident;
   }
 }
 function serieParaEmitir(tipo, data, formacao, user) {
@@ -244,7 +257,7 @@ function abatesDe(adiantamentoId) {
     WHERE a.adiantamento_id=? AND CASE WHEN a.documento_id IS NULL
       THEN EXISTS (SELECT 1 FROM adiantamento_abates x WHERE x.tratamento_id=a.tratamento_id AND x.documento_id IS NULL AND x.adiantamento_id=t.documento_id)
       ELSE t.documento_id=a.documento_id AND EXISTS (SELECT 1 FROM documentos f WHERE f.id=a.documento_id AND f.estado='emitido') END
-    GROUP BY a.documento_id HAVING SUM(a.valor) > 0.004`, adiantamentoId);
+    GROUP BY a.documento_id HAVING SUM(a.valor) > 0.004 ORDER BY a.documento_id`, adiantamentoId);
 }
 
 // Emite um documento numa só transação e devolve o id. e: { tipo, paciente_id, linhas: [{ descricao, qtd?, preco, desconto_pct?, iva (taxa),
@@ -284,7 +297,7 @@ function emitir(e, user) {
   const fora = foraDosLimites(e);
   if (fora) throw erro(400, fora);
   // recibo: cada linha liquida uma fatura certificada (o "por conta" recebe-se como fatura-recibo de adiantamento)
-  const faturaDe = numero => numero && get(`SELECT numero FROM documentos WHERE numero=? AND legado IS NOT 1 AND tipo IN ('FT','FS','FR','ND')`, numero)?.numero;
+  const faturaDe = numero => numero && get(`SELECT numero FROM documentos WHERE numero=? AND legado IS DISTINCT FROM 1 AND tipo IN ('FT','FS','FR','ND')`, numero)?.numero;
   const refRecibo = tipo === 'RG' && e.ref_documento_id ? get('SELECT numero FROM documentos WHERE id=?', e.ref_documento_id)?.numero : null;
 
   let tb = 0, ti = 0;
@@ -353,8 +366,8 @@ function emitir(e, user) {
       const porTrat = new Map();
       for (const l of linhas) { const tid = Number(l.tratamento_id) || null; porTrat.set(tid, r2((porTrat.get(tid) || 0) + l.total)); }
       for (const [tid, v] of porTrat) {
-        const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id IS ?', origem.id, tid);
-        const restaLinha = r2(lo.v - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC} AND l.tratamento_id IS ?`, origem.id, tid).v);
+        const lo = get('SELECT COUNT(*) n, COALESCE(SUM(total),0) v, MAX(descricao) descricao FROM documento_linhas WHERE documento_id=? AND tratamento_id IS NOT DISTINCT FROM ?', origem.id, tid);
+        const restaLinha = r2(lo.v - get(`SELECT COALESCE(SUM(l.total),0) v ${SQL_NC} AND l.tratamento_id IS NOT DISTINCT FROM ?`, origem.id, tid).v);
         if (!lo.n) throw erro(400, tid ? 'A nota de crédito refere um ato que não está no documento de origem' : 'Indique em cada linha da nota de crédito o ato do documento de origem que está a creditar (escolha as linhas a partir da fatura)');
         if (v > restaLinha + 0.004) throw erro(400, `A nota de crédito excede o valor por creditar da linha "${lo.descricao}" (${dec2(restaLinha)} €)`);
       }
@@ -395,7 +408,7 @@ function emitir(e, user) {
     run('UPDATE series_fiscais SET ultimo=?, ultimo_hash=?, ultimo_system_entry=? WHERE id=?', seq, hash, sed, serie.id);
     // formação: não mexe na caixa nem nos saldos
     if (!formacao) for (const p of pags) ins('pagamentos', { paciente_id: e.paciente_id, documento_id: tipo === 'RG' ? p.documento_id : docId, recibo_id: docId, data, valor: p.valor, metodo: p.metodo, mecanismo: p.mecanismo, notas: p.notas });
-    D.aposCommit.push(guardarEstado);
+    if (reposicaoDetetavel) D.aposCommit.push(guardarEstado);
     D.log(user?.id, `emitir ${tipo}`, numero);
     return docId;
   });
@@ -452,7 +465,7 @@ function verificar({ completo = true } = {}, user) {
       if (d.seq === s.ultimo && d.hash !== s.ultimo_hash) p(d.numero, 'O último hash da série não corresponde ao último documento');
     }
   }
-  if (get('SELECT 1 FROM documentos WHERE legado IS NOT 1 AND serie_id IS NULL LIMIT 1')) problemas.push({ serie: null, numero: null, problema: 'Há documentos fora de qualquer série' });
+  if (get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 AND serie_id IS NULL LIMIT 1')) problemas.push({ serie: null, numero: null, problema: 'Há documentos fora de qualquer série' });
 
   const c = cfg(), ok = !problemas.length;
   let aceites = []; try { aceites = JSON.parse(c.fiscal_integridade_aceites || '[]'); } catch { /* fica vazio */ }
@@ -477,7 +490,12 @@ function relatar(texto, user) {
 
 // ---------- reposição de cópias ----------
 // estado.json guarda, fora da BD, o último número de cada série. Só se escreve depois do COMMIT (D.aposCommit).
+// Limitação do modo remoto: a testemunha só serve por estar FORA da base de dados, e aí o único sítio fora dela é um disco que não existe.
+// Por isso guardarEstado e detetarReposicao não fazem nada: uma reposição da base (recuperação do fornecedor, p. ex. o "restore" do Neon)
+// não é detetada pela aplicação, e fiscal/estado di-lo (reposicao_detetavel: false). Quem repuser tem de fechar as séries à mão.
+const reposicaoDetetavel = !D.remoto;
 function guardarEstado() {
+  if (!reposicaoDetetavel) return;
   try {
     const series = {};
     for (const s of all('SELECT id, ultimo FROM series_fiscais')) series[s.id] = s.ultimo;
@@ -488,6 +506,7 @@ function guardarEstado() {
 }
 // BD atrás do estado.json = foi reposta uma cópia antiga: conta, fecha as séries afetadas e abre outras (R1 2.5)
 function detetarReposicao() {
+  if (!reposicaoDetetavel) return;
   let est; try { est = JSON.parse(fs.readFileSync(F_ESTADO, 'utf8')); } catch { return; }
   const afetadas = Object.entries(est.series || {}).map(([id, ultimo]) => ({ ultimo, id: Number(id), s: get('SELECT * FROM series_fiscais WHERE id=?', Number(id)) }))
     .filter(x => !x.s || x.s.ultimo < x.ultimo);
@@ -520,7 +539,7 @@ function estado() {
   const c = cfg(), chk = checklist(c);
   let integridade; try { integridade = JSON.parse(c.fiscal_integridade); } catch { integridade = verificar({ completo: false }); }
   return { ambiente: ambiente(), cert_numero: Number(c.fiscal_cert_numero) || 0, chave_versao: Number(c.fiscal_chave_versao) || 0, chave_presente: !!chavePrivada(),
-    checklist: chk, pronto: chk.every(x => x.ok), integridade, bloqueada: cfg().fiscal_bloqueio === '1', reposicoes: Number(c.fiscal_reposicoes) || 0 };
+    checklist: chk, pronto: chk.every(x => x.ok), integridade, bloqueada: cfg().fiscal_bloqueio === '1', reposicoes: Number(c.fiscal_reposicoes) || 0, reposicao_detetavel: reposicaoDetetavel };
 }
 // sem caminho de volta: fecha as séries de preparação e passa a emitir só nas de produção
 function entrarProducao(user) {
@@ -563,13 +582,13 @@ function dadosMestres(tabela, id, novo) {
   const limpo = v => String(v || '').replace(/\s/g, '');
   if (tabela === 'pacientes' && novo && 'nif' in novo) {
     const antes = limpo(get('SELECT nif FROM pacientes WHERE id=?', id)?.nif);
-    if (antes && antes !== '999999990' && limpo(novo.nif) !== antes && get('SELECT 1 FROM documentos WHERE paciente_id=? AND legado IS NOT 1 LIMIT 1', id)) {
+    if (antes && antes !== '999999990' && limpo(novo.nif) !== antes && get('SELECT 1 FROM documentos WHERE paciente_id=? AND legado IS DISTINCT FROM 1 LIMIT 1', id)) {
       throw erro(409, 'O NIF não se altera depois de haver documentos emitidos para este paciente. Se o documento saiu com o NIF errado, anule-o e emita outro.');
     }
   }
   if (tabela === 'servicos' && (!novo || 'nome' in novo)) {
     const s = get('SELECT nome FROM servicos WHERE id=?', id);
-    if (s && (!novo || novo.nome !== s.nome) && get('SELECT 1 FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id WHERE l.servico_id=? AND d.legado IS NOT 1 LIMIT 1', id)) {
+    if (s && (!novo || novo.nome !== s.nome) && get('SELECT 1 FROM documento_linhas l JOIN documentos d ON d.id=l.documento_id WHERE l.servico_id=? AND d.legado IS DISTINCT FROM 1 LIMIT 1', id)) {
       throw erro(409, 'Este tratamento já consta de documentos emitidos: a designação não se altera nem se apaga. Desative-o e crie outro.');
     }
   }
@@ -595,8 +614,11 @@ function api(m, recurso, id, body, user, res) {
 }
 
 // arranque do servidor: configuração por omissão, triggers, chave, reposição de cópias e verificação rápida
+// No modo remoto cada instância arranca a frio muitas vezes por dia: fica só a configuração por omissão (uma instrução). Os triggers são do
+// esquema (db.js), a chave cria-se quando fizer falta e a verificação de integridade é a do cron diário (GET /api/cron/diario).
 function arranque() {
-  for (const [k, v] of Object.entries(CFG)) run('INSERT OR IGNORE INTO config VALUES (?,?)', k, v);
+  run(`INSERT INTO config VALUES ${Object.keys(CFG).map(() => '(?,?)').join(',')} ON CONFLICT DO NOTHING`, ...Object.entries(CFG).flat());
+  if (D.remoto) return { ok: true, bloqueada: cfg().fiscal_bloqueio === '1' };
   D.triggersFiscais();
   chavePrivada();
   detetarReposicao();
@@ -605,4 +627,4 @@ function arranque() {
 }
 
 module.exports = { emitir, anular, verificar, stringQR, chavePublicaPem, seriesAtivas, MECANISMOS, COD_SAFT, MOTIVOS_NC, ADIANT, TIPOS, CLASSES,
-  mensagemAssinar, atcud, validarIdentificador, validarCodigo, dadosMestres, foraDosLimites, dataValida, api, arranque, r2, hoje };
+  C_CHAVE, mensagemAssinar, atcud, validarIdentificador, validarCodigo, dadosMestres, foraDosLimites, dataValida, api, arranque, r2, hoje };

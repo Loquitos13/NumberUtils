@@ -10,6 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-teste-'));
 process.env.DATA_DIR = dir;
 process.env.ADMIN_PASSWORD = 'segredo-de-teste';
 const { server } = require('../server');
+const D = require('../db');
 
 let base, cookie = '';
 async function api(metodo, url, corpo, ck = cookie) {
@@ -98,12 +99,13 @@ test('categoria inválida dá 400; lista e filtro por categoria pelo CRUD', asyn
   assert.equal((await api('POST', 't/anexos', { categoria: 'RX' })).status, 405);
 });
 
-test('apagar remove o ficheiro do disco', async () => {
+test('apagar remove o conteúdo (que vive na base de dados, não em disco)', async () => {
   const a = (await enviar(pid, PNG, 'categoria=Foto%20intraoral')).body;
-  const f = path.join(dir, 'anexos', a.ficheiro);
-  assert.ok(fs.existsSync(f));
+  const f = 'anexos/' + a.ficheiro;
+  assert.deepEqual(D.lerFicheiro(f).conteudo, PNG);
+  assert.ok(!fs.existsSync(path.join(dir, 'anexos')), 'nada se escreve na pasta de dados');
   await ok('DELETE', `t/anexos/${a.id}`);
-  assert.ok(!fs.existsSync(f));
+  assert.equal(D.lerFicheiro(f), undefined);
   assert.equal((await fetch(`${base}/api/anexos/${a.id}/ficheiro`, { headers: { Cookie: cookie } })).status, 404);
 });
 
@@ -129,11 +131,10 @@ test('o ficheiro descarregado pode ficar em cache privada (o conteúdo nunca mud
   assert.equal(f.headers.get('cache-control'), 'private, max-age=31536000, immutable');
 });
 
-test('erro a ler o ficheiro do disco não derruba o servidor', async () => {
+test('conteúdo em falta: 404 e o servidor continua', async () => {
   const a = (await enviar(pid, PNG, 'categoria=RX')).body;
-  const f = path.join(dir, 'anexos', a.ficheiro);
-  fs.rmSync(f); fs.mkdirSync(f); // uma pasta no lugar do ficheiro: a leitura falha com EISDIR
-  await fetch(`${base}/api/anexos/${a.id}/ficheiro`, { headers: { Cookie: cookie } }).then(r => r.arrayBuffer()).catch(() => {});
+  D.apagarFicheiro('anexos/' + a.ficheiro);
+  assert.equal((await fetch(`${base}/api/anexos/${a.id}/ficheiro`, { headers: { Cookie: cookie } })).status, 404);
   assert.equal((await api('GET', `t/anexos/${a.id}`)).status, 200);
 });
 
@@ -142,7 +143,7 @@ test('só o administrador elimina ficheiros; a receção pode editar os dados', 
   const ck = await sessaoRececao('rececao-anexos');
   assert.equal((await api('PUT', `t/anexos/${a.id}`, { dente: '21' }, ck)).status, 200);
   assert.equal((await api('DELETE', `t/anexos/${a.id}`, null, ck)).status, 403);
-  assert.ok(fs.existsSync(path.join(dir, 'anexos', a.ficheiro)));
+  assert.ok(D.lerFicheiro('anexos/' + a.ficheiro));
   await ok('DELETE', `t/anexos/${a.id}`);
   assert.ok((await ok('GET', 'logs')).some(l => l.acao === 'eliminar anexos' && l.detalhe === `id=${a.id}`));
 });

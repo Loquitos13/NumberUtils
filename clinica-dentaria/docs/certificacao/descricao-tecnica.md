@@ -6,13 +6,13 @@ Os outros módulos da faturação são a impressão (`impressao.js`: o HTML de c
 
 ## 1. Arquitetura
 
-- Um único processo Node.js (versão 22.13 ou superior), sem dependências externas: servidor HTTP (`server.js`), base de dados SQLite pelo módulo `node:sqlite` (`db.js`), criptografia pelo módulo `node:crypto`.
+- Um único processo Node.js (versão 22.13 ou superior), com duas dependências (os drivers do Postgres): servidor HTTP (`server.js`), base de dados Postgres embutida no próprio processo (PGlite, `db.js` e `db-worker.js`), criptografia pelo módulo `node:crypto`.
 - A interface é uma aplicação web servida pelo mesmo processo e usada no browser dos postos da rede local da clínica. O browser não assina nem numera nada: pede ao servidor.
 - Dados numa pasta (`data/`, ou a indicada em `DATA_DIR`):
 
 | Caminho | Conteúdo |
 |---|---|
-| `clinica.db` | Base de dados SQLite, sem cifra, em modo WAL, com chaves estrangeiras ativas |
+| `pg/` | Base de dados Postgres (PGlite), sem cifra, com chaves estrangeiras ativas |
 | `fiscal/chave-privada.pem` | Chave privada RSA de assinatura (PKCS#8, PEM) |
 | `fiscal/estado.json` | Último número de cada série, guardado fora da base de dados (secção 7) |
 | `anexos/` | Ficheiros dos pacientes |
@@ -52,7 +52,7 @@ Tipos (iguais aos códigos SAF-T): FT, FS, FR, NC, ND (SalesInvoices, assinados)
 - FR e RG: a soma dos pagamentos é igual ao total;
 - relógio do servidor não anterior ao último `SystemEntryDate` de qualquer série; se for, responde 409 e só emite com confirmação explícita do utilizador.
 
-Depois, numa única transação SQLite:
+Depois, numa única transação da base de dados:
 
 1. copia os dados do adquirente (nome, NIF, morada, código postal, localidade, país) para o documento. Sem NIF fica `999999990`;
 2. escolhe a série ativa do tipo, do ambiente e do ano do documento (em produção, exige código de validação);
@@ -66,7 +66,7 @@ Depois, numa única transação SQLite:
 
 Se algum passo falhar, a transação é desfeita e o número não é consumido. Depois do `COMMIT` atualiza-se `fiscal/estado.json`.
 
-**Imutabilidade.** Cinco triggers SQLite, criados em `db.js` (`triggersFiscais`) e recriados em cada arranque, abortam com `Documento emitido: não pode ser alterado nem apagado`:
+**Imutabilidade.** Cinco triggers da base de dados, criados em `db.js` (`triggersFiscais`) e recriados em cada arranque, abortam com `Documento emitido: não pode ser alterado nem apagado`:
 
 - qualquer `UPDATE` a um documento emitido, exceto a passagem de `emitido` a `anulado` (com `estado_em`, `estado_por`, `estado_motivo`) e o aumento de `impressoes`;
 - qualquer `DELETE` de um documento;
@@ -219,7 +219,7 @@ Além da cópia a pedido, o servidor grava sozinho uma cópia por dia (o mesmo Z
 
 Ao fechar de forma ordenada (SIGINT ou SIGTERM), o servidor repete a verificação de integridade antes de sair (`verificarAoFechar`); o resultado fica no estado fiscal e é o que o arranque seguinte encontra. Um fecho abrupto (corte de energia, `kill -9`) não passa por aqui: vale a verificação do arranque.
 
-Reposição: com o servidor parado, substituem-se `clinica.db` e `anexos/`; da pasta `fiscal/` só se repõe `chave-privada.pem` se faltar (secção 7).
+Reposição: com o servidor parado, apaga-se a pasta `pg/` e põem-se em `data/` o `clinica.sql` e a pasta `anexos/` da cópia (o arranque carrega o `clinica.sql` numa base de dados nova); da pasta `fiscal/` só se repõe `chave-privada.pem` se faltar (secção 7).
 
 ## 10. Chave privada
 
