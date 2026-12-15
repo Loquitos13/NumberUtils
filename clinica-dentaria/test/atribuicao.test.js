@@ -83,11 +83,12 @@ before(async () => {
   await ok('POST', 't/tratamentos', { paciente_id: P2, medico_id: MB, descricao: 'Exodontia', estado: 'realizado', data: HOJE, preco: 50 });
   // uma oferta de P2 (relatório de ofertas)
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco, oferta_motivo, oferta_em) VALUES (?,?,'Destartarização','realizado',?,30,'cortesia',?)", P2, MB, HOJE, HOJE + ' 10:00');
-  for (const k of ['condicao', 'nota', 'anexo']) await novo[k](P2);
+  for (const k of ['condicao', 'nota', 'anexo', 'cheque']) await novo[k](P2);
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 // ---------- fábrica de registos (criados pelo admin) para um paciente ----------
+let nCheque = 0;
 const novo = {
   marcacao: async p => { const [i, f] = proxHorario(); return (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: p === P1 ? MA : MB, inicio: i, fim: f, forcar: true, sem_aviso: 1 })).id; },
   tratamento: async p => (await ok('POST', 't/tratamentos', { paciente_id: p, descricao: 'Restauração', estado: 'planeado', preco: 10 })).id,
@@ -99,6 +100,7 @@ const novo = {
   anexo: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.pdf`, { ck: ck.admin, corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
   orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
   documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
+  cheque: async p => (await ok('POST', 'cheques', { paciente_id: p, numero: 'T' + (++nCheque) + '-' + p, validade: DIA(60) })).id,
   sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', agora(), 'preparado')", p).lastInsertRowid),
 };
 const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' };
@@ -114,6 +116,11 @@ const ROTAS = [
   // cobrança da consulta
   async p => ['GET', `consultas/${await novo.marcacao(p)}/cobranca`],
   async p => ['POST', `consultas/${await novo.marcacao(p)}/cobrar`, { sem_cobranca: 'controlo' }],
+  // cheque-dentista: o médico vê os dos seus pacientes e liga atos (registar, faturar e mudar estados é da receção: test/cheque.test.js)
+  p => ['GET', `cheques?paciente_id=${p}`],
+  async p => ['GET', `cheques/${await novo.cheque(p)}`],
+  async p => ['POST', `cheques/${await novo.cheque(p)}/atos`, { ligar: [await novo.tratamento(p)] }],
+  async p => ['POST', `cheques/${await novo.cheque(P1)}/atos`, { ligar: [await novo.tratamento(p)] }], // ato de outro paciente num cheque do paciente visível
   p => ['POST', `pacientes/${p}/adiantamento`, { valor: 10, pagamentos: [{ mecanismo: 'NU', valor: 10 }] }],
   async p => ['GET', `perio/${await novo.perio(p)}`],
   async p => ['PUT', `perio/${await novo.perio(p)}`, { notas: 'x' }],
@@ -198,7 +205,7 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
 const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
-  'orcamentos', 'documentos', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
+  'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
   ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
   const falhas = [];

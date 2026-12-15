@@ -256,6 +256,7 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `oferta_motivo` | text |  |  | Motivo da oferta, quando o ato foi oferecido. |
 | `oferta_por` | integer |  |  | Utilizador que registou a oferta (→ users.id). |
 | `oferta_em` | text |  |  | Data e hora do registo da oferta. |
+| `cheque_id` | integer |  |  | Cheque-dentista que paga o ato (→ cheques_dentista.id); com ele o ato não fica por cobrar ao paciente. |
 
 ### orcamentos
 
@@ -352,6 +353,33 @@ Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
 | `documento_id` | integer |  |  | Fatura onde o abate saiu como desconto (→ documentos.id), incluindo a fatura final de total 0 quando o adiantamento cobre o ato inteiro; vazio só em registos de versões anteriores, que não emitiam essa fatura. |
 | `tratamento_id` | integer |  |  | Ato a que o abate foi aplicado (→ tratamentos.id). |
 | `valor` | double precision |  |  | Valor abatido, em euros. |
+
+### cheques_dentista
+
+Cheques-dentista (PNPSO, SNS) dos pacientes. Cada cheque é faturado de uma vez à entidade pagadora configurada (fatura normal, sem regras fiscais próprias); o paciente não paga os atos ligados ao cheque.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `id` (chave) | integer | sim |  | Identificador interno. |
+| `paciente_id` | integer |  |  | Paciente titular do cheque (→ pacientes.id). |
+| `numero` | text |  |  | Número do cheque, como vem impresso; único. |
+| `tipo` | text |  | `'crianca_jovem'::text` | Grupo do programa: crianca_jovem, gravida, idoso_csi, vih ou pipco. |
+| `ordem` | integer |  |  | Ordem do cheque no ano (1.º, 2.º…), quando se sabe. |
+| `data_emissao` | text |  |  | Data de emissão do cheque, quando se sabe. |
+| `validade` | text |  |  | Último dia em que o cheque pode ser utilizado. |
+| `valor` | double precision |  |  | Valor do cheque em euros (o que se fatura à entidade pagadora). |
+| `medico_id` | integer |  |  | Médico que trata o paciente pelo cheque (→ medicos.id). |
+| `estado` | text |  | `'por_utilizar'::text` | por_utilizar, em_tratamento, utilizado, faturado, pago, caducado ou anulado. |
+| `documento_id` | integer |  |  | Fatura emitida à entidade pagadora (→ documentos.id). |
+| `pago_em` | text |  |  | Data em que o SNS pagou. |
+| `pago_metodo` | text |  |  | Meio do recebimento. |
+| `notas` | text |  |  | Observações (inclui o motivo da anulação). |
+| `criado_por` | integer |  |  | Utilizador que registou o cheque (→ users.id). |
+| `criado_em` | text |  | `agora()` | Data e hora do registo. |
+| `alterado_por` | integer |  |  | Utilizador da última alteração (→ users.id). |
+| `alterado_em` | text |  |  | Data e hora da última alteração. |
+
+Únicos: (numero).
 
 ### entidade_atos
 

@@ -82,7 +82,7 @@ function escolherFoto(pid) {
 
 // ---------- ficha do paciente ----------
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
-  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
+  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
 
 route('paciente', async (view, [id, tab = 'resumo']) => {
   const p = await GET(`pacientes/${id}/resumo`);
@@ -102,10 +102,11 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
           <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button></div></details></div>
     </div>
     ${alertasHtml(p)}
+    ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}" style="margin:10px 0 0">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
     ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
   </div>
-  ${secTabs(FICHA_TABS.filter(([k]) => k !== 'contactos' || podeComercial()).map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
+  ${secTabs(FICHA_TABS.filter(([k]) => (k !== 'contactos' || podeComercial()) && (k !== 'cheques' || tab === 'cheques' || p.cheques?.total || p.cheques?.elegivel)).map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
   <div id="pf-body"></div>`;
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
   $('#pf-edit').onclick = () => editPaciente(p.id, () => render());
@@ -117,7 +118,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -330,7 +331,11 @@ async function tabTratamentos(el, p) {
 function editTratamento(t, p, onSaved) {
   const lk = L(); t = t || { estado: 'planeado', data: isoDate(), medico_id: App.user.medico_id || p.medico_id };
   const ent = byId(lk.entidades, p.entidade_id);
-  const faturado = !!t.documento_id; // o servidor só aceita alterar as notas de um tratamento faturado
+  const noSns = ['faturado', 'pago'].includes(t.cheque_estado); // cheque-dentista já faturado: o ato fica como está
+  const faturado = !!t.documento_id || noSns; // o servidor só aceita alterar as notas de um tratamento faturado
+  // "Pago por": o paciente ou um cheque-dentista ativo dele (o ato deixa de ficar por cobrar ao paciente)
+  const chqs = t.documento_id || t.oferta_motivo ? [] : (p.cheques?.ativos || []).map(c => [String(c.id), `Cheque-dentista n.º ${c.numero}`]);
+  if (t.cheque_id && !chqs.some(c => c[0] === String(t.cheque_id))) chqs.push([String(t.cheque_id), `Cheque-dentista n.º ${t.cheque_numero}`]);
   modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid" onsubmit="return false">
     ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição', inp('descricao', t.descricao), 's4')}
@@ -339,7 +344,8 @@ function editTratamento(t, p, onSaved) {
     ${fld('Médico', sel('medico_id', opts(lk.medicos, t.medico_id, { only: x => x.ativo })), 's2')}
     ${fld('Preço (€)', inp('preco', t.preco ?? '', 'type="number" step="0.01"'))}${fld('Desconto %', inp('desconto_pct', t.desconto_pct ?? ent?.desconto_pct ?? 0, 'type="number" step="0.01"'))}
     ${fld('IVA', sel('iva_id', ivaOpts(ivaFix({ ...t }).iva_id)))}${fld('Notas', inp('notas', t.notas), 's3')}
-    ${faturado ? `<div class="s4 muted small">Faturado${t.documento_numero ? ' em ' + esc(t.documento_numero) : ''}: só as notas podem ser alteradas.</div>` : ''}
+    ${chqs.length ? fld('Pago por', sel('cheque_id', optsArr([['', 'Paciente'], ...chqs], String(t.cheque_id || ''))), 's2') : ''}
+    ${faturado ? `<div class="s4 muted small">${noSns ? `Faturado ao SNS pelo cheque-dentista n.º ${esc(t.cheque_numero)}` : `Faturado${t.documento_numero ? ' em ' + esc(t.documento_numero) : ''}`}: só as notas podem ser alteradas.</div>` : ''}
   </form>`, buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (faturado) { await PUT('t/tratamentos/' + t.id, { notas: f.notas }); toast('Tratamento guardado'); return onSaved(); }
@@ -347,7 +353,12 @@ function editTratamento(t, p, onSaved) {
     f.paciente_id = p.id; f.servico_id = f.servico_id ? Number(f.servico_id) : null; f.medico_id = Number(f.medico_id);
     f.iva_id = Number(f.iva_id); f.iva = byId(L().ivas, f.iva_id)?.taxa ?? 0;
     f.faces = (f.faces || '').toUpperCase().replace(/[^OVLMDP]/g, '').replace(/P/g, 'L');
-    t.id ? await PUT('t/tratamentos/' + t.id, f) : await POST('t/tratamentos', f);
+    const novoChq = f.cheque_id ? Number(f.cheque_id) : null, antes = t.cheque_id || null; delete f.cheque_id;
+    const tid = t.id ? (await PUT('t/tratamentos/' + t.id, f), t.id) : (await POST('t/tratamentos', f)).id;
+    if (chqs.length && novoChq !== antes) { // primeiro sai do cheque antigo, depois entra no novo
+      if (antes) await POST(`cheques/${antes}/atos`, { desligar: [tid] });
+      if (novoChq) await POST(`cheques/${novoChq}/atos`, { ligar: [tid] });
+    }
     toast('Tratamento guardado'); onSaved();
   } }], onOpen: c => {
     const form = $('form', c.body);

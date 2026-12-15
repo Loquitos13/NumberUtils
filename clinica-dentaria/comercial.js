@@ -6,6 +6,7 @@
 // e ficam registadas em `interacoes`.
 const D = require('./db');
 const COM = require('./comunicacao');
+const CHEQUE = require('./cheque');
 const { all, get, run, tx } = D;
 
 let S; // costuras do server.js: enviarMensagens
@@ -187,6 +188,7 @@ const CHAVE = /^[a-z]:\d+(:[\w-]{1,20}){0,2}$/;
 // quando volta a aparecer uma linha dada como feita (se a situação se mantiver): orçamentos ao fim do prazo de seguimento, revisões daqui a 3 meses
 function ateOmissao(chave) {
   const h = hoje();
+  if (chave.startsWith('q:')) return D.addDays(h, 7); // cheque-dentista a caducar: volta a aparecer daqui a uma semana, se continuar sem consulta marcada
   return chave.startsWith('o:') ? D.addDays(h, orcDias()) : chave.startsWith('r:') ? D.addDays(h, 90) : chave.startsWith('e:') || chave.endsWith(':parado') ? D.addDays(h, 7) : null;
 }
 function gravarSeguimento(chave, estado, { ate = null, nota = null, titulo = null }, user) {
@@ -324,6 +326,15 @@ function listaHoje() {
     por(6, { chave: `e:${r.id}:${r.vaga_id}`, tipo: 'espera', filtro: 'agenda', motivo: 'Lista de espera · há vaga', detalhe: [`${fmtD(r.inicio)} às ${r.inicio.slice(11, 16)}`, r.medico_nome, r.preferencia && `prefere ${r.preferencia}`].filter(Boolean).join(' · '),
       nome: r.nome, paciente_id: r.paciente_id, telemovel: r.telemovel, email: r.email, acao: 'marcar', espera_id: r.id, medico_id: r.medico_id, servico_id: r.servico_id,
       data: r.inicio.slice(0, 10), hora: r.inicio.slice(11, 16), ordem: r.inicio });
+  }
+
+  // cheques-dentista por utilizar (ou com o tratamento a meio) a caducar, de pacientes sem consulta marcada: se caducar, o SNS já não o paga
+  for (const c of CHEQUE.aCaducar()) {
+    if (get(`SELECT 1 FROM marcacoes f LEFT JOIN estados fe ON fe.id=f.estado_id WHERE f.paciente_id=? AND f.inicio > ? AND f.inicio <= ? AND ${ATIVA} LIMIT 1`, c.paciente_id, agora, c.validade + 'U')) continue;
+    const p = get('SELECT email FROM pacientes WHERE id=?', c.paciente_id);
+    por(3, { chave: `q:${c.id}`, tipo: 'cheque', filtro: 'agenda', motivo: c.dias < 0 ? 'Cheque-dentista fora de prazo' : c.dias === 0 ? 'Cheque-dentista caduca hoje' : `Cheque-dentista caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}`,
+      detalhe: [`N.º ${c.numero}`, `válido até ${fmtD(c.validade)}`, c.estado === 'em_tratamento' ? 'tratamento a meio' : 'por utilizar', c.medico_nome].filter(Boolean).join(' · '),
+      nome: c.paciente_nome, paciente_id: c.paciente_id, telemovel: c.telemovel, email: p?.email, acao: 'marcar', medico_id: c.medico_id, ordem: c.validade });
   }
 
   // orçamentos em aberto há N dias em que ninguém falou com o paciente entretanto

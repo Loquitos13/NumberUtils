@@ -2,7 +2,7 @@
 /* Cobrar a consulta: uma só janela (atos, ofertas, NIF, meios de pagamento) → Emitir e imprimir.
    Usada dezenas de vezes por dia: abrir → meio de pagamento → Enter. Sem animações próprias. */
 
-const COB_ESTADOS = { por_cobrar: ['Por cobrar', 'danger'], parcial: ['Em dívida', 'warn'], cobrada: ['Cobrada', 'ok'], oferta: ['Oferta', ''], sem_cobranca: ['Sem cobrança', ''] };
+const COB_ESTADOS = { por_cobrar: ['Por cobrar', 'danger'], parcial: ['Em dívida', 'warn'], cobrada: ['Cobrada', 'ok'], cheque: ['Cheque-dentista', 'ok'], oferta: ['Oferta', ''], sem_cobranca: ['Sem cobrança', ''] };
 // os meios com botão próprio na janela (escolha do ecrã); os restantes da lista única ficam em "+ outro"
 const COB_ATALHOS = ['Numerário', 'Multibanco', 'MB WAY', 'Transferência'];
 const cobMeios = () => { const m = meiosPagamento(), a = COB_ATALHOS.filter(n => m.includes(n)); return [a, m.filter(n => !a.includes(n))]; };
@@ -61,7 +61,7 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
   }
   const p = c.paciente;
   for (const l of [...c.linhas, ...c.outros]) { l._of = !!l.oferta_motivo; l._mot = l.oferta_chave || 'cortesia'; l._txt = l.oferta_texto || ''; }
-  const st = { outros: false, pags: [] }; // pags: [{ metodo, valor }]
+  const st = { outros: false, pags: [], cheque: null, concluir: true }; // pags: [{ metodo, valor }]; cheque: o cheque-dentista escolhido em "Quem paga" (o paciente não paga nada)
   const sel = () => [...c.linhas, ...(st.outros ? c.outros : [])];
   // contas iguais às do servidor: total dos atos pagos, adiantamentos abatidos por taxa de IVA, pago, em falta e troco (só o numerário dá troco)
   const contas = () => {
@@ -93,11 +93,15 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       <tbody id="cb-outros-l" hidden>${c.outros.map((l, i) => linhaHtml(l, i, 'o')).join('')}</tbody></table></div>` : ''}
     ${c.linhas.length || !mid ? '' : `<div class="alert info">Esta consulta não tem atos registados nem serviço na marcação. Registe o ato na consulta${c.outros.length ? ', junte os atos por cobrar de outros dias' : ''} ou conclua-a sem cobrança (com o motivo).</div>`}
     ${c.outros.length ? `<label class="check" style="margin:6px 0 0"><input type="checkbox" id="cb-outros"> Juntar ${c.outros.length} ato(s) de outros dias ainda por cobrar · <span class="num">${eur(vOutros)}</span></label>` : ''}
+    ${c.cheques?.length ? `<div class="row" style="margin-top:10px"><label for="cb-quem" class="small muted">Quem paga</label>
+      <select id="cb-quem" style="width:auto;max-width:100%"><option value="">Paciente</option>${c.cheques.map(q => `<option value="${q.id}">Cheque-dentista n.º ${esc(q.numero)} · válido até ${fmtDate(q.validade)}</option>`).join('')}</select>
+      <label class="check" id="cb-chq-fim-l" style="margin:0" hidden><input type="checkbox" id="cb-chq-fim" checked> Tratamento do cheque concluído: emitir já a fatura ao SNS</label></div>` : ''}
     <div class="row between" style="align-items:flex-start;margin-top:10px;gap:16px">
-      <div style="flex:1;max-width:340px">${fld('NIF do paciente', inp('nif', p.nif || '', 'inputmode="numeric" maxlength="9" autocomplete="off" placeholder="Consumidor final" aria-describedby="cb-nif-aviso"'))}
+      <div style="flex:1;max-width:340px" id="cb-nif-box">${fld('NIF do paciente', inp('nif', p.nif || '', 'inputmode="numeric" maxlength="9" autocomplete="off" placeholder="Consumidor final" aria-describedby="cb-nif-aviso"'))}
         <div class="small" id="cb-nif-aviso"></div></div>
       <div class="right" id="cb-totais" style="min-width:230px"></div>
     </div>
+    <div class="field-erro" id="cb-chq-erro" role="alert" style="white-space:normal" hidden></div>
     <div id="cb-pagar" style="margin-top:10px;border-top:1px solid var(--rule-2);padding-top:10px">
       <div class="row" role="group" aria-label="Meio de pagamento"><span class="muted small">Pagamento</span>
         ${cobMeios()[0].map(n => `<button type="button" data-meio="${esc(n)}">${esc(n)}</button>`).join('')}
@@ -122,6 +126,16 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       : t.abate || t.ofertas ? `<div class="muted">Total dos atos <span class="num">${eur(t.total)}</span></div>` : ''}
       ${t.abate ? `<div class="muted">Adiantamento abatido <span class="num">− ${eur(t.abate)}</span></div>` : ''}
       <div><span class="muted">A pagar</span> <b class="num" style="font-size:1.5rem">${eur(t.apagar)}</b></div>`;
+    $('#cb-nif-box', el).style.visibility = st.cheque ? 'hidden' : '';
+    if (st.cheque) { // pelo cheque-dentista: o SNS paga o valor do cheque, o paciente nada
+      const pelos = sel().filter(l => !l._of).length, b = principal();
+      $('#cb-totais', el).innerHTML = `<div class="muted" id="cb-partes">SNS, cheque n.º ${esc(st.cheque.numero)} <span class="num">${eur(st.cheque.valor)}</span></div>
+        <div><span class="muted">A pagar pelo paciente</span> <b class="num" style="font-size:1.5rem">${eur(0)}</b></div>`;
+      $('#cb-pagar', el).hidden = true;
+      b.textContent = !pelos ? 'Nada para o cheque' : st.concluir ? `Emitir fatura ao SNS · ${eur(st.cheque.valor)}` : 'Registar pelo cheque';
+      b.disabled = !pelos;
+      return t;
+    }
     const nif = form.nif.value.trim();
     $('#cb-nif-aviso', el).innerHTML = nif ? '' : '<span class="muted">Sem NIF a fatura sai a «Consumidor final» e <b>não conta para o IRS</b> do paciente.</span>';
     $('#cb-pagar', el).hidden = !(t.apagar > 0);
@@ -154,6 +168,22 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     for (const l of sel()) if (l._of && l._mot === 'outro' && !l._txt.trim()) {
       const k = c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l);
       cobErro($(`[data-txt="${k}"]`, el), 'Escreva o motivo da oferta'); return false;
+    }
+    if (st.cheque) {
+      let r;
+      try {
+        r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
+          oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined })), cheque_id: st.cheque.id, cheque_concluir: st.concluir, ...extra });
+      } catch (e) {
+        if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
+        if (e.codigo === 'cheque_entidade' && App.user.perfil === 'admin') { ctx.close(); chqErro(e); return false; }
+        const er = $('#cb-chq-erro', el); er.textContent = e.message; er.hidden = false;
+        return false;
+      }
+      ctx.close();
+      toast(r.documentos[0] ? `Fatura ${r.documentos[0].numero} emitida ao SNS pelo cheque n.º ${st.cheque.numero}: o paciente não paga nada` : `Atos registados pelo cheque n.º ${st.cheque.numero}: o paciente não paga nada`);
+      onDone && onDone();
+      return false;
     }
     const t = contas();
     if (t.apagar > 0 && t.excesso) { $('[data-pv]', el)?.focus(); return false; }
@@ -192,6 +222,11 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       const co = $('#cb-outros', el);
       if (co) co.onchange = () => { st.outros = co.checked; $('#cb-outros-l', el).hidden = !co.checked; atualiza(); };
       form.nif.oninput = atualiza;
+      const quem = $('#cb-quem', el);
+      if (quem) {
+        quem.onchange = () => { st.cheque = c.cheques.find(q => String(q.id) === quem.value) || null; $('#cb-chq-fim-l', el).hidden = !st.cheque; $('#cb-chq-erro', el).hidden = true; atualiza(); };
+        $('#cb-chq-fim', el).onchange = e => { st.concluir = e.target.checked; atualiza(); };
+      }
       $$('[data-meio]', el).forEach(b => b.onclick = () => meio(b.dataset.meio));
       $('#cb-outro-meio', el).onchange = e => { if (e.target.value) meio(e.target.value); e.target.value = ''; };
       // Enter em qualquer campo emite (nos botões faz o que o botão faz)

@@ -10,10 +10,14 @@ function docChip(tipo) { return `<span class="dt dt-${esc(tipo)}" title="${esc(T
 // estado de um tratamento ao longo do circuito: necessário → orçamentado → feito → faturado → pago
 const ESTADOS_TRAT = [['nec', 'Necessário'], ['orc', 'Orçamentado'], ['real', 'Feito · por faturar'], ['fat', 'Faturado · por pagar'], ['pago', 'Pago']];
 function estadoTrat(t) {
+  if (t.cheque_id && t.estado === 'realizado') { // pelo cheque-dentista: quem paga é o SNS, nunca fica "por pagar" do paciente
+    const d = 'cheque ' + t.cheque_numero;
+    return t.cheque_estado === 'pago' ? { k: 'pago', l: 'Pago', d } : t.cheque_estado === 'faturado' ? { k: 'fat', l: 'Faturado ao SNS', d } : { k: 'real', l: 'Feito', d: 'pelo ' + d };
+  }
   if (t.documento_id) return (t.documento_pago || 0) >= (t.documento_total || 0) - 0.005 ? { k: 'pago', l: 'Pago', d: t.documento_numero } : { k: 'fat', l: 'Por pagar', d: t.documento_numero };
   if (t.estado === 'realizado') return { k: 'real', l: 'Feito', d: 'por faturar' };
   if (t.orcamento_id && t.orcamento_estado !== 'recusado') return { k: 'orc', l: 'Orçamentado', d: t.orcamento_numero };
-  return { k: 'nec', l: 'Necessário', d: t.marcacao_inicio && t.marcacao_inicio >= isoDate() ? 'agendado ' + fmtDT(t.marcacao_inicio) : '' };
+  return { k: 'nec', l: 'Necessário', d: t.cheque_id ? 'pelo cheque ' + t.cheque_numero : t.marcacao_inicio && t.marcacao_inicio >= isoDate() ? 'agendado ' + fmtDT(t.marcacao_inicio) : '' };
 }
 function estadoChip(t) { const e = estadoTrat(t); return `<span class="st st-${e.k}">${e.l}</span>${e.d ? ` <span class="muted small num">${esc(e.d)}</span>` : ''}`; }
 

@@ -2,13 +2,13 @@
 /* Configuração: clínica, agenda, tabelas de referência, utilizadores, registos, cópias de segurança */
 const CFG_SECTIONS = [
   ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
-  ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'],
+  ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'], ['cheque', 'Cheque-dentista'],
   ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
 ];
 // a navegação da configuração: cada grupo é um menu que abre as suas secções (20 separadores numa linha não cabiam)
 const CFG_GRUPOS = [
   ['Clínica', ['clinica', 'agenda', 'medicos', 'especialidades', 'gabinetes', 'utilizadores']],
-  ['Faturação', ['fiscal', 'ivas', 'servicos', 'entidades']],
+  ['Faturação', ['fiscal', 'ivas', 'servicos', 'entidades', 'cheque']],
   ['Consultas', ['estados', 'razoes', 'anamnese']],
   ['Mensagens', ['mensagens', 'sms']],
   ['Fornecedores', ['laboratorios', 'armazens']],
@@ -115,6 +115,7 @@ route('config', async (view, [sec = 'clinica']) => {
   if (sec === 'painel') return painelAdmin(body);
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
+  if (sec === 'cheque') return chequeConfig(body, admin);
   if (sec === 'fiscal') { if (admin) return fiscalSection(body); body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
   const c = L().config;
   const saveCfg = async (form) => { await act(() => PUT('config', readForm(form)), 'Configuração guardada'); await refreshLookups(); render(); };
@@ -319,7 +320,7 @@ route('config', async (view, [sec = 'clinica']) => {
 // vermelho = há alguma coisa por fazer; azul = está feito; cinzento = informação
 async function painelAdmin(body) {
   if (App.user.perfil !== 'admin') { body.innerHTML = '<div class="alert">Sem permissão: o painel é só para administradores.</div>'; return; }
-  const p = await GET('admin'), f = p.fiscal, u = p.utilizadores, n = p.numeros;
+  const p = await GET('admin'), f = p.fiscal, u = p.utilizadores, n = p.numeros, q = p.cheques;
   const mb = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : (b / 1e6).toFixed(1).replace('.', ',') + ' MB';
   const lin = (ok, titulo, texto, href, acao) => `<tr><td class="nowrap"><span class="badge ${ok === null ? '' : ok ? 'info' : 'danger'}">${ok === null ? 'Info' : ok ? 'Feito' : 'Por fazer'}</span></td>
     <td><b>${titulo}</b><br><span class="muted small">${texto}</span></td><td class="right nowrap">${href ? `<a href="${href}">${acao}</a>` : ''}</td></tr>`;
@@ -335,6 +336,8 @@ async function painelAdmin(body) {
     p.mensagens.cron ? '' : lin(false, 'Tarefas agendadas desligadas', 'Falta a variável CRON_SECRET (16 ou mais caracteres) no alojamento: sem ela não saem lembretes automáticos.', '', ''),
     u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', `${u.por_mudar_pw} utilizador(es) ainda não escolheram a sua palavra-passe.`, '#/config/utilizadores', 'Ver') : '',
     u.sem_medico ? lin(false, 'Médicos sem ficha associada', `${u.sem_medico} utilizador(es) com perfil de médico não estão ligados a um médico e não veem pacientes.`, '#/config/utilizadores', 'Corrigir') : '',
+    q.total ? lin(!q.a_caducar && !q.por_faturar && q.entidade_ok, 'Cheques-dentista', [!q.entidade_ok && 'falta o NIF da entidade que os paga', q.a_caducar && `${q.a_caducar} a caducar por utilizar`,
+      q.por_faturar && `${q.por_faturar} por faturar`, q.por_receber && `${q.por_receber} faturado(s) à espera de pagamento`].filter(Boolean).join(' · ') || 'Nada a caducar nem por faturar.', q.entidade_ok ? '#/cheques' : '#/config/cheque', q.entidade_ok ? 'Abrir' : 'Preencher') : '',
     lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
   ].join('');
   body.innerHTML = `

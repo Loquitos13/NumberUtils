@@ -439,7 +439,7 @@ function hbars(rows, { label = 'nome', value = 'n', color, fmt = v => v } = {}) 
 }
 
 // ---------- separadores de secção (links) ----------
-const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
+const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/cheques', 'Cheques-dentista'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
 const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas']];
 function secTabs(items, active) {
   return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || App.user.perfil === i[2]).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;

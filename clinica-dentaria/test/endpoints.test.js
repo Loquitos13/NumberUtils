@@ -97,6 +97,10 @@ ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});
 ep('todos', 'GET', 'config/logo'); ep('admin', 'PUT', 'config/logo', undefined, { binario: true }); ep('admin', 'DELETE', 'config/logo');
 ep('todos', 'POST', `documentos/${N}/impressao`, {}); ep('todos', 'POST', `orcamentos/${N}/impressao`, {});
+// Cheque-dentista: todos leem (o médico só os dos seus pacientes) e ligam atos; registar, faturar e mudar estados é de admin e receção; a configuração só do admin
+ep('todos', 'GET', 'cheques'); ep('todos', 'GET', `cheques/${N}`); ep('todos', 'GET', 'cheques/config'); ep('admin', 'PUT', 'cheques/config', {});
+ep('todos', 'POST', `cheques/${N}/atos`, {});
+for (const [m, url] of [['POST', 'cheques'], ['PUT', `cheques/${N}`], ['POST', `cheques/${N}/faturar`], ['POST', `cheques/${N}/estado`]]) ep('admin', m, url, {}, { rececao: true });
 // Comercial (CRM): admin e receção; médico e assistente 403 (test/comercial.test.js cobre o comportamento)
 for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/contagem'], ['POST', 'comercial/seguimento', {}], ['GET', 'comercial/contactos'], ['POST', 'comercial/contactos', {}],
   ['GET', `comercial/contactos/${N}`], ['PUT', `comercial/contactos/${N}`, {}], ['POST', `comercial/contactos/${N}/paciente`, {}], ['POST', `comercial/contactos/${N}/agendar`, {}],
@@ -366,7 +370,7 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
 test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
   const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'utilizadores', 'versao']);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'utilizadores', 'versao']);
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);

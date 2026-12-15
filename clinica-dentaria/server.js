@@ -17,6 +17,7 @@ const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
+const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
 const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
@@ -109,7 +110,7 @@ function exigirPaciente(u, pid) {
     throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
 }
 // rota/:id → tabela de onde se tira o paciente
-const DONO = { marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const DONO = { cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
 const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
 // o único leitor de listas de ids do corpo: quem verifica e quem usa leem o mesmo (um texto "12" não passa a ser os ids 1 e 2)
 const lista = v => Array.isArray(v) ? v : [];
@@ -220,6 +221,8 @@ function crud(method, table, id, query, body, user) {
     const t = get("SELECT d.numero FROM tratamentos t JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?", id);
     const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => k === 'notas'); // num ato faturado nem a marcação se troca (tirava a consulta da cobrança)
     if (t && !soNotas) throw new HttpError(409, `Tratamento já faturado (${t.numero}). Para corrigir, emita uma nota de crédito.`);
+    const ch = get("SELECT c.numero, d.numero doc FROM tratamentos t JOIN cheques_dentista c ON c.id=t.cheque_id AND c.estado IN ('faturado','pago') LEFT JOIN documentos d ON d.id=c.documento_id WHERE t.id=?", id);
+    if (ch && !soNotas) throw new HttpError(409, `Ato faturado pelo cheque-dentista n.º ${ch.numero} (${ch.doc}). Para o corrigir, anule primeiro esse documento.`);
   }
   // apagar: tratamentos realizados e próteses só o admin; o plano de tratamentos e o odontograma corrigem-se no dia a dia (fica no log)
   // voltar a planear um realizado abriria caminho a apagá-lo: também só o admin
@@ -492,9 +495,10 @@ function criarDocumento(body, user) {
     linhas.map(l => [String(l.descricao), l.qtd == null || l.qtd === '' ? 1 : n0(l.qtd), n0(l.preco), n0(l.desconto_pct), n0(l.iva_id), n0(l.iva), n0(l.servico_id), n0(l.tratamento_id), String(l.dente ?? '')])]);
   const ligar = DEBITO.includes(tipo) && !user.formacao; // os documentos de formação não mexem nos tratamentos
   if (ligar) for (const l of linhas) if (l.tratamento_id) {
-    const t = get(`SELECT t.paciente_id, d.numero FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
+    const t = get(`SELECT t.paciente_id, d.numero, (SELECT numero FROM cheques_dentista WHERE id=t.cheque_id) cheque FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
     if (!t || Number(t.paciente_id) !== Number(body.paciente_id)) throw new HttpError(400, 'Tratamento não pertence a este paciente');
     if (t.numero) throw new HttpError(409, `"${l.descricao}" já está faturado (${t.numero}). Atualize a página.`);
+    if (t.cheque) throw new HttpError(409, `"${l.descricao}" vai pelo cheque-dentista n.º ${t.cheque} (pago pelo SNS). Para o faturar ao paciente, retire-o primeiro do cheque.`);
   }
   return emitido(() => {
     const ls = linhas.map(l => linhaFiscal(l, !corrige));
@@ -806,7 +810,7 @@ async function cron(req, tarefa) {
   if (tarefa === 'lembretes') return { ok: true, ...await COM.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
     const v = FISCAL.verificar({ completo: false }), t = Date.now();
-    return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada },
+    return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada }, cheques: CHEQUE.atualizar(),
       sessoes_expiradas: run("DELETE FROM sessions WHERE criado_em <= agora('-12 hours')").changes,
       tentativas_expiradas: run('DELETE FROM tentativas_login WHERE t < ?', t - JANELA_CONTA).changes + run('DELETE FROM pedidos_recentes WHERE t < ?', t - 60e3).changes };
   }
@@ -1064,9 +1068,12 @@ function listagem(tipo, q, user) {
       const where = ["t.estado='realizado'", 't.data BETWEEN ? AND ?']; const params = [de, ate];
       filtro(where, params, 't.medico_id', 'medico_id'); soMeus(user, 't.paciente_id', where, params);
       const rows = all(`SELECT t.data, p.nome paciente_nome, t.descricao, t.dente, COALESCE(md.nome,'(sem médico)') medico_nome,
-        ROUND(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)*(1+COALESCE(t.iva,0)/100.0),2) valor, d.numero documento FROM tratamentos t
+        COALESCE(lc.total, ROUND(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)*(1+COALESCE(t.iva,0)/100.0),2)) valor, COALESCE(d.numero, dc.numero) documento, ch.numero cheque FROM tratamentos t
         JOIN pacientes p ON p.id=t.paciente_id LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN documentos d ON d.id=t.documento_id
-        WHERE ${where.join(' AND ')} ORDER BY medico_nome, t.data`, ...params).map(r => ({ ...r, documento: r.documento || 'por faturar' }));
+        LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id LEFT JOIN documentos dc ON dc.id=ch.documento_id AND dc.estado='emitido'
+        LEFT JOIN documento_linhas lc ON lc.documento_id=dc.id AND lc.tratamento_id=t.id
+        WHERE ${where.join(' AND ')} ORDER BY medico_nome, t.data`, ...params) // ato pelo cheque-dentista: vale a parte dele na fatura do cheque
+        .map(({ cheque, ...r }) => ({ ...r, documento: r.documento || (cheque ? `cheque-dentista ${cheque}` : 'por faturar') }));
       return { titulo: 'Produção (tratamentos realizados)', grupo: 'medico_nome', cols: [{ k: 'data', h: 'Data', t: D_ }, { k: 'paciente_nome', h: 'Paciente' },
         { k: 'descricao', h: 'Tratamento' }, { k: 'dente', h: 'Dente' }, { k: 'documento', h: 'Faturado em' }, { k: 'valor', h: 'Valor', t: M }], rows };
     }
@@ -1197,6 +1204,7 @@ async function api(req, res, url) {
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
       if (Object.keys(body).some(k => /^(backup_|saft_|instalado_|links_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
+      if (Object.keys(body).some(k => /^cheque_/.test(k))) throw new HttpError(400, 'A configuração do cheque-dentista altera-se em Configuração › Cheque-dentista');
       // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
       if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
@@ -1305,6 +1313,7 @@ async function api(req, res, url) {
         p.por_realizar = r2(all("SELECT preco, desconto_pct, iva, iva_id FROM tratamentos WHERE paciente_id=? AND estado='planeado'", id)
           .reduce((a, t) => { const c = calcLinha(t); return a + c.base + c.iva; }, 0));
         p.alterado_por_nome = p.alterado_por ? get('SELECT nome FROM users WHERE id=?', p.alterado_por)?.nome : null;
+        p.cheques = CHEQUE.resumoDe(p); // cheque-dentista: quantos tem, os ativos e se tem idade para os ter
         const tit = p.agregado_id || id;
         const pa = [tit, tit, id], wa = soMeus(user, 'id', ['(id=? OR agregado_id=?)', 'id != ?'], pa); // o médico só vê os familiares que também são seus
         p.agregado = all(`SELECT id, nome, numero, data_nasc, agregado_id FROM pacientes WHERE ${wa.join(' AND ')} ORDER BY nome`, ...pa);
@@ -1317,10 +1326,11 @@ async function api(req, res, url) {
       if (id && binario) return ANX.carregar(id, q, user, () => readBody(req, res, ANX.LIMITE, true));
       if (id && r2_ === 'marcacoes') return all(`${AGENDA_SQL} WHERE m.paciente_id=? ORDER BY m.inicio DESC`, id);
       if (id && r2_ === 'em-aberto') return emAberto(id);
-      if (id && r2_ === 'tratamentos') return all(`SELECT t.*, md.nome medico_nome, s.codigo servico_codigo, d.numero documento_numero, d.tipo documento_tipo, d.total documento_total,
+      if (id && r2_ === 'tratamentos') return all(`SELECT t.*, ch.numero cheque_numero, ch.estado cheque_estado, md.nome medico_nome, s.codigo servico_codigo, d.numero documento_numero, d.tipo documento_tipo, d.total documento_total,
         COALESCE((SELECT SUM(valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0) + COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) documento_pago,
         o.numero orcamento_numero, o.estado orcamento_estado, mk.inicio marcacao_inicio FROM tratamentos t
         LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN documentos d ON d.id=t.documento_id LEFT JOIN orcamentos o ON o.id=t.orcamento_id LEFT JOIN marcacoes mk ON mk.id=t.marcacao_id
+        LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id
         WHERE t.paciente_id=? ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id);
       if (id && r2_ === 'notas') return all(`SELECT n.*, md.nome medico_nome, u.nome user_nome FROM notas_clinicas n LEFT JOIN medicos md ON md.id=n.medico_id
         LEFT JOIN users u ON u.id=n.user_id WHERE n.paciente_id=? ORDER BY n.data DESC, n.id DESC`, id);
@@ -1430,6 +1440,7 @@ async function api(req, res, url) {
         WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
     }
     case 'listagens': return listagem(r1, q, user);
+    case 'cheques': return CHEQUE.api(m, parts, body, user, q); // cheque-dentista: receção e admin gerem; o médico vê os dos seus pacientes e liga atos
     case 'consultas': case 'cobranca': case 'entidades': return COBRANCA.api(m, parts, body, user); // entidades/:id/faturar
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
@@ -1606,6 +1617,7 @@ async function api(req, res, url) {
         fiscal: { ambiente: f.ambiente, pronto: f.pronto, bloqueada: f.bloqueada, integridade_ok: f.integridade?.ok !== false, chave: f.chave_presente,
           falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
         copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
+        cheques: CHEQUE.painel(),
         saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
         mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, automaticos: COM.AUTOMATISMOS.filter(k => c[k + '_auto'] === '1').length, url_publica: !!COM.baseUrl(baseDe(req)), cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
         utilizadores: { ativos: n('SELECT COUNT(*) n FROM users WHERE ativo=1'), por_mudar_pw: n('SELECT COUNT(*) n FROM users WHERE ativo=1 AND trocar_pw=1'),
