@@ -45,7 +45,7 @@ async function check(nome, fn) {
 
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
-  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores'];
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
 const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
 
 async function main() {
@@ -760,7 +760,7 @@ async function main() {
     await check('Desempenho: cada rota principal < 1 s', () => { assert.equal(lentas.length, 0, lentas.join(', ')); return `máx. ${Math.max(...tempos)} ms em ${n} ecrãs`; });
 
     // ---------- responsivo ----------
-    for (const [w, hh] of [[1024, 768], [1366, 768]]) {
+    for (const [w, hh] of [[390, 800], [1024, 768], [1366, 768], [1400, 900]]) {
       await check(`Responsivo: sem scroll horizontal a ${w}×${hh}`, async () => {
         await page.setViewportSize({ width: w, height: hh }); const maus = [];
         for (const h of [...ROTAS, '#/paciente/1/resumo', '#/paciente/1/perio', '#/paciente/1/odontograma']) {
@@ -794,6 +794,73 @@ async function main() {
       assert.ok(f.extra <= 1, `scroll horizontal de ${f.extra}px`); assert.ok(f.h <= 30, `${f.h}px de altura`); assert.ok(!f.cortado, 'o texto fica cortado');
       assert.equal(f.top, 0, 'a faixa não fica presa ao topo ao deslocar'); assert.equal(f.ttop, f.h, 'a barra de topo fica por baixo da faixa');
       return `${f.h}px, sem scroll horizontal`;
+    });
+    // ---------- revisão de UX: Início sem botões cortados, Comunicação dentro do Comercial, separadores da ficha ----------
+    await check('Início: uma ação por linha, nada cortado a 1400, 1024 e 390 px', async () => {
+      const det = [];
+      for (const [w, hh] of [[1400, 900], [1024, 768], [390, 800]]) {
+        await page.setViewportSize({ width: w, height: hh }); await nav('#/agenda'); await nav('#/inicio');
+        const r = await page.evaluate(() => {
+          const caixa = document.querySelector('#in-hoje').getBoundingClientRect(), linhas = [...document.querySelectorAll('#in-hoje tbody tr')];
+          const visiveis = tr => [...tr.querySelectorAll('.linha-acoes > button, .linha-acoes > a, .linha-acoes > details > summary')].filter(e => e.getClientRects().length);
+          return { linhas: linhas.length, pagina: document.documentElement.scrollWidth - innerWidth, main: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth,
+            cortados: linhas.flatMap(tr => visiveis(tr)).filter(e => { const b = e.getBoundingClientRect(); return b.right > caixa.right + 1 || b.left < caixa.left - 1; }).length,
+            demais: linhas.filter(tr => visiveis(tr).length > 2).length, desliza: [...document.querySelectorAll('#in-hoje, #in-hoje *:not(.sr-only)')].filter(e => e.clientWidth > 1 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible').length };
+        });
+        assert.ok(r.linhas > 0, 'a demonstração não tem consultas hoje');
+        assert.ok(r.pagina <= 1 && r.main <= 1, `${w}px: a página desliza para o lado (${Math.max(r.pagina, r.main)}px)`);
+        assert.equal(r.cortados, 0, `${w}px: ${r.cortados} botões de linha fora do cartão`); assert.equal(r.desliza, 0, `${w}px: a lista desliza para o lado`);
+        assert.equal(r.demais, 0, `${w}px: linhas com mais do que ação principal + "Mais"`);
+        det.push(`${w}px ok`);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/inicio');
+      // o menu "Mais ⋯" da linha abre, tem "Faltou" e fecha com Esc devolvendo o foco
+      const menus = await page.evaluate(() => [...document.querySelectorAll('#in-hoje details.mais .mais-menu')].map(m => m.textContent));
+      const iF = menus.findIndex(t => t.includes('Faltou')); assert.ok(iF >= 0, 'nenhuma linha por acontecer tem "Faltou" no menu: ' + JSON.stringify(menus.slice(0, 4)));
+      const mais = page.locator('#in-hoje details.mais > summary').nth(iF);
+      await mais.focus(); await page.keyboard.press('ArrowDown');
+      assert.ok(await page.evaluate(() => document.activeElement.closest('.mais-menu') !== null), '↓ no "Mais" não entrou no menu');
+      assert.ok((await page.locator('#in-hoje details.mais[open] .mais-menu').innerText()).includes('Faltou'), 'o menu não tem "Faltou"');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY', 'o Esc não devolveu o foco ao botão');
+      return det.join(', ');
+    });
+    await check('Menu: "Comunicação" saiu; #/comunicacao/* leva ao sítio novo no Comercial', async () => {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      const menu = await page.locator('#nav a').allInnerTexts();
+      assert.ok(!menu.some(t => /Comunica/.test(t)), 'o menu ainda tem Comunicação'); assert.ok(menu.some(t => /Comercial/.test(t)));
+      await nav('#/comunicacao/historico/lembrete/enviado'); await idle();
+      assert.equal(await page.evaluate(() => location.hash), '#/comercial/mensagens/lembrete/enviado');
+      assert.equal(await page.locator('#hm-o').inputValue(), 'lembrete'); assert.equal(await page.locator('#hm-r').inputValue(), 'enviado');
+      assert.equal(await page.locator('.subnav button.active').innerText(), 'Mensagens');
+      await nav('#/comunicacao'); await idle(); assert.equal(await page.evaluate(() => location.hash), '#/comercial/campanhas');
+      // as três listas são segmentos: um endereço abre a campanha com o segmento escolhido, com datas e caixas para tirar pessoas
+      for (const [sub, campo] of [['aniversarios', 'aniversario_de'], ['revisao', 'sem_consulta_meses'], ['faltas', 'faltou']]) {
+        await nav('#/comunicacao/' + sub); await page.waitForSelector(`${modalTopo} [name=${campo}]`); await idle();
+        assert.equal(await page.evaluate(() => location.hash), '#/comercial/campanhas', sub);
+        const v = await page.locator(`${modalTopo} [name=${campo}]`).evaluate(e => e.type === 'checkbox' ? String(e.checked) : e.value);
+        assert.ok(v && v !== 'false', `${sub}: o segmento não vem escolhido`);
+        await fecharModais();
+      }
+      // desmarcar uma pessoa na lista baixa a contagem sem voltar a pedir a previsão
+      await nav('#/comercial/campanhas/revisao'); await page.waitForSelector(`${modalTopo} [data-fica]`); await idle();
+      const n = async () => Number(await page.locator(`${modalTopo} #cm-prev-n b.num`).innerText());
+      const antes = await n(); await page.locator(`${modalTopo} [data-fica]`).first().uncheck();
+      assert.equal(await n(), antes - 1, 'desmarcar não baixou a contagem');
+      assert.match(await page.locator(`${modalTopo} footer button.primary`).innerText(), new RegExp(`Enviar a ${antes - 1} `));
+      await fecharModais();
+      return 'histórico, campanhas e 3 segmentos';
+    });
+    await check('Ficha: separadores de uso raro em "Mais", sem perder nenhum', async () => {
+      await nav('#/paciente/1/resumo');
+      const visiveis = await page.locator('.tabs > a').allInnerTexts(), menu = await page.locator('.tabs details.mais .mais-menu a').evaluateAll(l => l.map(a => a.textContent));
+      assert.equal(visiveis.length + menu.length, FICHA_TABS.length, 'há separadores em falta'); assert.ok(visiveis.length <= 8, `${visiveis.length} separadores à vista`);
+      await nav('#/paciente/1/perio');
+      assert.equal((await page.locator('.tabs details.mais.active > summary').innerText()).trim(), 'Periodontograma', 'o separador aberto não aparece no botão "Mais"');
+      // da ficha: a próxima consulta abre a marcação
+      await nav('#/paciente/1/resumo');
+      if (await page.locator('#pf-prox').count()) { await page.click('#pf-prox'); await page.waitForSelector(`${modalTopo} [name=hora]`); await fecharModais(); }
+      return `${visiveis.length} à vista + ${menu.length} em Mais`;
     });
     await page.setViewportSize({ width: 1366, height: 768 });
 
@@ -885,6 +952,18 @@ async function main() {
         assert.deepEqual(ecra, api, 'a lista do ecrã difere da API');
         assert.ok(!ecra.includes(alheio.nome), `mostra ${alheio.nome}`);
         return `${ecra.length} pacientes (igual à API), sem ${alheio.nome}`;
+      });
+
+      await check('Médico: sem Comercial, mantém as mensagens e as listas em Relatórios › Mensagens', async () => {
+        const { pg } = ana;
+        assert.ok(!(await pg.locator('#nav a').allInnerTexts()).some(t => /Comercial|Comunica/.test(t)), 'menu do médico');
+        await ana.nav('#/comunicacao'); await ana.idle(); assert.equal(await pg.evaluate(() => location.hash), '#/mensagens');
+        assert.ok((await pg.locator('.tabs a').allInnerTexts()).includes('Mensagens'), 'separador Mensagens em Relatórios');
+        assert.deepEqual(await pg.locator('.subnav button').allInnerTexts(), ['Enviadas', 'Aniversários', 'Faltas recentes', 'Sem consulta há 1 ano']);
+        await pg.waitForSelector('#hm-o');
+        for (const sub of ['aniversarios', 'faltas', 'revisao']) { await ana.nav('#/comunicacao/' + sub); await ana.idle(); assert.equal(await pg.evaluate(() => location.hash), '#/mensagens/' + sub); }
+        await ana.nav('#/comercial/mensagens'); assert.equal(await pg.locator('#hm-o').count(), 0, 'o médico não entra no Comercial');
+        return 'histórico + 3 listas';
       });
 
       await check('Médico: Ctrl+K não encontra paciente de outro médico', async () => {

@@ -8,7 +8,7 @@ const CM_TABS = [['hoje', 'Hoje'], ['contactos', 'Contactos'], ['campanhas', 'Ca
 const CM_ESTADOS = { novo: ['Novo', 'danger'], contactado: ['Contactado', ''], agendado: ['Agendado', 'info'], compareceu: ['Compareceu', 'ok'], perdido: ['Perdido', ''] };
 const CM_TIPOS = { chamada: 'Chamada', sms: 'SMS', email: 'E-mail', presencial: 'Presencial', nota: 'Nota' };
 const CM_RESULTADOS = ['Atendeu', 'Não atendeu', 'Deixou mensagem', 'Sem interesse'];
-const CM_ACOES = { ligar: 'Já liguei', marcar: 'Marcar', mensagem: 'Enviar mensagem', confirmar: 'Confirmada', abrir: 'Abrir marcação' };
+const CM_ACOES = { ligar: 'Já liguei', marcar: 'Marcar', mensagem: 'Enviar mensagem', confirmar: 'Já confirmou', abrir: 'Abrir marcação' };
 const CM_FILTROS = [['contactos', 'Contactos'], ['agenda', 'Agenda'], ['faltas', 'Faltas'], ['orcamentos', 'Orçamentos'], ['revisao', 'Revisões']];
 
 const cmTel = t => t ? `<a class="num nowrap" href="tel:${esc(String(t).replace(/\s/g, ''))}">${esc(t)}</a>` : '';
@@ -349,7 +349,7 @@ async function cmVerCampanha(id) {
     <div class="facts"><div class="fact"><div class="l">Enviadas</div><div class="v">${k.enviados}</div>${k.preparados ? `<div class="small">${k.preparados} preparadas, por enviar</div>` : ''}</div>
       <div class="fact"><div class="l">Falhadas</div><div class="v ${k.falhados ? 'danger' : ''}">${k.falhados}</div></div>
       <div class="fact"><div class="l">Ficaram de fora</div><div class="v">${k.excluidos || 0}</div><div class="small">sem consentimento ou contacto</div></div>
-      <div class="fact"><div class="l">Marcaram em 30 dias</div><div class="v ok">${k.marcaram}</div><div class="small">de ${k.destinatarios} pessoa(s)</div></div></div>
+      <div class="fact"><div class="l">Marcaram em 30 dias</div><div class="v ok">${k.marcaram}</div><div class="small">de ${pl(k.destinatarios, 'pessoa')}</div></div></div>
     <div class="tbl-wrap" style="max-height:44vh">${table(k.lista, [{ h: 'Pessoa', f: d => d.paciente_id ? `<a href="#/paciente/${d.paciente_id}">${esc(d.nome)}</a>` : esc(d.nome) }, { h: 'Canal', f: d => d.canal === 'email' ? 'E-mail' : 'SMS' },
     { h: 'Destino', f: d => `<span class="num">${esc(d.destino)}</span>` }, { h: 'Estado', f: d => `<span class="st ${EST_MSG[d.estado] || ''}">${esc(d.estado)}</span>` },
     { h: 'Marcou consulta', f: d => d.marcou ? '<span class="badge ok">marcou</span>' : '' }], { empty: 'Sem destinatários' })}</div>`, buttons: [{ label: 'Fechar' }] });
@@ -429,7 +429,7 @@ async function cmNovaCampanha(preset) {
     if (escrito === null) return false;
     if (String(escrito).trim() !== String(n)) throw new Error(`Envio não confirmado: tinha de escrever ${n}`);
     const k = await POST('comercial/campanhas', { ...f, excluir: prev.excluir, confirmar: n });
-    toast(`Campanha enviada: ${k.enviados} enviada(s)${k.preparados ? `, ${k.preparados} preparada(s)` : ''}${k.falhados ? `, ${k.falhados} falhada(s)` : ''}`);
+    toast(`Campanha: ${pl(k.enviados, 'mensagem enviada', 'mensagens enviadas')}${k.preparados ? `, ${pl(k.preparados, 'preparada')}` : ''}${k.falhados ? `, ${pl(k.falhados, 'falhada')}` : ''}`);
     if (App.current === 'comercial') render();
     cmVerCampanha(k.id);
   } }] });

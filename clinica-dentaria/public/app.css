@@ -531,7 +531,7 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
   input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
   .check { min-height: 32px; }
   /* ligações: 32 px de alvo com espaço por cima e por baixo, sem mexer na entrelinha (um nome em duas linhas ficava com 32 px por linha) */
-  #view a[href]:not(.btn):not(.fact) { display: inline-block; padding-block: 6px; }
+  #view a[href]:not(.btn):not(.fact) { display: inline-block; padding-block: 7px; min-height: 32px; }
   a.lnk { min-height: 32px; }
 }
 
@@ -610,3 +610,25 @@ button, .btn, a, summary, label.check { touch-action: manipulation; } /* sem a e
 /* menu "Mais ⋯" no rodapé de uma janela: abre para cima, encostado à esquerda */
 .modal footer .mais-menu { top: auto; bottom: calc(100% + 4px); left: 0; right: auto; }
 .mais-menu > button.danger { color: var(--red-ink); }
+/* alvos soltos com menos de 24 px de altura */
+details > summary { min-height: 24px; } .cm-link, .cm-lista a { min-height: 24px; display: inline-flex; align-items: center; }
+@media (max-width: 700px) { .fichas-sm table.t td.f-fora { display: none; } .tbl-wrap.fichas-sm { padding: 0 10px; max-height: none; } }
+.empty button { margin-top: 2px; }
+.chip { min-height: 24px; }
+/* nomes e palavras muito compridos partem em vez de saírem do cartão */
+#view h1 { overflow-wrap: anywhere; } #view .row > div:has(> h1) { flex: 1 1 220px; min-width: 0; }
+@media (min-width: 701px) { #in-hoje td.f-sub, #in-hoje td.f-est, .fichas-sm td.f-est { white-space: nowrap; } #in-hoje td.f-quem { overflow-wrap: anywhere; } }
+/* secção recolhida de um formulário ("Mais dados") */
+details.mais-dados { border-top: 1px solid var(--rule-2); padding-top: 6px; }
+details.mais-dados > summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+details.mais-dados > summary::before { content: "▸"; color: var(--graphite); } details.mais-dados[open] > summary::before { content: "▾"; }
+details.mais-dados > summary::-webkit-details-marker { display: none; } details.mais-dados > summary { list-style: none; }
+details.mais-dados > summary .muted { font-weight: 400; }
+details.mais-dados > .form-grid { margin-top: 8px; }
+/* telemóvel: uma tabela larga desliza dentro do seu cartão, nunca a página inteira */
+@media (max-width: 700px) {
+  #view div:has(> table.t):not(.tbl-wrap):not(.fichas-sm), #view section:has(> table.t) { overflow-x: auto; overscroll-behavior-x: contain; }
+  .rel-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (min-width: 1200px) { .ag-med { white-space: nowrap; } }
+@media (max-width: 600px) { details.mais-dados > summary .muted { display: none; } }

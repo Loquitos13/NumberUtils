@@ -200,7 +200,7 @@ route('consulta', async (view, [id]) => {
   const mostrarEstado = alvo => {
     const bd = $('.badge.est', view); if (!bd) return; // já se saiu da consulta
     m.estado_id = alvo.id;
-    bd.textContent = alvo.nome; bd.style.setProperty('--st', alvo.cor);
+    bd.textContent = alvo.nome; bd.style.setProperty('--st', alvo.cor); bd.hidden = fluxo.some(e => e.id === alvo.id);
     $$('.steps [data-est]', view).forEach(b => { const on = Number(b.dataset.est) === alvo.id; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current'); });
   };
   const avancar = async alvo => {
@@ -220,7 +220,7 @@ route('consulta', async (view, [id]) => {
       </div>
       <div class="row" style="margin-top:10px">
         <div class="steps">${fluxo.map(e => `<button class="${e.id === m.estado_id ? 'on' : ''}" data-est="${e.id}"${e.id === m.estado_id ? ' aria-current="step"' : ''}>${esc(e.nome)}</button>`).join('')}</div>
-        <span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>
+        <span class="badge est" style="--st:${esc(m.estado_cor)}" ${fluxo.some(e => e.id === m.estado_id) ? 'hidden' : ''}>${esc(m.estado_nome)}</span><!-- só quando o estado não é um dos três passos (senão repetia o passo aceso) -->
         <div class="spacer"></div>
         <button id="cs-edit">Editar marcação</button>
         <button id="cs-next">Marcar próxima</button>

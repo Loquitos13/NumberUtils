@@ -157,15 +157,14 @@ async function drawAgenda() {
 
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));
-    body.innerHTML = `<div class="card">${table(rows, [
-      { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
-      { h: 'Paciente', f: m => `${esc(m.paciente_nome)} <span class="muted small nowrap">n.º ${esc(m.paciente_numero)}</span>${m.paciente_telemovel ? `<div class="small muted num">${esc(m.paciente_telemovel)}</div>` : ''}` },
-      { h: 'Médico', cls: 'nowrap', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` },
-      { h: 'Gabinete', cls: 'nowrap', f: m => esc(m.gabinete_nome) },
-      { h: 'Serviço', f: m => esc(m.servico_nome) },
-      { h: 'Estado', cls: 'nowrap', f: estadoBadge },
-      { h: '', cls: 'right nowrap', f: m => estadoRapido(m) },
-    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia' })}</div>
+    body.innerHTML = `<div class="card fichas-sm">${table(rows, [
+      { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
+      { h: 'Paciente', cls: 'f-quem', f: m => `<b>${esc(m.paciente_nome)}</b><div class="small muted num">n.º ${esc(m.paciente_numero)}${m.paciente_telemovel ? ' · ' + esc(m.paciente_telemovel) : ''}</div>` },
+      { h: 'Médico', cls: 'f-sub', f: m => `<span class="ag-med"><span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}</span>${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
+      { h: 'Serviço', cls: 'f-sub', f: m => esc(m.servico_nome) },
+      { h: 'Estado', cls: 'f-est', f: estadoBadge },
+      { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) },
+    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia.', caption: 'Marcações do dia' })}</div>
     ${bloqs.length ? `<div class="card"><h2 style="font-size:.92rem">Bloqueios / ausências</h2>${bloqs.map(b => `<div class="row" style="padding:4px 0"><span class="badge danger">${esc(b.tipo_nome)}</span> ${esc(b.medico_nome || 'Todos os médicos')} · ${fmtDT(b.inicio)} → ${fmtDT(b.fim)} ${esc(b.motivo || '')}<button class="ghost sm icon" data-bl="${b.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button></div>`).join('')}</div>` : ''}`;
     $$('[data-bl]', body).forEach(x => x.onclick = () => editBloqueio(byId(bloqs, x.dataset.bl)));
     bindEstadoRapido(body);
@@ -648,10 +647,10 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
     const f = readForm($('form', c.body));
     const canais = [f.c_sms && 'sms', f.c_email && 'email'].filter(Boolean);
     if (!canais.length) throw new Error('Escolha SMS e/ou e-mail');
-    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${(alvo.marcacao_ids || alvo.paciente_ids || []).length} destinatário(s)?`, 'Enviar')) return false;
+    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${pl((alvo.marcacao_ids || alvo.paciente_ids || []).length, 'destinatário')}?`, 'Enviar')) return false;
     const r = await POST(enviar ? 'sms/enviar' : 'sms/preparar', { ...alvo, modelo_id: Number(f.modelo_id), canais });
     $('#sms-res', c.body).innerHTML = smsResultado(r); bindSmsResultado(c.body);
-    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${ok} enviada(s)${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
+    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${pl(ok, 'enviada')}${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
     return false;
   }
 }

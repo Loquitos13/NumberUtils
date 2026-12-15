@@ -213,6 +213,7 @@ function marcarInvalido(root, msg) {
   f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', er.id);
   // limpa ao editar; a linha fica reservada (visibility) para o formulário não saltar enquanto se escreve
   f.addEventListener('input', () => { f.removeAttribute('aria-invalid'); f.removeAttribute('aria-describedby'); er.classList.add('limpo'); }, { once: true });
+  const fechado = f.closest('details:not([open])'); if (fechado) fechado.open = true; // campo dentro de uma secção recolhida: abre-a
   f.focus();
 }
 // Esc, X ou fundo valem como Cancelar (a promessa resolve sempre; a 1.ª resposta é a que conta)
@@ -506,7 +507,10 @@ document.addEventListener('toggle', e => {
   const d = e.target; if (!d.matches?.('details.mais')) return;
   const menu = $('.mais-menu', d); if (!menu) return;
   menu.style.cssText = '';
-  if (!d.open || !d.closest('.tbl-wrap, .modal .body') && !(d.closest('.tabs') && matchMedia('(max-width: 700px)').matches)) return;
+  if (!d.open) return;
+  // há alguma caixa com deslocamento entre o menu e a página?
+  let corta = false; for (let p = d.parentElement; p && p.id !== 'main' && p !== document.body; p = p.parentElement) { const cs = getComputedStyle(p); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { corta = true; break; } }
+  if (!corta) return;
   const r = $('summary', d).getBoundingClientRect(), h = menu.offsetHeight, w = menu.offsetWidth;
   const top = r.bottom + 4 + h > innerHeight - 4 ? Math.max(4, r.top - 4 - h) : r.bottom + 4;
   menu.style.cssText = `position:fixed;top:${top}px;left:${Math.max(4, Math.min(r.right - w, innerWidth - w - 4))}px;right:auto`;
@@ -515,6 +519,16 @@ document.addEventListener('scroll', e => { if (e.target.closest?.('.mais-menu'))
 // menus "Mais ⋯" (<details class="mais">): fecham com clique fora, ao escolher uma opção ou com Esc
 document.addEventListener('click', e => {
   for (const d of $$('details.mais[open]')) if (!d.contains(e.target) || e.target.closest('.mais-menu button, .mais-menu a')) d.open = false;
+});
+// setas dentro do menu (role="menu"): ↓ no botão abre e entra no 1.º item; ↑/↓ percorrem os itens; Home/End vão aos extremos
+document.addEventListener('keydown', e => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  const d = e.target.closest?.('details.mais'); if (!d) return;
+  const itens = $$('.mais-menu > button:not([disabled]), .mais-menu > a', d); if (!itens.length) return;
+  if (e.target.matches('summary')) { if (e.key !== 'ArrowDown') return; d.open = true; e.preventDefault(); return itens[0].focus(); }
+  const i = itens.indexOf(e.target); if (i < 0) return;
+  e.preventDefault();
+  itens[e.key === 'Home' ? 0 : e.key === 'End' ? itens.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length].focus();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;

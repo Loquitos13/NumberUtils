@@ -304,6 +304,6 @@ route('mensagens', async (view, [sub = 'historico', fo = '', fr = '']) => {
   if (rows.length) $('#cm-send').onclick = async () => {
     const ids = $$('[data-p]:checked', body).map(c => Number(c.dataset.p));
     if (!ids.length) return toast('Selecione pelo menos um paciente', true);
-    enviarAviso({ paciente_ids: ids }, `Mensagem para ${ids.length} paciente(s)`, mdef?.nome);
+    enviarAviso({ paciente_ids: ids }, `Mensagem para ${pl(ids.length, 'paciente')}`, mdef?.nome);
   };
 });
