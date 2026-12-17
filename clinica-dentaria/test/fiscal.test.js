@@ -40,7 +40,7 @@ const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...ext
 const doc = (tipo, paciente_id, linhas, extra = {}) => ok('POST', 'documentos', { tipo, paciente_id, linhas, ...extra });
 const saldo = async p => (await ok('GET', `pacientes/${p}/contacorrente`)).saldo;
 const eventos = async tipo => (await ok('GET', 'fiscal/eventos')).filter(e => e.tipo === tipo);
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const pem = () => api('GET', 'fiscal/chave-publica').then(r => r.body);
 const mensagem = (d, anterior) => `${d.data};${d.system_entry_date};${d.numero};${d.total.toFixed(2)};${anterior || ''}`;
 const assinaturaValida = async (d, anterior) => crypto.verify('RSA-SHA1', Buffer.from(mensagem(d, anterior)), await pem(), Buffer.from(d.hash, 'base64'));

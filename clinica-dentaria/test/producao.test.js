@@ -41,7 +41,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
   await ok('PUT', 'config', { clinica_nome: 'Clínica de Produção, Lda', clinica_nif: '500000000', clinica_morada: 'Rua do Teste, 1', clinica_cp: '4000-001 Porto' });
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente de Produção', nif: '123456789', morada: 'Rua A, 2', cod_postal: '1000-001', localidade: 'Lisboa' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente de Produção', nif: '123456789', morada: 'Rua A, 2', cod_postal: '1000-001', localidade: 'Lisboa' })).id;
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 

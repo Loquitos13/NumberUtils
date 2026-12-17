@@ -45,8 +45,8 @@ async function check(nome, fn) {
 
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
-  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/comunicacao', '#/config'];
-const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos'];
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
 
 async function main() {
   const { base, proc, dataDir } = await startServer();
@@ -54,6 +54,7 @@ async function main() {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'pt-PT' });
   // regista todos os toasts (desaparecem ao fim de 3–6 s)
   await ctx.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', e => console.error(`CSP: ${e.violatedDirective} bloqueou ${e.blockedURI || 'código em linha'} em ${e.sourceFile || location.hash}:${e.lineNumber || 0}`));
     window.__toasts = [];
     new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && n.classList.contains('toast')) window.__toasts.push({ t: n.textContent, err: n.classList.contains('err') }); })
       .observe(document, { childList: true, subtree: true });
@@ -61,9 +62,11 @@ async function main() {
   const page = await ctx.newPage();
   const erros = []; let rotaAtual = 'login', logado = false, aceita400 = false, aceita409 = false;
   page.on('pageerror', e => erros.push(`${rotaAtual}: pageerror ${e.message}${(e.stack || '').split('\n').slice(1, 3).map(l => ' ' + l.trim().replace(base, '')).join('')}`)); // com a origem: diz logo onde foi
+  const csp = [];
   page.on('console', m => {
     if (m.type() !== 'error') return;
     const url = m.location()?.url || '';
+    if (/^CSP: |Content Security Policy/.test(m.text())) csp.push(`${rotaAtual}: ${m.text().slice(0, 200)}`);
     if (!logado && /\/api\/me/.test(url) && /401/.test(m.text())) return; // 401 esperado antes do login
     if (aceita400 && /status of 400/.test(m.text())) return; // 400 provocado de propósito
     // as molduras dos documentos são sandbox sem scripts (M4): o que o browser bloqueia aí é o addInitScript deste teste, não a aplicação
@@ -160,6 +163,7 @@ async function main() {
       await fecharModais(); await toasts();
       await page.click('#btn-new-pac'); await page.waitForSelector(`${modalTopo} input[name=nome]`);
       await page.fill(`${modalTopo} input[name=nome]`, 'Teste NIF Errado');
+      await page.fill(`${modalTopo} input[name=data_nasc]`, '1990-01-01');
       await page.fill(`${modalTopo} input[name=nif]`, '123456780');
       const resp = page.waitForResponse(r => r.url().includes('/api/t/pacientes') && r.request().method() === 'POST');
       // o 400 é provocado: aceita-se desde antes do clique até o erro estar no ecrã (a mensagem da consola pode chegar antes ou bem depois da resposta)
@@ -299,7 +303,7 @@ async function main() {
       const falhas = [];
       const tenta = async (nome, fn, re) => { try { await toasts(); await fn(); await esperaToast(re); } catch (e) { falhas.push(`${nome}: ${e.message.slice(0, 80)}`); } await fecharModais(); };
       await tenta('paciente', async () => {
-        await page.click('#btn-new-pac'); await page.fill(`${modalTopo} input[name=nome]`, 'Paciente Toast');
+        await page.click('#btn-new-pac'); await page.fill(`${modalTopo} input[name=nome]`, 'Paciente Toast'); await page.fill(`${modalTopo} input[name=data_nasc]`, '1990-01-01');
         await page.locator(`${modalTopo} footer button.primary`).click();
       }, /Paciente guardado/);
       await tenta('tratamento', async () => {
@@ -760,7 +764,7 @@ async function main() {
     await check('Desempenho: cada rota principal < 1 s', () => { assert.equal(lentas.length, 0, lentas.join(', ')); return `máx. ${Math.max(...tempos)} ms em ${n} ecrãs`; });
 
     // ---------- responsivo ----------
-    for (const [w, hh] of [[1024, 768], [1366, 768]]) {
+    for (const [w, hh] of [[390, 800], [1024, 768], [1366, 768], [1400, 900]]) {
       await check(`Responsivo: sem scroll horizontal a ${w}×${hh}`, async () => {
         await page.setViewportSize({ width: w, height: hh }); const maus = [];
         for (const h of [...ROTAS, '#/paciente/1/resumo', '#/paciente/1/perio', '#/paciente/1/odontograma']) {
@@ -794,6 +798,73 @@ async function main() {
       assert.ok(f.extra <= 1, `scroll horizontal de ${f.extra}px`); assert.ok(f.h <= 30, `${f.h}px de altura`); assert.ok(!f.cortado, 'o texto fica cortado');
       assert.equal(f.top, 0, 'a faixa não fica presa ao topo ao deslocar'); assert.equal(f.ttop, f.h, 'a barra de topo fica por baixo da faixa');
       return `${f.h}px, sem scroll horizontal`;
+    });
+    // ---------- revisão de UX: Início sem botões cortados, Comunicação dentro do Comercial, separadores da ficha ----------
+    await check('Início: uma ação por linha, nada cortado a 1400, 1024 e 390 px', async () => {
+      const det = [];
+      for (const [w, hh] of [[1400, 900], [1024, 768], [390, 800]]) {
+        await page.setViewportSize({ width: w, height: hh }); await nav('#/agenda'); await nav('#/inicio');
+        const r = await page.evaluate(() => {
+          const caixa = document.querySelector('#in-hoje').getBoundingClientRect(), linhas = [...document.querySelectorAll('#in-hoje tbody tr')];
+          const visiveis = tr => [...tr.querySelectorAll('.linha-acoes > button, .linha-acoes > a, .linha-acoes > details > summary')].filter(e => e.getClientRects().length);
+          return { linhas: linhas.length, pagina: document.documentElement.scrollWidth - innerWidth, main: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth,
+            cortados: linhas.flatMap(tr => visiveis(tr)).filter(e => { const b = e.getBoundingClientRect(); return b.right > caixa.right + 1 || b.left < caixa.left - 1; }).length,
+            demais: linhas.filter(tr => visiveis(tr).length > 2).length, desliza: [...document.querySelectorAll('#in-hoje, #in-hoje *:not(.sr-only)')].filter(e => e.clientWidth > 1 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible').length };
+        });
+        assert.ok(r.linhas > 0, 'a demonstração não tem consultas hoje');
+        assert.ok(r.pagina <= 1 && r.main <= 1, `${w}px: a página desliza para o lado (${Math.max(r.pagina, r.main)}px)`);
+        assert.equal(r.cortados, 0, `${w}px: ${r.cortados} botões de linha fora do cartão`); assert.equal(r.desliza, 0, `${w}px: a lista desliza para o lado`);
+        assert.equal(r.demais, 0, `${w}px: linhas com mais do que ação principal + "Mais"`);
+        det.push(`${w}px ok`);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/inicio');
+      // o menu "Mais ⋯" da linha abre, tem "Faltou" e fecha com Esc devolvendo o foco
+      const menus = await page.evaluate(() => [...document.querySelectorAll('#in-hoje details.mais .mais-menu')].map(m => m.textContent));
+      const iF = menus.findIndex(t => t.includes('Faltou')); assert.ok(iF >= 0, 'nenhuma linha por acontecer tem "Faltou" no menu: ' + JSON.stringify(menus.slice(0, 4)));
+      const mais = page.locator('#in-hoje details.mais > summary').nth(iF);
+      await mais.focus(); await page.keyboard.press('ArrowDown');
+      assert.ok(await page.evaluate(() => document.activeElement.closest('.mais-menu') !== null), '↓ no "Mais" não entrou no menu');
+      assert.ok((await page.locator('#in-hoje details.mais[open] .mais-menu').innerText()).includes('Faltou'), 'o menu não tem "Faltou"');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY', 'o Esc não devolveu o foco ao botão');
+      return det.join(', ');
+    });
+    await check('Menu: "Comunicação" saiu; #/comunicacao/* leva ao sítio novo no Comercial', async () => {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      const menu = await page.locator('#nav a').allInnerTexts();
+      assert.ok(!menu.some(t => /Comunica/.test(t)), 'o menu ainda tem Comunicação'); assert.ok(menu.some(t => /Comercial/.test(t)));
+      await nav('#/comunicacao/historico/lembrete/enviado'); await idle();
+      assert.equal(await page.evaluate(() => location.hash), '#/comercial/mensagens/lembrete/enviado');
+      assert.equal(await page.locator('#hm-o').inputValue(), 'lembrete'); assert.equal(await page.locator('#hm-r').inputValue(), 'enviado');
+      assert.equal(await page.locator('.subnav button.active').innerText(), 'Mensagens');
+      await nav('#/comunicacao'); await idle(); assert.equal(await page.evaluate(() => location.hash), '#/comercial/campanhas');
+      // as três listas são segmentos: um endereço abre a campanha com o segmento escolhido, com datas e caixas para tirar pessoas
+      for (const [sub, campo] of [['aniversarios', 'aniversario_de'], ['revisao', 'sem_consulta_meses'], ['faltas', 'faltou']]) {
+        await nav('#/comunicacao/' + sub); await page.waitForSelector(`${modalTopo} [name=${campo}]`); await idle();
+        assert.equal(await page.evaluate(() => location.hash), '#/comercial/campanhas', sub);
+        const v = await page.locator(`${modalTopo} [name=${campo}]`).evaluate(e => e.type === 'checkbox' ? String(e.checked) : e.value);
+        assert.ok(v && v !== 'false', `${sub}: o segmento não vem escolhido`);
+        await fecharModais();
+      }
+      // desmarcar uma pessoa na lista baixa a contagem sem voltar a pedir a previsão
+      await nav('#/comercial/campanhas/revisao'); await page.waitForSelector(`${modalTopo} [data-fica]`); await idle();
+      const n = async () => Number(await page.locator(`${modalTopo} #cm-prev-n b.num`).innerText());
+      const antes = await n(); await page.locator(`${modalTopo} [data-fica]`).first().uncheck();
+      assert.equal(await n(), antes - 1, 'desmarcar não baixou a contagem');
+      assert.match(await page.locator(`${modalTopo} footer button.primary`).innerText(), new RegExp(`Enviar a ${antes - 1} `));
+      await fecharModais();
+      return 'histórico, campanhas e 3 segmentos';
+    });
+    await check('Ficha: separadores de uso raro em "Mais", sem perder nenhum', async () => {
+      await nav('#/paciente/1/resumo');
+      const visiveis = await page.locator('.tabs > a').allInnerTexts(), menu = await page.locator('.tabs details.mais .mais-menu a').evaluateAll(l => l.map(a => a.textContent));
+      assert.equal(visiveis.length + menu.length, FICHA_TABS.length, 'há separadores em falta'); assert.ok(visiveis.length <= 8, `${visiveis.length} separadores à vista`);
+      await nav('#/paciente/1/perio');
+      assert.equal((await page.locator('.tabs details.mais.active > summary').innerText()).trim(), 'Periodontograma', 'o separador aberto não aparece no botão "Mais"');
+      // da ficha: a próxima consulta abre a marcação
+      await nav('#/paciente/1/resumo');
+      if (await page.locator('#pf-prox').count()) { await page.click('#pf-prox'); await page.waitForSelector(`${modalTopo} [name=hora]`); await fecharModais(); }
+      return `${visiveis.length} à vista + ${menu.length} em Mais`;
     });
     await page.setViewportSize({ width: 1366, height: 768 });
 
@@ -885,6 +956,18 @@ async function main() {
         assert.deepEqual(ecra, api, 'a lista do ecrã difere da API');
         assert.ok(!ecra.includes(alheio.nome), `mostra ${alheio.nome}`);
         return `${ecra.length} pacientes (igual à API), sem ${alheio.nome}`;
+      });
+
+      await check('Médico: sem Comercial, mantém as mensagens e as listas em Relatórios › Mensagens', async () => {
+        const { pg } = ana;
+        assert.ok(!(await pg.locator('#nav a').allInnerTexts()).some(t => /Comercial|Comunica/.test(t)), 'menu do médico');
+        await ana.nav('#/comunicacao'); await ana.idle(); assert.equal(await pg.evaluate(() => location.hash), '#/mensagens');
+        assert.ok((await pg.locator('.tabs a').allInnerTexts()).includes('Mensagens'), 'separador Mensagens em Relatórios');
+        assert.deepEqual(await pg.locator('.subnav button').allInnerTexts(), ['Enviadas', 'Aniversários', 'Faltas recentes', 'Sem consulta há 1 ano']);
+        await pg.waitForSelector('#hm-o');
+        for (const sub of ['aniversarios', 'faltas', 'revisao']) { await ana.nav('#/comunicacao/' + sub); await ana.idle(); assert.equal(await pg.evaluate(() => location.hash), '#/mensagens/' + sub); }
+        await ana.nav('#/comercial/mensagens'); assert.equal(await pg.locator('#hm-o').count(), 0, 'o médico não entra no Comercial');
+        return 'histórico + 3 listas';
       });
 
       await check('Médico: Ctrl+K não encontra paciente de outro médico', async () => {
@@ -1015,6 +1098,70 @@ async function main() {
       assert.equal(await page.evaluate(() => location.hash), '#/agenda'); await page.waitForSelector('#ag-body', { timeout: 2000 });
       await page.goForward(); await page.goForward(); await idle();
       assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/tratamentos'); await page.waitForSelector('#tr-new', { timeout: 2000 });
+    });
+    await check('Robustez: navegar depressa entre ecrãs acaba sempre no último', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 });
+      const antes = erros.length, det = [];
+      // as leituras do 1.º ecrã demoram mais do que as do último: sem proteção, o ecrã antigo acabava de desenhar por cima do novo
+      let k = 0;
+      const lento = async r => { if (r.request().method() !== 'GET') return r.continue(); const d = Math.max(0, 700 - 45 * k++); await new Promise(x => setTimeout(x, d)); r.continue().catch(() => {}); };
+      await page.route('**/api/**', lento);
+      const SO = { '#/agenda': '#ag-body', '#/inicio': '#in-atalhos', '#/pacientes': '#pl-q', '#/faturacao': '#fx-body', '#/stocks': '#view .page-head' };
+      const alheios = ['#ag-body', '#in-atalhos', '#pl-q', '#fx-body', '.ficha-head, #pf-prox, #tr-new'];
+      try {
+        for (const seq of [['#/inicio', '#/pacientes', '#/paciente/1/tratamentos', '#/faturacao', '#/comercial', '#/agenda'],
+          ['#/agenda', '#/paciente/1', '#/faturacao/caixa', '#/pacientes', '#/comercial/contactos', '#/inicio'],
+          ['#/inicio', '#/agenda', '#/paciente/1/cc', '#/inicio', '#/agenda', '#/pacientes']]) {
+          k = 0; rotaAtual = 'depressa ' + seq.join(' ');
+          for (const h of seq) { await page.evaluate(h => { location.hash = h; }, h); await page.waitForTimeout(35); }
+          await page.waitForTimeout(1500); await idle();
+          const fim = seq[seq.length - 1];
+          const r = await page.evaluate(([proprio, alheios]) => ({ hash: location.hash, busy: document.querySelector('#view').hasAttribute('aria-busy'), proprio: !!document.querySelector(proprio),
+            alheios: alheios.filter(a => a !== proprio && document.querySelector(a)), nav: document.querySelector('#nav a.active')?.dataset.r }), [SO[fim], alheios]);
+          assert.equal(r.hash, fim); assert.ok(!r.busy, `${fim}: o ecrã ficou "a carregar"`);
+          assert.ok(r.proprio, `${fim}: o ecrã final não é o da última rota`);
+          assert.deepEqual(r.alheios, [], `${fim}: ficou conteúdo de um ecrã anterior (${r.alheios})`);
+          assert.equal('#/' + r.nav, fim, 'o menu marca outra secção');
+          det.push(fim.slice(2));
+        }
+      } finally { await page.unroute('**/api/**', lento); }
+      await idle();
+      assert.equal(erros.length, antes, `erros de ecrãs abandonados: ${erros.slice(antes, antes + 2).join(' | ')}`);
+      // depois da corrida a aplicação continua a responder: outra navegação normal
+      await nav('#/pacientes'); await page.waitForSelector('#pl-q');
+      return `3 sequências de 6 ecrãs, a acabar em ${det.join(', ')}`;
+    });
+    await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
+      const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';
+      const pol = await cab('/');
+      for (const d of ["default-src 'self'", "script-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'"]) assert.ok(pol.split(/;\s*/).includes(d), `falta «${d}» em: ${pol}`);
+      assert.ok(!/script-src[^;]*unsafe/.test(pol), 'script-src com unsafe-*');
+      assert.ok((await cab('/js/core.js')).includes("script-src 'self'"), 'os ficheiros estáticos sem a política');
+      const html = await (await page.request.get(base + '/')).text();
+      assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'index.html com <script> em linha');
+      assert.ok(!/\son[a-z]+\s*=/i.test(html.replace(/<meta[^>]*>/g, '')), 'index.html com handlers em linha');
+      // nenhum ecrã nem modal principal deixa atributos on…="" no HTML nem viola a política
+      const emLinha = () => page.evaluate(() => [...document.querySelectorAll('body *')].flatMap(e => [...e.attributes].filter(a => /^on/i.test(a.name)).map(a => `${e.tagName.toLowerCase()}[${a.name}]`)).slice(0, 5));
+      const maus = [];
+      for (const h of [...ROTAS, '#/paciente/1', '#/paciente/1/tratamentos', '#/paciente/1/cc', '#/config/mensagens', '#/config/backup', '#/config/portal', '#/config/cheque', '#/cheques']) {
+        await nav(h); const m = await emLinha(); if (m.length) maus.push(`${h}: ${m.join(', ')}`);
+      }
+      const modais = [['#/inicio', '#btn-new-marc, #btn-new'], ['#/inicio', '#btn-new-pac'], ['#/inicio', '#in-atalhos [data-acao="receber-pagamento"]'], ['#/inicio', '#in-atalhos [data-acao="novo-documento"]'],
+        ['#/agenda', '#ag-vagas'], ['#/agenda', '#ag-esp'], ['#/config/gabinetes', '#cr-new'], ['#/config/utilizadores', '#us-new'], ['#/comercial/contactos', '#view .page-head button.primary']];
+      let abertos = 0;
+      for (const [h, sel] of modais) {
+        await nav(h); const b = page.locator(sel).first(); if (!await b.count()) continue;
+        await b.click(); await idle(); if (await page.locator('.modal').count()) abertos++;
+        const m = await emLinha(); if (m.length) maus.push(`${h} ${sel}: ${m.join(', ')}`);
+        aceita400 = true; await page.keyboard.press('Enter'); await idle(); aceita400 = false; // Enter num formulário não o envia nem recarrega a página (o que o servidor recusar por estar vazio não conta)
+        assert.ok(await page.evaluate(() => !document.querySelector('#app').classList.contains('hidden')), `${sel}: Enter recarregou a página`);
+        await fecharModais();
+      }
+      await fecharModais(); await toasts();
+      assert.deepEqual(maus, [], 'atributos de evento em linha');
+      assert.ok(abertos >= 6, `só abriram ${abertos} modais`);
+      assert.deepEqual(csp, [], 'violações da política');
+      return `${ROTAS.length + 8} ecrãs, ${abertos} modais, 0 violações`;
     });
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });

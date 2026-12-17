@@ -27,20 +27,27 @@ function idade(dn) {
 const DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 const DIAS_C = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
-function dataLonga(iso) { const d = new Date(iso + 'T12:00:00'); return `${DIAS[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()]} de ${d.getFullYear()}`; }
+function dataLonga(iso) { const d = new Date(iso + 'T12:00:00'); return `${DIAS[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()].toLowerCase()} de ${d.getFullYear()}`; }
+const pl = (n, um, varios = um + 's') => `${n} ${n === 1 ? um : varios}`; // "1 presente", "3 presentes"
 function byId(list, id) { return (list || []).find(x => String(x.id) === String(id)); }
 function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 // ---------- API ----------
-async function api(method, url, body) {
+// navSeq: sobe a cada mudança de ecrã. Uma leitura (GET) pedida pelo ecrã anterior nunca chega a quem a pediu: o código desse ecrã fica
+// parado no await e não escreve por cima do ecrã novo. As gravações respondem sempre; fica: true é para leituras que não são de ecrã nenhum.
+let navSeq = 0;
+const NUNCA = new Promise(() => {});
+async function api(method, url, body, { fica = false } = {}) {
+  const nav = navSeq, velho = () => method === 'GET' && !fica && nav !== navSeq;
   const opt = { method, headers: {} };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let r;
   try { r = await fetch('/api/' + url.replace(/^\//, ''), opt); }
-  catch (e) { if (e instanceof TypeError) throw new Error('Sem ligação ao servidor'); throw e; }
+  catch (e) { if (velho()) return NUNCA; if (e instanceof TypeError) throw new Error('Sem ligação ao servidor'); throw e; }
   if (r.status === 401 && !url.startsWith('login')) { showLogin(); throw new Error('Sessão expirada'); }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
+  if (velho()) return NUNCA;
   if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; e.codigo = data && data.codigo; throw e; }
   return data;
 }
@@ -51,7 +58,7 @@ async function POSTemitir(u, b) {
   catch (e) { if (e.codigo === 'pedido_repetido' && await confirmDlg(e.message, 'Emitir outro')) return POST(u, { ...b, confirmar: true }); throw e; }
 }
 
-async function refreshLookups() { App.L = await GET('lookups'); App.L._t = Date.now(); faixaFiscal(); return App.L; }
+async function refreshLookups() { App.L = await api('GET', 'lookups', undefined, { fica: true }); App.L._t = Date.now(); faixaFiscal(); return App.L; }
 const L = () => App.L;
 // listas únicas (L20): vêm do servidor nos lookups; as daqui só servem a um servidor que ainda não as mande
 const meiosPagamento = () => L()?.meios_pagamento?.map(m => m.nome || m) || ['Numerário', 'Multibanco', 'MB WAY', 'Transferência', 'Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
@@ -179,7 +186,11 @@ function modal({ title, body = '', size = '', buttons = [], onOpen, onClose, sem
       catch (e) { toast(e.message, true); marcarInvalido(bodyEl, e.message); }
       finally { btn.disabled = false; }
     })();
-    foot.appendChild(btn);
+    if (!b.mais) { foot.appendChild(btn); continue; }
+    // mais: true → ação secundária, dentro de um menu "Mais ⋯" à esquerda do rodapé
+    let menu = $('.mais-menu', foot);
+    if (!menu) { foot.insertAdjacentHTML('afterbegin', '<details class="mais" style="margin-right:auto"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu"></div></details>'); menu = $('.mais-menu', foot); }
+    btn.setAttribute('role', 'menuitem'); menu.insertBefore(btn, /\bdanger\b/.test(btn.className) ? null : $('.danger', menu)); // as destrutivas ficam no fim
   }
   if (!buttons.length) foot.remove();
   $('[data-x]', bg).onclick = dismiss;
@@ -208,6 +219,7 @@ function marcarInvalido(root, msg) {
   f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', er.id);
   // limpa ao editar; a linha fica reservada (visibility) para o formulário não saltar enquanto se escreve
   f.addEventListener('input', () => { f.removeAttribute('aria-invalid'); f.removeAttribute('aria-describedby'); er.classList.add('limpo'); }, { once: true });
+  const fechado = f.closest('details:not([open])'); if (fechado) fechado.open = true; // campo dentro de uma secção recolhida: abre-a
   f.focus();
 }
 // Esc, X ou fundo valem como Cancelar (a promessa resolve sempre; a 1.ª resposta é a que conta)
@@ -393,6 +405,7 @@ const ICONS = {
   list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
   chart: 'M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3',
   mail: 'M3.5 6h17v12h-17zM3.5 6l8.5 7 8.5-7',
+  funnel: 'M3.5 5h17l-6.5 8v6l-4-2v-4z',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.3 3h-4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5.5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   plus: 'M12 5v14M5 12h14',
@@ -438,11 +451,25 @@ function hbars(rows, { label = 'nome', value = 'n', color, fmt = v => v } = {}) 
 }
 
 // ---------- separadores de secção (links) ----------
-const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
-const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas']];
+const SEC_FAT = [['#/faturacao', 'Documentos'], ['#/orcamentos', 'Orçamentos'], ['#/faturacao/devedores', 'Saldos de pacientes'], ['#/faturacao/caixa', 'Fecho de caixa'], ['#/cheques', 'Cheques-dentista'], ['#/saft', 'SAF-T', 'admin']]; // 3.º elemento: só para esse perfil
+const SEC_REL = [['#/listagens', 'Listagens'], ['#/estatisticas', 'Estatísticas'], ['#/mensagens', 'Mensagens', () => !podeComercial()]]; // quem tem Comercial vê as mensagens lá
 function secTabs(items, active) {
-  return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || App.user.perfil === i[2]).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
+  return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || (typeof i[2] === 'function' ? i[2]() : App.user.perfil === i[2])).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 }
+
+// ---------- sem código em linha (CSP: script-src 'self') ----------
+// nenhum formulário da aplicação é enviado pelo browser: quem grava é o botão (antes: onsubmit="return false" em cada um)
+document.addEventListener('submit', e => e.preventDefault());
+// botões de atalho escritos em HTML: data-acao="nome" (antes: onclick="…")
+const ACOES = {
+  'nova-marcacao': () => novaMarcacao(),
+  'receber-pagamento': () => emitirRecibo({ onDone: () => render() }),
+  'novo-documento': () => emitirDocumento({ onDone: () => render() }),
+  'receber-adiantamento': () => receberAdiantamento(),
+  'novo-orcamento': () => editOrcamento(null, {}),
+  'novo-contacto': () => cmContacto(null),
+};
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-acao]'); const f = b && ACOES[b.dataset.acao]; if (f) { const d = b.closest('details.mais'); if (d) d.open = false; f(b, e); } });
 
 // ---------- router ----------
 function route(name, fn) { App.routes[name] = fn; }
@@ -451,9 +478,10 @@ let renderSeq = 0, lastHash = location.hash;
 async function render() {
   const [name, ...params] = location.hash.replace(/^#\/?/, '').split('/');
   const r = App.routes[name || 'inicio'] || App.routes.inicio;
-  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
+  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
+  if (location.hash !== lastHash) navSeq++; // mudou de ecrã: o que o anterior ainda esperava ler já não lhe chega
   App.current = name; App.dirty = false; lastHash = location.hash;
   // outro posto pode ter mudado o estado da faturação (produção, bloqueio): renova os lookups de 5 em 5 minutos, sem esperar por eles
   if (App.L && Date.now() - App.L._t > 3e5) { App.L._t = Date.now(); refreshLookups().catch(() => {}); }
@@ -472,6 +500,8 @@ async function render() {
     clearTimeout(t);
     if (my === renderSeq) {
       view.removeAttribute('aria-busy'); if (bar) bar.classList.remove('on');
+      // separadores numa linha que desliza (telemóvel): o separador aberto fica à vista
+      for (const at of $$('.tabs .active, .cfg-nav > .active', view)) { const nv = at.closest('.tabs, .cfg-nav'); if (nv.scrollWidth > nv.clientWidth) nv.scrollLeft = at.offsetLeft - (nv.clientWidth - at.offsetWidth) / 2; }
       // título do separador = título da página (2.4.2)
       const h1 = $('h1', view), clin = (App.L && App.L.config.clinica_nome) || 'Clínica';
       const tt = h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '';
@@ -493,9 +523,33 @@ window.addEventListener('hashchange', async () => {
   fecharModais(); render();
 });
 
+// menu aberto dentro de uma caixa com deslocamento (tabelas): passa a posição fixa junto ao botão, para não ficar cortado; abre para cima se não couber em baixo
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!d.matches?.('details.mais')) return;
+  const menu = $('.mais-menu', d); if (!menu) return;
+  menu.style.cssText = '';
+  if (!d.open) return;
+  // há alguma caixa com deslocamento entre o menu e a página?
+  let corta = false; for (let p = d.parentElement; p && p.id !== 'main' && p !== document.body; p = p.parentElement) { const cs = getComputedStyle(p); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { corta = true; break; } }
+  if (!corta) return;
+  const r = $('summary', d).getBoundingClientRect(), h = menu.offsetHeight, w = menu.offsetWidth;
+  const top = r.bottom + 4 + h > innerHeight - 4 ? Math.max(4, r.top - 4 - h) : r.bottom + 4;
+  menu.style.cssText = `position:fixed;top:${top}px;left:${Math.max(4, Math.min(r.right - w, innerWidth - w - 4))}px;right:auto`;
+}, true);
+document.addEventListener('scroll', e => { if (e.target.closest?.('.mais-menu')) return; for (const d of $$('details.mais[open]')) if ($('.mais-menu', d).style.position === 'fixed') d.open = false; }, true);
 // menus "Mais ⋯" (<details class="mais">): fecham com clique fora, ao escolher uma opção ou com Esc
 document.addEventListener('click', e => {
   for (const d of $$('details.mais[open]')) if (!d.contains(e.target) || e.target.closest('.mais-menu button, .mais-menu a')) d.open = false;
+});
+// setas dentro do menu (role="menu"): ↓ no botão abre e entra no 1.º item; ↑/↓ percorrem os itens; Home/End vão aos extremos
+document.addEventListener('keydown', e => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  const d = e.target.closest?.('details.mais'); if (!d) return;
+  const itens = $$('.mais-menu > button:not([disabled]), .mais-menu > a', d); if (!itens.length) return;
+  if (e.target.matches('summary')) { if (e.key !== 'ArrowDown') return; d.open = true; e.preventDefault(); return itens[0].focus(); }
+  const i = itens.indexOf(e.target); if (i < 0) return;
+  e.preventDefault();
+  itens[e.key === 'Home' ? 0 : e.key === 'End' ? itens.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length].focus();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;

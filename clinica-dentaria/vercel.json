@@ -10,9 +10,14 @@
       "excludeFiles": "node_modules/@electric-sql/**"
     }
   },
+  "headers": [{ "source": "/(.*)", "headers": [
+    { "key": "X-Content-Type-Options", "value": "nosniff" },
+    { "key": "X-Frame-Options", "value": "DENY" },
+    { "key": "Referrer-Policy", "value": "no-referrer" }
+  ] }],
   "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
   "crons": [
     { "path": "/api/cron/diario", "schedule": "30 5 * * *" },
-    { "path": "/api/cron/lembretes", "schedule": "0 7 * * *" }
+    { "path": "/api/cron/lembretes", "schedule": "0 8 * * *" }
   ]
 }

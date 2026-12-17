@@ -177,6 +177,8 @@ Fichas dos pacientes. Para a faturação contam o nome, o NIF e a morada, que s�
 | `agregado_id` | integer |  |  | Agregado familiar (→ pacientes.id do titular). |
 | `alterado_por` | integer |  |  | Último utilizador que alterou a ficha (→ users.id). |
 | `alterado_em` | text |  |  | Data e hora da última alteração. |
+| `origem` | text |  |  | Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal. |
+| `responsavel_id` | integer |  |  | Encarregado (→ pacientes.id): a conta dele na Área do paciente vê e gere esta ficha. Só a receção e o administrador o definem; um dependente não é encarregado de ninguém. |
 
 ### servicos
 
@@ -196,6 +198,7 @@ Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A de
 | `iva_id` | integer |  |  | Regime de IVA do artigo (→ ivas.id): taxa, código e motivo de isenção. |
 | `simbolo` | text |  |  | Símbolo no odontograma. |
 | `atalho` | integer |  | `0` | 1 = aparece nos atalhos do odontograma. |
+| `portal` | integer |  | `0` | 1 = o paciente pode marcar (ou pedir) este tratamento na Área do paciente; por omissão 0. |
 
 ### ivas
 
@@ -227,6 +230,7 @@ Entidades e seguros (terceiros pagadores). Para faturar a uma entidade o NIF del
 | `morada` | text |  |  | Morada da entidade; copiada para `documentos.cliente_morada` na fatura à entidade. |
 | `cod_postal` | text |  |  | Código postal da entidade (→ `documentos.cliente_cp`). |
 | `localidade` | text |  |  | Localidade da entidade (→ `documentos.cliente_localidade`). |
+| `portal` | integer |  | `0` | 1 = a entidade aparece ao paciente na Área do paciente, para indicar o seu seguro; por omissão 0. |
 
 ### tratamentos
 
@@ -255,6 +259,7 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `oferta_motivo` | text |  |  | Motivo da oferta, quando o ato foi oferecido. |
 | `oferta_por` | integer |  |  | Utilizador que registou a oferta (→ users.id). |
 | `oferta_em` | text |  |  | Data e hora do registo da oferta. |
+| `cheque_id` | integer |  |  | Cheque-dentista que paga o ato (→ cheques_dentista.id); com ele o ato não fica por cobrar ao paciente. |
 
 ### orcamentos
 
@@ -314,7 +319,7 @@ Sessões abertas (expiram ao fim de 12 horas).
 
 | Coluna | Tipo | Obrigatória | Omissão | Descrição |
 |---|---|---|---|---|
-| `token` (chave) | text | sim |  | Identificador aleatório da sessão, guardado no cookie. |
+| `token` (chave) | text | sim |  | Resumo SHA-256 do identificador aleatório da sessão (o identificador só existe no cookie). |
 | `user_id` | integer |  |  | Utilizador da sessão (→ users.id). |
 | `criado_em` | text |  |  | Data e hora do login. |
 | `formacao` | integer |  | `0` | 1 = sessão em modo de formação (ligado pelo administrador): os documentos emitidos nesta sessão saem nas séries de formação. |
@@ -351,6 +356,33 @@ Quanto de cada fatura-recibo de adiantamento foi abatido, e em que ato.
 | `documento_id` | integer |  |  | Fatura onde o abate saiu como desconto (→ documentos.id), incluindo a fatura final de total 0 quando o adiantamento cobre o ato inteiro; vazio só em registos de versões anteriores, que não emitiam essa fatura. |
 | `tratamento_id` | integer |  |  | Ato a que o abate foi aplicado (→ tratamentos.id). |
 | `valor` | double precision |  |  | Valor abatido, em euros. |
+
+### cheques_dentista
+
+Cheques-dentista (PNPSO, SNS) dos pacientes. Cada cheque é faturado de uma vez à entidade pagadora configurada (fatura normal, sem regras fiscais próprias); o paciente não paga os atos ligados ao cheque.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `id` (chave) | integer | sim |  | Identificador interno. |
+| `paciente_id` | integer |  |  | Paciente titular do cheque (→ pacientes.id). |
+| `numero` | text |  |  | Número do cheque, como vem impresso; único. |
+| `tipo` | text |  | `'crianca_jovem'::text` | Grupo do programa: crianca_jovem, gravida, idoso_csi, vih ou pipco. |
+| `ordem` | integer |  |  | Ordem do cheque no ano (1.º, 2.º…), quando se sabe. |
+| `data_emissao` | text |  |  | Data de emissão do cheque, quando se sabe. |
+| `validade` | text |  |  | Último dia em que o cheque pode ser utilizado. |
+| `valor` | double precision |  |  | Valor do cheque em euros (o que se fatura à entidade pagadora). |
+| `medico_id` | integer |  |  | Médico que trata o paciente pelo cheque (→ medicos.id). |
+| `estado` | text |  | `'por_utilizar'::text` | por_utilizar, em_tratamento, utilizado, faturado, pago, caducado ou anulado. |
+| `documento_id` | integer |  |  | Fatura emitida à entidade pagadora (→ documentos.id). |
+| `pago_em` | text |  |  | Data em que o SNS pagou. |
+| `pago_metodo` | text |  |  | Meio do recebimento. |
+| `notas` | text |  |  | Observações (inclui o motivo da anulação). |
+| `criado_por` | integer |  |  | Utilizador que registou o cheque (→ users.id). |
+| `criado_em` | text |  | `agora()` | Data e hora do registo. |
+| `alterado_por` | integer |  |  | Utilizador da última alteração (→ users.id). |
+| `alterado_em` | text |  |  | Data e hora da última alteração. |
+
+Únicos: (numero).
 
 ### entidade_atos
 
@@ -409,24 +441,35 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
 | `armazens` | Armazéns de stock. | id, nome, ativo |
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
+| `campanha_destinatarios` | Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`. | id, campanha_id, paciente_id, contacto_id, canal, destino, estado |
+| `campanhas` | Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando. | id, nome, segmento, modelo_id, canais, excluidos, user_id, criado_em |
+| `cancelamentos` | Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens. | id, paciente_id, contacto_id, quando |
+| `contactos` | Comercial: pessoas que contactaram a clínica e ainda não são (ou acabam de passar a ser) pacientes. Estado no funil (novo, contactado, agendado, compareceu, perdido), origem, próxima ação, consentimento RGPD (data e texto) e, depois de marcar consulta, a ficha (→ pacientes.id) e a marcação (→ marcacoes.id). | id, nome, telemovel, email, origem, recomendado_por, interesse, notas, responsavel_id, proxima_data, proxima_acao, consent_data, consent_texto, estado, perdido_motivo, paciente_id, marcacao_id, criado_por, criado_em, alterado_em |
 | `dentes_condicoes` | Condições de cada dente no odontograma. | id, paciente_id, dente, condicao, faces, notas, data |
+| `envios_automaticos` | Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar. | id, tipo, paciente_id, marcacao_id, ref, enviado_em |
 | `especialidades` | Especialidades clínicas. | id, nome, ativo, abreviatura |
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
 | `gabinetes` | Gabinetes. | id, nome, ativo |
+| `interacoes` | Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente. | id, contacto_id, paciente_id, tipo, direcao, texto, resultado, user_id, data |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, sem_cobranca, fecho_clinico |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico, portal |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
 | `pacientes_medicos` | Atribuição de pacientes a médicos (controlo de acesso do perfil médico). | paciente_id, medico_id, motivo, atribuido_por, atribuido_em, ordem |
 | `pedidos_recentes` | Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos. | chave, t, numero |
 | `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em |
+| `portal_codigos` | Área do paciente: ligações de uso único para definir a palavra-passe (1 hora; 24 horas no convite da receção) e códigos de 6 dígitos para confirmar um e-mail ou telemóvel novo (10 minutos). Guarda o destino e só o resumo do token ou do código, as tentativas e se já foi usado; não vão na cópia de segurança. | id, destino, canal, finalidade, codigo_hash, paciente_id, sessao, tentativas, usado, t |
+| `portal_contas` | Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado. | paciente_id, pass_hash, pw_em, criado_em |
+| `portal_pacientes` | Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida. | paciente_id, acesso_em, entidade_id, beneficiario, seguro_em |
+| `portal_sessoes` | Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, a ficha dona da conta, a pessoa escolhida — ela ou um dependente —, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança. | token_hash, destino, canal, paciente_id, criado, visto, conta_id |
 | `produtos` | Produtos de stock (consumíveis; não são artigos de faturação). | id, codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo, fornecedor, ativo |
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |
+| `seguimentos` | Comercial: o que a receção já tratou, adiou ou deu como perdido na lista «Hoje». Uma linha por assunto (`chave`, por exemplo `f:<marcação>` para uma falta); `ate` é a data até à qual o assunto fica fora da lista. | id, chave, estado, ate, nota, titulo, user_id, data |
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
-| `sms_historico` | Histórico de SMS e e-mails enviados. | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id |
+| `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |

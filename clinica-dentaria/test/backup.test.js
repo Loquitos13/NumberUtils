@@ -47,7 +47,7 @@ function lerZip(buf) {
 }
 
 test('a cópia de segurança é um ZIP com clinica.sql e os anexos', async () => {
-  const pid = (await (await fetch(base + '/api/t/pacientes', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ nome: 'Paciente Backup' }) })).json()).id;
+  const pid = (await (await fetch(base + '/api/t/pacientes', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ nome: 'Paciente Backup', data_nasc: '1980-05-20' }) })).json()).id;
   const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('bytes-do-rx')]);
   const a = await (await fetch(`${base}/api/pacientes/${pid}/anexos?categoria=RX&nome=rx.png`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Cookie: cookie }, body: PNG })).json();
 
@@ -103,7 +103,7 @@ test('um anexo apagado durante a cópia é ignorado e o ZIP continua válido', a
 // é por ficar no disco que denuncia uma cópia antiga reposta por cima (senão os números repetiam-se sem ninguém dar por isso).
 test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia inteira por cima é detetado no arranque', async () => {
   const api = (metodo, url, corpo) => fetch(base + '/api/' + url, { method: metodo, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: corpo && JSON.stringify(corpo) }).then(r => r.json());
-  const pid = (await api('POST', 't/pacientes', { nome: 'Paciente Reposição' })).id;
+  const pid = (await api('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Reposição' })).id;
   const fr = () => api('POST', 'documentos', { tipo: 'FR', paciente_id: pid, linhas: [{ descricao: 'Consulta', preco: 10, iva: 0 }] });
   assert.match((await fr()).numero, /\/1$/);
   const e = lerZip(Buffer.from(await (await fetch(base + '/api/backup', { headers: { Cookie: cookie } })).arrayBuffer()));

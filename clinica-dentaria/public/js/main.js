@@ -1,8 +1,8 @@
 'use strict';
 /* Arranque, menu, login e atalhos globais */
 const NAV = [
-  ['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['pacientes', 'users', 'Pacientes'], ['faturacao', 'receipt', 'Faturação'],
-  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['listagens', 'chart', 'Relatórios'], ['comunicacao', 'mail', 'Comunicação'],
+  ['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['pacientes', 'users', 'Pacientes'], ['comercial', 'funnel', 'Comercial', ['admin', 'rececao']], ['faturacao', 'receipt', 'Faturação'],
+  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['listagens', 'chart', 'Relatórios'],
   'sep', ['config', 'settings', 'Configuração'],
 ];
 
@@ -17,7 +17,9 @@ async function startApp() {
   $('#user-name').textContent = `${App.user.nome} (${{ admin: 'Admin', medico: 'Médico', rececao: 'Receção', assistente: 'Assistente' }[App.user.perfil] || App.user.perfil})`;
   $('#side-clinica').textContent = 'Gestão clínica';
   document.title = `${L().config.clinica_nome || 'Clínica'} — Gestão`;
-  $('#nav').innerHTML = NAV.map(n => n === 'sep' ? '<div class="sep"></div>' : `<a href="#/${n[0]}" data-r="${n[0]}" title="${n[2]}"><span class="ico"><i data-ic="${n[1]}"></i></span><span class="lbl">${n[2]}</span></a>`).join('');
+  // 4.º elemento: perfis que veem a entrada
+  $('#nav').innerHTML = NAV.filter(n => n === 'sep' || !n[3] || n[3].includes(App.user.perfil)).map(n => n === 'sep' ? '<div class="sep"></div>' : `<a href="#/${n[0]}" data-r="${n[0]}" title="${n[2]}"><span class="ico"><i data-ic="${n[1]}"></i></span><span class="lbl">${n[2]}</span></a>`).join('');
+  comercialContador(); // n.º de seguimentos por fazer, no item Comercial
   render();
 }
 
@@ -43,7 +45,7 @@ $('#trocar-pw').addEventListener('submit', async e => {
   } catch (x) { err.textContent = x.message; err.classList.remove('hidden'); }
 });
 $('#btn-logout').onclick = async () => { await POST('logout').catch(() => {}); App.user = null; showLoginScreen(); };
-$('#btn-pass').onclick = () => modal({ title: 'Alterar palavra-passe', size: 'sm', body: `<form onsubmit="return false">
+$('#btn-pass').onclick = () => modal({ title: 'Alterar palavra-passe', size: 'sm', body: `<form>
     ${fld('Palavra-passe atual', inp('atual', '', 'type="password"'))}${fld('Nova palavra-passe', inp('nova', '', 'type="password"'))}${fld('Repetir nova', inp('nova2', '', 'type="password"'))}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Alterar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body)); if (f.nova !== f.nova2) throw new Error('As palavras-passe não coincidem');
@@ -67,6 +69,8 @@ async function novaMarcacao() {
 }
 $('#btn-new-marc').onclick = novaMarcacao;
 $('#btn-new-pac').onclick = () => editPaciente(null, p => go('#/paciente/' + p.id));
+// ecrã estreito: o texto de exemplo cabe na caixa (e não há Ctrl+K num telemóvel)
+{ const mq = matchMedia('(max-width: 600px)'), ph = () => { $('#global-search').placeholder = mq.matches ? 'Pesquisar…' : 'Pesquisar paciente… (Ctrl+K)'; }; mq.addEventListener('change', ph); ph(); }
 patientPicker($('#global-search'), p => { $('#global-search').value = ''; go('#/paciente/' + p.id); });
 const visivel = el => el && el.getClientRects().length && !el.disabled && !el.matches('.danger'); // Ctrl+S nunca carrega num botão de apagar
 // botão de guardar: o principal do modal de cima, ou o [data-save] / "Guardar…" principal da página

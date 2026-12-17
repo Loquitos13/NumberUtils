@@ -40,8 +40,8 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 let M, P1, P2, frDoc;
 test('dados de base: 2 pacientes, 3 marcações hoje, FR 100 + FT 60 com recibo de 20', async () => {
   M = (await ok('POST', 't/medicos', { nome: 'Dra. Listagem', comissao_pct: 30 })).id;
-  P1 = (await ok('POST', 't/pacientes', { nome: 'Ana Lista', medico_id: M })).id;
-  P2 = (await ok('POST', 't/pacientes', { nome: 'Bruno Lista' })).id;
+  P1 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Ana Lista', medico_id: M })).id;
+  P2 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Bruno Lista' })).id;
   const marc = (p, h, extra = {}) => ok('POST', 'marcacoes', { paciente_id: p, medico_id: M, inicio: `${HOJE}T${h}`, fim: `${HOJE}T${h.replace(':00', ':30')}`, forcar: true, ...extra });
   // criada já "Concluída": fica por cobrar (409 com o id) e só conclui pela cobrança
   const c = await api('POST', 'marcacoes', { paciente_id: P1, medico_id: M, inicio: `${HOJE}T10:00`, fim: `${HOJE}T10:30`, forcar: true, estado_id: est['Concluída'] });
@@ -100,7 +100,7 @@ test('estatísticas do dia batem com os dados', async () => {
 // ---------- paciente → consulta → faturação ----------
 test('fluxo completo: ficha, anamnese, marcação, consulta, odontograma, FR, FT + recibo, saldo 0', async () => {
   const med = (await ok('POST', 't/medicos', { nome: 'Dr. Fluxo' })).id;
-  const p = await ok('POST', 't/pacientes', { nome: 'Carla Fluxo', nif: '123456789', telemovel: '913000000', rgpd_consent: 1, rgpd_data: HOJE });
+  const p = await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Carla Fluxo', nif: '123456789', telemovel: '913000000', rgpd_consent: 1, rgpd_data: HOJE });
   assert.ok(p.numero > 0);
   await ok('PUT', `anamnese/${p.id}`, { alergias: 'Látex', anticoagulantes: 1 });
   let r = await ok('GET', `pacientes/${p.id}/resumo`);
@@ -137,7 +137,7 @@ test('fluxo completo: ficha, anamnese, marcação, consulta, odontograma, FR, FT
 
 // ---------- orçamentos ----------
 test('fluxo de orçamento: aberto → aceite → tratamentos → faturado; recusado e expirado nas listagens', async () => {
-  const p = (await ok('POST', 't/pacientes', { nome: 'Diana Orçamento' })).id;
+  const p = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Diana Orçamento' })).id;
   const o = await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa cerâmica', dente: '21', preco: 450 }, { descricao: 'Consulta', preco: 30 }] });
   assert.equal(o.total, 480);
   assert.deepEqual((await ok('GET', `orcamentos?paciente_id=${p}&estado=aberto`)).map(x => x.id), [o.id]);
@@ -165,7 +165,7 @@ test('fluxo de orçamento: aberto → aceite → tratamentos → faturado; recus
 // ---------- próteses ----------
 test('prótese: pedido → enviado → recebido → entregue, com filtros e painel', async () => {
   const lab = (await ok('POST', 't/laboratorios', { nome: 'Lab Fluxo' })).id;
-  const p = (await ok('POST', 't/pacientes', { nome: 'Eva Prótese' })).id;
+  const p = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Eva Prótese' })).id;
   const pr = await ok('POST', 't/proteses', { paciente_id: p, laboratorio_id: lab, tipo: 'Coroa', dentes: '11', data_emissao: ONTEM, data_prevista: ONTEM, custo: 180 });
   assert.equal(pr.fase, 'pedido');
   const ids = async f => (await ok('GET', `proteses?filtro=${f}&laboratorio_id=${lab}`)).map(x => x.id);
@@ -191,9 +191,9 @@ test('SMS/e-mail: preparar e enviar respeitam o consentimento e nunca enviam sem
   const oS = COM.enviarSMS, oE = COM.enviarEmail;
   COM.enviarSMS = async (cfg, m) => { sms.push(m); }; COM.enviarEmail = async (cfg, m) => { mails.push(m); };
   try {
-    const nao = (await ok('POST', 't/pacientes', { nome: 'Rui Recusa', telemovel: '911111111', email: 'rui@exemplo.pt', sms_ok: 0, email_ok: 0 })).id;
-    const sim = (await ok('POST', 't/pacientes', { nome: 'Sara Aceita Silva', telemovel: '922222222', email: 'sara@exemplo.pt' })).id;
-    const semNum = (await ok('POST', 't/pacientes', { nome: 'Tó Sem Contactos' })).id;
+    const nao = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Rui Recusa', telemovel: '911111111', email: 'rui@exemplo.pt', sms_ok: 0, email_ok: 0 })).id;
+    const sim = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Sara Aceita Silva', telemovel: '922222222', email: 'sara@exemplo.pt' })).id;
+    const semNum = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Tó Sem Contactos' })).id;
     const corpo = { modelo_id: modelos['Aniversário'], paciente_ids: [nao, sim, semNum], canais: ['sms', 'email'] };
     const estados = r => r.map(x => [x.nome.split(' ')[0], x.canal, x.estado]).sort();
     // sem fornecedor configurado: só prepara
@@ -222,7 +222,7 @@ test('falha do fornecedor de SMS fica registada como erro, sem derrubar o pedido
   const oS = COM.enviarSMS; COM.enviarSMS = async () => { throw new Error('saldo insuficiente'); };
   try {
     await ok('PUT', 'config', { sms_fornecedor: 'http' });
-    const p = (await ok('POST', 't/pacientes', { nome: 'Vera Erro', telemovel: '933333333' })).id;
+    const p = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Vera Erro', telemovel: '933333333' })).id;
     const [r] = await ok('POST', 'sms/enviar', { modelo_id: modelos['Revisão anual'], paciente_ids: [p] });
     assert.deepEqual([r.estado, r.erro], ['erro', 'saldo insuficiente']);
   } finally { COM.enviarSMS = oS; await ok('PUT', 'config', { sms_fornecedor: '' }); }

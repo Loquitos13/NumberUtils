@@ -18,7 +18,7 @@ const NOMES_DATA = { data_nasc: 'Data de nascimento', rgpd_data: 'Data do consen
 const FKS = { entidade_id: ['entidades', 'Entidade'], medico_id: ['medicos', 'Médico'], razao_visita_id: ['razoes_visita', 'Razão da visita'], agregado_id: ['pacientes', 'Agregado'] };
 const FLAGS = ['ativo', 'sms_ok', 'email_ok', 'rgpd_consent'];
 const SIM = ['1', 'sim', 's', 'x', 'true'], NAO = ['0', 'não', 'nao', 'n', 'false'];
-const NAO_MAPEAVEIS = ['id', 'criado_em', 'alterado_por', 'alterado_em', 'foto'];
+const NAO_MAPEAVEIS = ['id', 'criado_em', 'alterado_por', 'alterado_em', 'foto', 'responsavel_id'];
 // colunas com o nome (o export do NoviGest traz nomes, não ids): campo → [coluna id, erro, nomes aceites]
 const POR_NOME = { entidade: ['entidade_id', 'Entidade desconhecida', 'SELECT id, nome FROM entidades ORDER BY ativo DESC, id'],
   medico: ['medico_id', 'Médico desconhecido', 'SELECT id, nome, abreviatura FROM medicos ORDER BY ativo DESC, id'] };

@@ -45,7 +45,7 @@ before(async () => {
     if (perfil !== 'trocar') assert.equal((await pedido('POST', '/api/password', { ck: ck[perfil], corpo: { atual: 'provisoria1', nova: 'nova-pw-' + perfil } })).status, 200);
   }
   ck.expirada = 'sid=sessao-expirada-teste';
-  D.run("INSERT INTO sessions VALUES ('sessao-expirada-teste', 1, agora('-13 hours'))");
+  D.run("INSERT INTO sessions VALUES (?, 1, agora('-13 hours'))", require('node:crypto').createHash('sha256').update('sessao-expirada-teste').digest('hex')); // na tabela fica o resumo do token
   ck.nenhuma = undefined;
   D.run("INSERT INTO pacientes (id, numero, nome) VALUES (1, 1, 'Paciente da matriz')"); D.get("SELECT setval(pg_get_serial_sequence('pacientes','id'), 1)"); // id explícito: a sequência do Postgres não avança sozinha
   // as leituras pacientes/1/... têm de encontrar a ficha
@@ -79,6 +79,8 @@ ep('admin', 'POST', `pacientes/${N}/medicos`, {}, { rececao: true }); ep('admin'
 for (const s of ['resumo', 'perio', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente']) ep('todos', 'GET', `pacientes/1/${s}`);
 ep('todos', 'GET', 'pacientes'); ep('todos', 'GET', 'pacientes?q=a'); ep('todos', 'PUT', `pacientes/${N}/anamnese-extra`, {});
 ep('todos', 'POST', `pacientes/${N}/anexos`, undefined, { binario: true });
+// Área do paciente na ficha: todos veem o estado e a fotografia; validar o seguro indicado e enviar o convite é da receção e do administrador
+ep('todos', 'GET', 'pacientes/1/portal'); ep('todos', 'GET', `pacientes/${N}/foto`); ep('admin', 'POST', `pacientes/${N}/portal`, {}, { rececao: true });
 ep('todos', 'PUT', `anamnese/${N}`, {}); ep('todos', 'GET', `perio/${N}`);
 ep('todos', 'POST', 'notas', {}); ep('admin', 'DELETE', `notas/${N}`);
 ep('todos', 'GET', 'agenda'); ep('todos', 'GET', `marcacoes/${N}`); ep('todos', 'POST', 'marcacoes', {}); ep('todos', 'PUT', `marcacoes/${N}`, {});
@@ -86,7 +88,7 @@ ep('todos', 'DELETE', `marcacoes/${N}`); ep('todos', 'GET', 'pesquisa-vagas?medi
 ep('todos', 'GET', 'listagens/agenda'); ep('todos', 'GET', 'feriados');
 ep('todos', 'GET', 'orcamentos'); ep('todos', 'GET', `orcamentos/${N}`); ep('todos', 'POST', 'orcamentos', {}); ep('todos', 'PUT', `orcamentos/${N}`, {});
 ep('todos', 'POST', `orcamentos/${N}/aceitar`, {}); ep('todos', 'POST', `orcamentos/${N}/recusar`, {}); ep('todos', 'DELETE', `orcamentos/${N}`);
-ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('todos', 'POST', `documentos/${N}/anular`, {}, { semMedico: true }); // o médico não anula documentos
+ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('admin', 'POST', `documentos/${N}/anular`, {}, { rececao: true }); // anular documentos: só administradores e receção
 ep('todos', 'POST', `documentos/${N}/email`, {}); ep('todos', 'POST', 'recibos', {}); ep('todos', 'GET', 'devedores');
 ep('todos', 'GET', 'stocks/existencias'); ep('todos', 'GET', 'stocks/lotes?produto_id=1'); ep('todos', 'GET', 'stocks/movimentos'); ep('todos', 'POST', 'stocks/transferir', {});
 ep('todos', 'GET', 'proteses'); ep('todos', 'GET', 'estatisticas'); ep('todos', 'GET', 'aniversarios'); ep('todos', 'GET', 'revisoes');
@@ -97,6 +99,16 @@ ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});
 ep('todos', 'GET', 'config/logo'); ep('admin', 'PUT', 'config/logo', undefined, { binario: true }); ep('admin', 'DELETE', 'config/logo');
 ep('todos', 'POST', `documentos/${N}/impressao`, {}); ep('todos', 'POST', `orcamentos/${N}/impressao`, {});
+// Cheque-dentista: todos leem (o médico só os dos seus pacientes) e ligam atos; registar, faturar e mudar estados é de admin e receção; a configuração só do admin
+ep('todos', 'GET', 'cheques'); ep('todos', 'GET', `cheques/${N}`); ep('todos', 'GET', 'cheques/config'); ep('admin', 'PUT', 'cheques/config', {});
+ep('todos', 'POST', `cheques/${N}/atos`, {});
+for (const [m, url] of [['POST', 'cheques'], ['PUT', `cheques/${N}`], ['POST', `cheques/${N}/faturar`], ['POST', `cheques/${N}/estado`]]) ep('admin', m, url, {}, { rececao: true });
+// Comercial (CRM): admin e receção; médico e assistente 403 (test/comercial.test.js cobre o comportamento)
+for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/contagem'], ['POST', 'comercial/seguimento', {}], ['GET', 'comercial/contactos'], ['POST', 'comercial/contactos', {}],
+  ['GET', `comercial/contactos/${N}`], ['PUT', `comercial/contactos/${N}`, {}], ['POST', `comercial/contactos/${N}/paciente`, {}], ['POST', `comercial/contactos/${N}/agendar`, {}],
+  ['POST', 'comercial/interacoes', {}], ['GET', 'comercial/historico'], ['GET', 'comercial/origens'], ['GET', 'comercial/campanhas'], ['GET', `comercial/campanhas/${N}`],
+  ['POST', 'comercial/campanhas/previsao', {}], ['POST', 'comercial/campanhas', {}], ['GET', 'comercial/indicadores']]) ep('admin', m, url, corpo, { rececao: true });
+ep('admin', 'DELETE', `comercial/contactos/${N}`); ep('admin', 'PUT', 'comercial/origens', {});
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
@@ -132,7 +144,7 @@ test('estatísticas e painel por perfil: a faturação da clínica só chega a a
   const post = async (url, corpo) => { const r = await pedido('POST', '/api/' + url, { ck: ck.admin, corpo }); assert.equal(r.status, 200, r.texto); return JSON.parse(r.texto); };
   const antes = (await j('admin', 'estatisticas')).o.kpi, antesD = (await j('admin', 'dashboard')).o;
   const outro = (await post('t/medicos', { nome: 'Dra. Outra Pessoa', comissao_pct: 40 })).id;
-  const p2 = (await post('t/pacientes', { nome: 'Paciente Alheio' })).id;
+  const p2 = (await post('t/pacientes', { nome: 'Paciente Alheio', data_nasc: '1980-05-20' })).id;
   const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...extra });
   await post('documentos', { tipo: 'FR', paciente_id: 1, medico_id: MD, linhas: [L(100)] });               // ato do médico: 100
   await post('documentos', { tipo: 'FR', paciente_id: p2, medico_id: outro, linhas: [L(251.37)] });        // ato de outro médico
@@ -271,7 +283,7 @@ test('pacientes?limit fica entre 1 e 1000', async () => {
 
 test('t/pacientes (lista) devolve no máximo 1000 fichas e sem fotografias; a ficha por id traz a foto', async () => {
   const foto = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
-  const id = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { nome: 'Com Foto', foto } })).texto).id;
+  const id = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { data_nasc: '1980-05-20', nome: 'Com Foto', foto } })).texto).id;
   const lista = JSON.parse((await pedido('GET', '/api/t/pacientes', { ck: ck.admin })).texto);
   assert.equal(lista.length, 1000);
   assert.ok(lista.every(p => !('foto' in p) && p.nome));
@@ -310,7 +322,7 @@ test('listagens/ocupacao de um mês: valores calculados à mão', async () => {
     const md = JSON.parse((await pedido('POST', '/api/t/medicos', { ck: ck.admin, corpo: { nome: 'Dra. Ocupação', ativo: 1 } })).texto).id;
     D.run("INSERT INTO feriados (nome, data, fixo) VALUES ('Dia da Liberdade', '04-25', 1)");
     const est = n => D.get('SELECT id FROM estados WHERE nome=?', n)?.id ?? D.run('INSERT INTO estados (nome, categoria) VALUES (?,?)', n, { Faltou: 'FALTAS', Desmarcada: 'INATIVAS' }[n] || 'OUTRAS').lastInsertRowid;
-    const pac = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { nome: 'Paciente Ocupação' } })).texto).id;
+    const pac = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { data_nasc: '1980-05-20', nome: 'Paciente Ocupação' } })).texto).id;
     const marc = (i, f, e) => D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', pac, md, i, f, est(e));
     marc('2030-04-02T09:00', '2030-04-02T10:00', 'Marcada');     // 60
     marc('2030-04-02T10:00', '2030-04-02T10:30', 'Faltou');      // faltas não contam
@@ -360,7 +372,7 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
 test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
   const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'utilizadores', 'versao']);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'segredos', 'utilizadores', 'versao']);
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);

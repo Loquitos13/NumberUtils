@@ -20,7 +20,7 @@ async function api(metodo, url, corpo) {
 }
 const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 const medico = async nome => (await ok('POST', 't/medicos', { nome })).id;
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const marcar = (corpo) => api('POST', 'marcacoes', corpo);
 const vagas = async qs => (await ok('GET', 'pesquisa-vagas?' + qs)).map(v => v.inicio);
 
@@ -278,11 +278,16 @@ test('confirmação automática ao criar marcação (e não com sem_aviso)', asy
 test('lembretes: só marcações dentro das próximas X horas, uma vez, sem faltas', async () => {
   const enviados = []; const orig = COM.enviarSMS; COM.enviarSMS = async (cfg, m) => { enviados.push(m); };
   try {
-    await ok('PUT', 'config', { lembrete_auto: '1', lembrete_horas: '24', sms_fornecedor: 'http' });
+    // marcadas com 1 h de antecedência configurada (quem marca já dentro da antecedência não leva lembrete: test/mensagens.test.js);
+    // horário de envio aberto todo o dia, para o teste não depender da hora a que corre
+    await ok('PUT', 'config', { lembrete_auto: '1', lembrete_horas: '1', sms_fornecedor: 'http', envio_de: '00:00', envio_ate: '24:00' });
     const mL = await medico('Dr. Lembrete');
     const semSms = await paciente('Sem SMS', { telemovel: '934444444', sms_ok: 0 });
     const nova = async (p, h, extra = {}) => (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: mL, inicio: loc(daqui(h)), fim: loc(daqui(h + 0.5)), forcar: true, ...extra })).id;
-    const a = await nova(pac, 2), b = await nova(pac, 30), c = await nova(pac, 3, { estado_id: est.Faltou }), d = await nova(semSms, 4), e = await nova(pac, -2);
+    const a = await nova(pac, 2), b = await nova(pac, 30), c = await nova(pac, 3, { estado_id: est.Faltou }), d = await nova(semSms, 4);
+    await ok('PUT', 'config', { lembrete_auto: '0' });
+    const e = await nova(pac, -2); // já passada
+    await ok('PUT', 'config', { lembrete_auto: '1', lembrete_horas: '24' });
     await lembretesAutomaticos();
     const lem = async id => (await ok('GET', `marcacoes/${id}`)).lembrete_em;
     assert.ok(await lem(a)); assert.ok(await lem(d));
@@ -296,7 +301,7 @@ test('lembretes: só marcações dentro das próximas X horas, uma vez, sem falt
     await lembretesAutomaticos();
     assert.ok(await lem(b));
     assert.equal(enviados.length, 2);
-  } finally { COM.enviarSMS = orig; await ok('PUT', 'config', { lembrete_auto: '0', lembrete_horas: '24' }); }
+  } finally { COM.enviarSMS = orig; await ok('PUT', 'config', { lembrete_auto: '0', lembrete_horas: '24', envio_de: '08:00', envio_ate: '21:00' }); }
 });
 
 test('lembretes desligados ou sem fornecedor não marcam nada', async () => {

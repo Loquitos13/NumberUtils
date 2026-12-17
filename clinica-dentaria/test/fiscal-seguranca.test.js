@@ -38,7 +38,7 @@ const hoje = () => iso(new Date());
 const ha = dias => { const d = new Date(); d.setDate(d.getDate() - dias); return iso(d); };
 const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...extra });
 const doc = (tipo, paciente_id, linhas, extra = {}, ck = cookie) => ok('POST', 'documentos', { tipo, paciente_id, linhas, ...extra }, ck);
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const saldo = async p => (await ok('GET', `pacientes/${p}/contacorrente`)).saldo;
 async function entrar(login, perfil, extra = {}) {
   await ok('POST', 'users', { nome: login, login, password: 'provisoria1', perfil, ...extra });

@@ -18,7 +18,8 @@ async function feriadoDe(iso) { return (await loadFeriados(Number(iso.slice(0, 4
 
 route('agenda', async (view, params) => {
   if (params[0] && /^\d{4}-\d{2}-\d{2}$/.test(params[0])) AG.date = params[0];
-  const meds = ativos(L().medicos);
+  // o médico só vê as suas consultas: a agenda dele tem só a sua coluna
+  const souMedico = App.user.perfil === 'medico', meds = ativos(L().medicos).filter(m => !souMedico || m.id === App.user.medico_id);
   if (!AG.medicos) {
     AG.medicos = new Set(App.user.medico_id && App.user.perfil === 'medico' ? [App.user.medico_id] : meds.map(m => m.id));
   }
@@ -48,6 +49,9 @@ route('agenda', async (view, params) => {
         <button id="ag-vagas">Procurar vaga</button>
         <button id="ag-sms">Lembretes</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
+          <button role="menuitem" class="ag-tel" data-clica="ag-vagas">Procurar vaga</button>
+          <button role="menuitem" class="ag-tel" data-clica="ag-sms" id="ag-sms-m">Lembretes</button>
+          <button role="menuitem" class="ag-tel" data-clica="ag-compacto">Linhas compactas</button>
           <button role="menuitem" id="ag-bloq" title="Férias, congressos, ausências">Bloquear agenda…</button>
           <button role="menuitem" id="ag-print">Imprimir agenda</button></div></details>
       </div>
@@ -70,6 +74,8 @@ route('agenda', async (view, params) => {
   GET('espera').then(l => { const b = $('#ag-esp-n'); if (b) b.textContent = l.length; });
   $('#ag-sms', view).onclick = lembretesDia;
   $('#ag-print', view).onclick = imprimirAgenda;
+  // telemóvel: as ações secundárias da barra estão no "Mais" (os botões de origem ficam escondidos por CSS)
+  $$('[data-clica]', view).forEach(b => b.onclick = () => $('#' + b.dataset.clica, view).click());
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
 
   // filtros
@@ -125,14 +131,17 @@ async function drawAgenda() {
   const diasAbertos = (cfg.agenda_dias || '1,2,3,4,5').split(',').map(Number);
   const meds = ativos(L().medicos);
   let cols = [], de = AG.date, ate = AG.date;
-  const sms = $('#ag-sms'); if (sms) sms.textContent = 'Lembretes para ' + fmtDate(diaLembretes()).slice(0, 5);
+  const sms = $('#ag-sms'); if (sms) { sms.textContent = 'Lembretes para ' + fmtDate(diaLembretes()).slice(0, 5); const m = $('#ag-sms-m'); if (m) m.textContent = sms.textContent; }
   $('#ag-title').title = '';
+  // telemóvel: a data cabe ao lado das setas em forma curta (o texto completo continua a ser o do título, para leitores de ecrã)
+  $('#ag-title').dataset.curto = `${DIAS_C[new Date(AG.date + 'T12:00:00').getDay()]}, ${fmtDate(AG.date).slice(0, 5)}`;
 
   if (AG.mode === 'semana') {
     de = weekStart(AG.date); ate = addDays(de, 6);
     const dm = d => fmtDate(d).slice(0, 5);
     $('#ag-title').textContent = `${de.slice(5, 7) === ate.slice(5, 7) ? de.slice(8) : dm(de)}–${dm(ate)} · ${byId(meds, AG.medicoSemana)?.nome || ''}`;
     $('#ag-title').title = `Semana de ${fmtDate(de)} a ${fmtDate(ate)}`;
+    $('#ag-title').dataset.curto = `${dm(de)}–${dm(ate)}`;
     for (let i = 0; i < 7; i++) {
       const iso = addDays(de, i); const dow = new Date(iso + 'T12:00:00').getDay();
       if (!diasAbertos.includes(dow) && i >= 5) continue;
@@ -156,15 +165,14 @@ async function drawAgenda() {
 
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));
-    body.innerHTML = `<div class="card">${table(rows, [
-      { h: 'Hora', cls: 'nowrap', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
-      { h: 'Paciente', f: m => `${esc(m.paciente_nome)} <span class="muted small nowrap">n.º ${esc(m.paciente_numero)}</span>${m.paciente_telemovel ? `<div class="small muted num">${esc(m.paciente_telemovel)}</div>` : ''}` },
-      { h: 'Médico', cls: 'nowrap', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` },
-      { h: 'Gabinete', cls: 'nowrap', f: m => esc(m.gabinete_nome) },
-      { h: 'Serviço', f: m => esc(m.servico_nome) },
-      { h: 'Estado', cls: 'nowrap', f: estadoBadge },
-      { h: '', cls: 'right nowrap', f: m => estadoRapido(m) },
-    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia' })}</div>
+    body.innerHTML = `<div class="card fichas-sm">${table(rows, [
+      { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
+      { h: 'Paciente', cls: 'f-quem', f: m => `<b>${esc(m.paciente_nome)}</b><div class="small muted num">n.º ${esc(m.paciente_numero)}${m.paciente_telemovel ? ' · ' + esc(m.paciente_telemovel) : ''}</div>` },
+      { h: 'Médico', cls: 'f-sub', f: m => `<span class="ag-med"><span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}</span>${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
+      { h: 'Serviço', cls: 'f-sub', f: m => esc(m.servico_nome) },
+      { h: 'Estado', cls: 'f-est', f: estadoBadge },
+      { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) },
+    ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia.', caption: 'Marcações do dia' })}</div>
     ${bloqs.length ? `<div class="card"><h2 style="font-size:.92rem">Bloqueios / ausências</h2>${bloqs.map(b => `<div class="row" style="padding:4px 0"><span class="badge danger">${esc(b.tipo_nome)}</span> ${esc(b.medico_nome || 'Todos os médicos')} · ${fmtDT(b.inicio)} → ${fmtDT(b.fim)} ${esc(b.motivo || '')}<button class="ghost sm icon" data-bl="${b.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button></div>`).join('')}</div>` : ''}`;
     $$('[data-bl]', body).forEach(x => x.onclick = () => editBloqueio(byId(bloqs, x.dataset.bl)));
     bindEstadoRapido(body);
@@ -220,10 +228,10 @@ async function drawAgenda() {
       const inact = ['INATIVAS', 'FALTAS'].includes(e.estado_categoria);
       const sub = AG.mode === 'gabinetes' ? e.medico_nome : (e.servico_nome || '');
       const estreito = nL >= 3; // faixa estreita: o nome vai primeiro, a hora passa para a 2.ª linha
-      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
+      h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, !inact && respostaTxt(e), portalTxt(e), cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
         style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
-        title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
-        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${esc(e.estado_nome)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}</div></div>`;
+        title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${!inact && respostaTxt(e) ? ' · ' + respostaTxt(e) + (e.desmarcar_motivo ? ': ' + e.desmarcar_motivo : '') : ''}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
+        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
     }
     for (const { b, s0, e0 } of blks) {
       h += `<div class="blk" data-bl="${b.id}" style="top:${(s0 - t0) * pxMin}px;height:${(e0 - s0) * pxMin}px" title="${esc(b.tipo_nome + (b.motivo ? ': ' + b.motivo : ''))}"><span>${esc(b.tipo_nome)}${b.motivo ? ' — ' + esc(b.motivo) : ''}</span></div>`;
@@ -384,14 +392,28 @@ async function gravarComConflito(save, vaga, antesVaga) {
   }
 }
 
-const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>${cobrancaChip(m)}`;
+// resposta do paciente à mensagem da marcação (ligação {link}): pediu para desmarcar (vermelho: a receção tem de ligar), confirmou (azul),
+// ou só "mensagem enviada" (cinzento). Sem botões: é informação na linha.
+const respostaTxt = m => m.desmarcar_em ? 'pediu desmarcação' : m.confirmada_em ? 'confirmou pela mensagem' : m.aviso_em ? 'mensagem enviada' : '';
+const respostaCls = m => m.desmarcar_em ? 'danger' : m.confirmada_em ? 'ok' : '';
+const respostaChip = m => respostaTxt(m) && !['INATIVAS', 'FALTAS', 'REALIZADAS'].includes(m.estado_categoria)
+  ? ` <span class="badge ${respostaCls(m)}" title="${esc(m.desmarcar_em ? `Pedido a ${fmtDT(m.desmarcar_em.replace(' ', 'T'))}${m.desmarcar_motivo ? ': ' + m.desmarcar_motivo : ''}` : fmtDT((m.confirmada_em || m.aviso_em).replace(' ', 'T')))}">${m.desmarcar_em ? 'Pediu desmarcação' : m.confirmada_em ? '✓ Confirmou' : '✉ Enviada'}</span>` : '';
+const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>${respostaChip(m)}${portalChip(m)}${cobrancaChip(m)}`;
 function estadoRapido(m, { consulta = true } = {}) {
   const pres = L().estados.find(e => e.nome === 'Presente'), falt = L().estados.find(e => e.categoria === 'FALTAS');
   // Presente/Faltou só enquanto a marcação está por acontecer (não depois de presente, em consulta, concluída, faltou ou desmarcada)
   if (m.nao_atribuido) return '';
   const porVir = m.estado_categoria === 'OUTRAS' && m.estado_id !== pres?.id && m.estado_nome !== 'Em consulta' && m.cobranca?.estado !== 'por_cobrar';
-  return `<span class="nowrap">${consulta ? `${cobrancaAcao(m)}<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a> ` : ''}${porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : ''}
-    ${porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : ''}</span>`;
+  const bPres = porVir && pres ? `<button class="sm" data-est="${pres.id}" data-mid="${m.id}" title="Marcar presente">Presente</button>` : '';
+  const bFalt = porVir && falt ? `<button class="sm" data-est="${falt.id}" data-mid="${m.id}" title="Marcar falta">Faltou</button>` : '';
+  if (!consulta) return `<span class="nowrap">${bPres} ${bFalt}</span>`; // janela da marcação: os dois lado a lado
+  // listas (Início, agenda em lista): UMA ação principal por linha, o resto em "Mais ⋯".
+  // Receção: enquanto o paciente não chegou, a ação é marcar a chegada; depois (e sempre para o médico) é abrir a consulta; por cobrar, é cobrar.
+  const abrir = (cls = '') => `<a class="btn sm ${cls}" ${cls ? '' : 'role="menuitem"'} href="#/consulta/${m.id}">Abrir consulta</a>`;
+  const cobrar = cobrancaAcao(m), medico = App.user.perfil === 'medico';
+  const principal = cobrar || (bPres && !medico ? bPres.replace('class="sm"', 'class="sm acao"').replace('>Presente<', '>Marcar presente<') : abrir('acao'));
+  const resto = [cobrar || (bPres && !medico) ? abrir() : '', medico ? bPres : '', bFalt].filter(Boolean).map(b => b.replace('<button class="sm"', '<button role="menuitem"')).join('');
+  return `<span class="linha-acoes">${principal}${resto ? `<details class="mais"><summary class="btn sm" aria-label="Mais ações para ${esc(m.paciente_nome)}">Mais ⋯</summary><div class="mais-menu" role="menu">${resto}</div></details>` : ''}</span>`;
 }
 function bindEstadoRapido(root, after = drawAgenda) {
   $$('[data-est]', root).forEach(b => b.onclick = async () => {
@@ -403,6 +425,14 @@ function bindEstadoRapido(root, after = drawAgenda) {
 // marcação de um paciente que não está atribuído ao médico: vê-se na agenda (esbatida, sem notas), mas não abre
 const avisoAlheia = m => toast(`${m.paciente_nome}: este paciente não lhe está atribuído. Peça à receção para o atribuir.`, true);
 const abrirMarcacao = m => m.nao_atribuido ? avisoAlheia(m) : openMarcacao({ id: m.id });
+
+// remarcar: escolher a nova hora diretamente na grelha da agenda (rato, teclado ou tablet)
+function remarcarNaGrelha(m) {
+  AG.remarcar = m; AG.date = m.inicio.slice(0, 10);
+  if (AG.mode === 'lista') AG.mode = 'dia';
+  if (AG.mode === 'semana') AG.medicoSemana = m.medico_id; else AG.medicos?.add(m.medico_id);
+  go('#/agenda/' + AG.date);
+}
 
 // ---------- modal de marcação ----------
 async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, duracao, servico_id, notas, onSaved } = {}) {
@@ -419,7 +449,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (hol && !await confirmDlg(`${fmtDate(ini)} é feriado (${hol}). Marcar mesmo assim?`, 'Marcar mesmo assim')) return;
   }
   const rapido = m ? estadoRapido(m, { consulta: false }) : '';
-  const body = `<form class="form-grid" onsubmit="return false">
+  const body = `<form class="form-grid">
     ${rapido.includes('data-est') ? `<div class="s4 row" id="mk-rapido" style="margin-bottom:4px"><span class="muted small">Chegada:</span> ${rapido}</div>` : ''}
     ${m && cobrancaChip(m) ? `<div class="s4" style="margin-bottom:4px"><span class="muted small">Cobrança:</span>${cobrancaChip(m)}</div>` : ''}
     ${m ? `<div class="s4">${pacField('paciente_id', m.paciente_id, m.paciente_nome, 'Paciente', true)}</div>` : `<div class="s3">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
@@ -437,19 +467,14 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     <div class="s4 small muted" id="mk-info"></div>
   </form>`;
   const buttons = [];
-  if (m) buttons.push({ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => {
+  if (m) buttons.push({ label: 'Eliminar marcação', cls: 'danger', mais: true, onClick: async () => {
     if (!await confirmDlg('Eliminar definitivamente esta marcação? (Para manter histórico, altere o estado para Desmarcada.)', 'Eliminar', true)) return false;
     await DEL('marcacoes/' + m.id); toast('Marcação eliminada'); refreshCurrent();
   } });
   if (m && cobravel(m)) buttons.push({ label: cobValor(m.cobranca) ? `Cobrar ${eur(cobValor(m.cobranca))}` : 'Cobrar', onClick: () => { cobrarConsulta(m.id); } });
   if (m) buttons.push({ label: 'Abrir consulta', onClick: () => go('#/consulta/' + m.id) });
-  if (m) buttons.push({ label: 'Avisar paciente', onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
-  if (m) buttons.push({ label: 'Remarcar', onClick: () => { // escolher a nova hora diretamente na grelha (teclado/tablet)
-    AG.remarcar = m; AG.date = m.inicio.slice(0, 10);
-    if (AG.mode === 'lista') AG.mode = 'dia';
-    if (AG.mode === 'semana') AG.medicoSemana = m.medico_id; else AG.medicos?.add(m.medico_id);
-    go('#/agenda/' + AG.date);
-  } });
+  if (m) buttons.push({ label: 'Avisar paciente', mais: true, onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
+  if (m) buttons.push({ label: 'Remarcar', onClick: () => remarcarNaGrelha(m) });
   buttons.push({ label: 'Cancelar' });
   buttons.push({ label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
@@ -506,7 +531,7 @@ function refreshCurrent() { if (['agenda', 'inicio', 'paciente', 'listagens'].in
 function procurarVaga(preset = {}) {
   const lk = L(); const meds = ativos(lk.medicos); const cfg = lk.config;
   const diasAb = (cfg.agenda_dias || '1,2,3,4,5').split(',');
-  modal({ title: 'Pesquisa de vagas', size: 'lg', semAlteracoes: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Pesquisa de vagas', size: 'lg', semAlteracoes: true, body: `<form class="form-grid">
       ${fld('Médico', sel('medico_id', opts(meds, preset.medico_id || (AG.medicos && [...AG.medicos][0]))), 's2')}
       ${fld('2.º médico (opcional — ambos livres)', sel('medico2_id', opts(meds, null, { empty: '—' })), 's2')}
       ${fld('Duração (min)', inp('duracao', preset.duracao || 30, 'type="number" step="5" min="5"'))}${fld('A partir de', inp('de', isoDate(), 'type="date"'))}
@@ -553,7 +578,7 @@ function editBloqueio(b, { date, medico_id } = {}) {
     toast('Agenda bloqueada'); refreshCurrent();
   } });
   const diaTodo = fmtTime(b.inicio) === '00:00' && fmtTime(b.fim) === '23:59';
-  modal({ title: isNew ? 'Bloquear agenda' : 'Bloqueio da agenda', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: isNew ? 'Bloquear agenda' : 'Bloqueio da agenda', body: `<form class="form-grid">
     ${fld('Médico', sel('medico_id', opts(lk.medicos, b.medico_id, { empty: 'Todos (clínica fechada)', only: x => x.ativo })), 's2')}
     ${fld('Tipo', sel('tipo', optsArr(tipos, b.tipo)), 's2')}
     ${fld('De', inp('d1', b.inicio.slice(0, 10), 'type="date"'))}${fld('Hora', inp('h1', diaTodo ? '09:00' : fmtTime(b.inicio), 'type="time"'))}
@@ -597,7 +622,7 @@ function editEspera(r, paciente) {
     isNew ? await POST('t/lista_espera', f) : await PUT('t/lista_espera/' + r.id, f);
     toast('Lista de espera atualizada'); refreshCurrent();
   } });
-  modal({ title: isNew ? 'Adicionar à lista de espera' : 'Lista de espera', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: isNew ? 'Adicionar à lista de espera' : 'Lista de espera', body: `<form class="form-grid">
     <div class="s4">${pacField('paciente_id', r.paciente_id, r.paciente_nome, 'Paciente', true)}</div>
     ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: 'Qualquer', only: x => x.ativo })), 's2')}
     ${fld('Serviço', sel('servico_id', opts(lk.servicos, r.servico_id, { empty: '—', only: x => x.ativo })), 's2')}
@@ -619,7 +644,7 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
   const modelos = ativos(L().sms_modelos);
   const est = await GET('sms/estado').catch(() => ({ email: false, sms: false }));
   const mdef = modelos.find(m => m.nome === modeloNome) || modelos[0];
-  modal({ title: titulo, size: 'lg', semAlteracoes: true, semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: titulo, size: 'lg', semAlteracoes: true, semCtrlS: true, body: `<form class="form-grid">
       ${fld('Modelo', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')}${chk('c_email', 0, 'E-mail')}</div></div>
       <div class="s4 small muted">${est.sms ? 'SMS: envio automático ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas para copiar ou abrir no telemóvel.'}
@@ -630,10 +655,10 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
     const f = readForm($('form', c.body));
     const canais = [f.c_sms && 'sms', f.c_email && 'email'].filter(Boolean);
     if (!canais.length) throw new Error('Escolha SMS e/ou e-mail');
-    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${(alvo.marcacao_ids || alvo.paciente_ids || []).length} destinatário(s)?`, 'Enviar')) return false;
+    if (enviar && !await confirmDlg(`Enviar ${canais.join(' e ').replace('email', 'e-mail').toUpperCase()} para ${pl((alvo.marcacao_ids || alvo.paciente_ids || []).length, 'destinatário')}?`, 'Enviar')) return false;
     const r = await POST(enviar ? 'sms/enviar' : 'sms/preparar', { ...alvo, modelo_id: Number(f.modelo_id), canais });
     $('#sms-res', c.body).innerHTML = smsResultado(r); bindSmsResultado(c.body);
-    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${ok} enviada(s)${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
+    if (enviar) { const ok = r.filter(x => x.estado === 'enviado').length; toast(`${pl(ok, 'enviada')}${r.length - ok ? ` · ${r.length - ok} por enviar` : ''}`); }
     return false;
   }
 }

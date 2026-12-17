@@ -8,15 +8,19 @@ route('pacientes', async (view) => {
     <div class="card"><input id="pl-q" placeholder="Pesquisar por nome, NIF, telemóvel, e-mail ou n.º de processo…" style="margin-bottom:12px"><div id="pl-res"></div></div>`;
   let rows = [], lim = 500;
   const cols = [
-    { h: 'N.º', f: p => esc(p.numero) }, { h: 'Nome', f: p => `<b>${esc(p.nome)}</b>${p.ativo ? '' : ' <span class="badge">Inativo</span>'}` }, { h: 'Idade', f: p => esc(idade(p.data_nasc)) },
-    { h: 'NIF', f: p => esc(p.nif) }, { h: 'Telemóvel', f: p => esc(p.telemovel || p.telefone) }, { h: 'E-mail', f: p => esc(p.email) },
-    { h: 'Médico', f: p => esc(p.medico_nome) }, { h: 'Entidade', f: p => esc(p.entidade_nome) },
+    // telemóvel (.fichas-sm): fica o n.º, o nome e o telemóvel numa linha por paciente; o resto está na ficha
+    { h: 'N.º', cls: 'f-hora num', f: p => esc(p.numero) }, { h: 'Nome', cls: 'f-quem', f: p => `<b>${esc(p.nome)}</b>${p.ativo ? '' : ' <span class="badge">Inativo</span>'}` }, { h: 'Idade', cls: 'f-fora', f: p => esc(idade(p.data_nasc)) },
+    { h: 'NIF', cls: 'f-fora num', f: p => esc(p.nif) }, { h: 'Telemóvel', cls: 'f-est num', f: p => esc(p.telemovel || p.telefone) }, { h: 'E-mail', cls: 'f-fora', f: p => esc(p.email) },
+    { h: 'Médico', cls: 'f-fora', f: p => esc(p.medico_nome) }, { h: 'Entidade', cls: 'f-fora', f: p => esc(p.entidade_nome) },
   ];
   const load = async () => {
     rows = await GET(`pacientes?limit=${lim}&ativos=${$('#pl-inat').checked ? 0 : 1}&q=${encodeURIComponent($('#pl-q').value)}`);
-    $('#pl-res').innerHTML = `<div class="tbl-wrap">${table(rows, cols, { onClick: p => go('#/paciente/' + p.id), rowCls: p => p.ativo ? '' : 'off' })}</div>
-      <div class="row muted small" style="margin-top:6px">${rows.length} paciente(s)${rows.length >= lim ? (lim < 1000 ? ` (mostrando os primeiros ${lim}) <button class="sm" id="pl-mais">Mostrar mais</button>` : ' (máximo de 1000 — use a pesquisa para encontrar os restantes)') : ''}</div>`;
+    const q = $('#pl-q').value.trim();
+    $('#pl-res').innerHTML = !rows.length ? `<div class="empty">${q ? `Nenhum paciente com «${esc(q)}».` : 'Ainda não há pacientes.'}<div style="margin-top:8px"><button type="button" id="pl-novo">${q ? `Criar paciente «${esc(q)}»` : 'Novo paciente'}</button></div></div>`
+      : `<div class="tbl-wrap fichas-sm">${table(rows, cols, { onClick: p => go('#/paciente/' + p.id), rowCls: p => p.ativo ? '' : 'off', caption: 'Pacientes' })}</div>
+      <div class="row muted small" style="margin-top:6px">${pl(rows.length, 'paciente')}${rows.length >= lim ? (lim < 1000 ? ` (mostrando os primeiros ${lim}) <button class="sm" id="pl-mais">Mostrar mais</button>` : ' (máximo de 1000 — use a pesquisa para encontrar os restantes)') : ''}</div>`;
     const mais = $('#pl-mais'); if (mais) mais.onclick = () => { lim = Math.min(lim + 500, 1000); load(); };
+    const novo = $('#pl-novo'); if (novo) novo.onclick = () => editPaciente(null, p => go('#/paciente/' + p.id), /\d/.test(q) ? {} : { nome: q });
   };
   const reset = () => { lim = 500; load(); };
   $('#pl-q').oninput = debounce(reset); $('#pl-inat').onchange = reset;
@@ -30,35 +34,43 @@ route('pacientes', async (view) => {
 async function editPaciente(id, onSaved, prefill = {}) {
   const lk = L();
   const p = id ? await GET('t/pacientes/' + id) : { sms_ok: 1, email_ok: 1, ativo: 1, ...prefill };
-  const body = `<form class="form-grid" onsubmit="return false">
-    ${fld('Título', sel('titulo', optsArr(['', 'Sr.', 'Sra.', 'Dr.', 'Dra.', 'Eng.', 'Prof.', 'Criança'], p.titulo)))}${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}
+  const gereEnc = ['admin', 'rececao'].includes(App.user.perfil); // só a receção e o administrador ligam uma ficha a um encarregado
+  // paciente novo ao balcão ou ao telefone: à vista só o que identifica e permite contactar; o resto abre em "Mais dados" (ao editar vem aberto)
+  const body = `<form class="form-grid">
+    ${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}${fld('Data de nascimento *', inp('data_nasc', p.data_nasc, `type="date" max="${isoDate()}" ${id ? '' : 'required'}`) + (id && !p.data_nasc ? '<div class="small" style="color:var(--red)">Em falta: preencha-a.</div>' : ''))}
+    ${fld('Telemóvel', inp('telemovel', p.telemovel, 'type="tel"'))}${fld('E-mail', inp('email', p.email, 'type="email"'), 's2')}${fld('NIF', inp('nif', p.nif, 'maxlength="9" inputmode="numeric"'))}
+    <div class="s4">${chk('rgpd_consent', p.rgpd_consent, 'Consentimento RGPD assinado')} ${chk('sms_ok', p.sms_ok, 'Aceita SMS')} ${chk('email_ok', p.email_ok, 'Aceita e-mail')} ${id ? chk('ativo', p.ativo, 'Ativo') : ''}</div>
+    <details class="s4 mais-dados" ${id ? 'open' : ''}><summary>Mais dados <span class="muted">— morada, documentos, seguro, agregado, médico</span></summary><div class="form-grid">
+    ${fld('Título', sel('titulo', optsArr(['', 'Sr.', 'Sra.', 'Dr.', 'Dra.', 'Eng.', 'Prof.', 'Criança'], p.titulo)))}${fld('Género', sel('genero', optsArr([['', '—'], ['F', 'Feminino'], ['M', 'Masculino'], ['O', 'Outro']], p.genero)))}
     ${fld('N.º processo', inp('numero', p.numero, 'type="number" placeholder="automático"'))}${fld('ID externo', inp('id_externo', p.id_externo, 'placeholder="ex.: n.º no sistema antigo"'))}
-    ${fld('Data de nascimento', inp('data_nasc', p.data_nasc, 'type="date"'))}${fld('Género', sel('genero', optsArr([['', '—'], ['F', 'Feminino'], ['M', 'Masculino'], ['O', 'Outro']], p.genero)))}
-    ${fld('NIF', inp('nif', p.nif, 'maxlength="9" inputmode="numeric"'))}${fld('N.º Utente SNS', inp('sns', p.sns))}
-    ${fld('Telemóvel', inp('telemovel', p.telemovel, 'type="tel"'))}${fld('Telefone', inp('telefone', p.telefone, 'type="tel"'))}${fld('E-mail', inp('email', p.email, 'type="email"'), 's2')}
+    ${fld('Telefone', inp('telefone', p.telefone, 'type="tel"'))}${fld('N.º Utente SNS', inp('sns', p.sns))}${fld('Cartão de Cidadão', inp('cc', p.cc))}${fld('Profissão', inp('profissao', p.profissao))}
     ${fld('Morada', inp('morada', p.morada), 's2')}${fld('Código postal', inp('cod_postal', p.cod_postal, 'placeholder="0000-000"'))}${fld('Localidade', inp('localidade', p.localidade))}
-    ${fld('Cartão de Cidadão', inp('cc', p.cc))}${fld('Profissão', inp('profissao', p.profissao))}
     ${fld('Nacionalidade', inp('nacionalidade', p.nacionalidade ?? (id ? '' : 'Portuguesa'), 'list="dl-nac"'))}${fld('Idioma', sel('idioma', optsArr([['', '—'], ['PT', 'Português'], ['EN', 'Inglês'], ['FR', 'Francês'], ['ES', 'Espanhol'], ['DE', 'Alemão'], ['IT', 'Italiano']], p.idioma)))}
     ${fld('Contacto de emergência (nome)', inp('contacto_emergencia', p.contacto_emergencia))}${fld('Telefone de emergência', inp('telefone_emergencia', p.telefone_emergencia, 'type="tel"'))}
     <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar — titular (deixe vazio se for o titular)')}</div>
+    ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor) — na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
     <datalist id="dl-nac">${['Portuguesa', 'Brasileira', 'Angolana', 'Cabo-verdiana', 'Espanhola', 'Francesa', 'Inglesa', 'Ucraniana', 'Romena'].map(n => `<option value="${n}">`).join('')}</datalist>
     ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}
     ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
     ${fld('Razão da 1.ª visita', sel('razao_visita_id', opts(lk.razoes, p.razao_visita_id, { empty: '—', label: 'descricao', only: x => x.ativo })), 's2')}
     ${fld('Observações', txt('notas', p.notas), 's4')}
-    <div class="s4">${chk('rgpd_consent', p.rgpd_consent, 'Consentimento RGPD assinado')} ${chk('sms_ok', p.sms_ok, 'Aceita SMS')} ${chk('email_ok', p.email_ok, 'Aceita e-mail')} ${id ? chk('ativo', p.ativo, 'Ativo') : ''}</div>
+    </div></details>
   </form>`;
   modal({ title: id ? 'Editar paciente' : 'Novo paciente', size: 'lg', body, buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (!f.nome.trim()) throw new Error('O nome é obrigatório');
+    if (!id && !f.data_nasc) throw new Error('A data de nascimento é obrigatória');
     if (f.rgpd_consent && !p.rgpd_consent) f.rgpd_data = isoDate();
-    for (const k of ['entidade_id', 'medico_id', 'razao_visita_id', 'agregado_id']) f[k] = f[k] ? Number(f[k]) : null;
+    for (const k of ['entidade_id', 'medico_id', 'razao_visita_id', 'agregado_id', ...(gereEnc ? ['responsavel_id'] : [])]) f[k] = f[k] ? Number(f[k]) : null;
     const r = id ? await PUT('t/pacientes/' + id, f) : await POST('t/pacientes', f);
     toast('Paciente guardado'); onSaved && onSaved(r);
   } }], onOpen: async c => {
     const form = $('form', c.body);
     bindPacField(form, 'agregado_id');
-    if (p.agregado_id) { const t = await GET('t/pacientes/' + p.agregado_id).catch(() => null); if (t) $('[data-pac="agregado_id"]', form).value = t.nome; }
+    for (const k of ['agregado_id', ...(gereEnc ? ['responsavel_id'] : [])]) {
+      if (k !== 'agregado_id') bindPacField(form, k);
+      if (p[k]) { const t = await GET('t/pacientes/' + p[k]).catch(() => null); if (t) $(`[data-pac="${k}"]`, form).value = t.nome; }
+    }
   } });
 }
 
@@ -82,7 +94,18 @@ function escolherFoto(pid) {
 
 // ---------- ficha do paciente ----------
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
-  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros']];
+  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
+
+// os separadores de todos os dias ficam à vista; os de uso raro vão para "Mais" (o que estiver aberto aparece no próprio botão)
+const FICHA_RAROS = ['perio', 'anamnese', 'proteses', 'anexos', 'contactos'];
+function fichaTabs(id, tab, p) {
+  if (!FICHA_TABS.some(([k]) => k === tab)) tab = 'resumo';
+  const tabs = FICHA_TABS.filter(([k]) => (k !== 'contactos' || podeComercial()) && (k !== 'cheques' || tab === 'cheques' || p.cheques?.total || p.cheques?.elegivel));
+  const a = ([k, l], menu) => `<a href="#/paciente/${id}/${k}" class="${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''} ${menu ? 'role="menuitem"' : ''}>${l}</a>`;
+  const raros = tabs.filter(([k]) => FICHA_RAROS.includes(k)), aberto = raros.find(([k]) => k === tab);
+  return `<nav class="tabs cfg-nav" aria-label="Secções da ficha">${tabs.filter(([k]) => !FICHA_RAROS.includes(k)).map(t => a(t)).join('')}
+    ${raros.length ? `<details class="mais${aberto ? ' active' : ''}"><summary>${aberto ? esc(aberto[1]) : 'Mais'}</summary><div class="mais-menu" role="menu">${raros.map(t => a(t, true)).join('')}</div></details>` : ''}</nav>`;
+}
 
 route('paciente', async (view, [id, tab = 'resumo']) => {
   const p = await GET(`pacientes/${id}/resumo`);
@@ -99,13 +122,14 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
       ${p.saldo.saldo > 0 ? `<button type="button" id="pf-saldo" class="ghost right" title="Receber pagamento" aria-label="Saldo em dívida ${eur(p.saldo.saldo)}: receber pagamento">` : '<div class="right">'}<div class="muted small">Saldo</div><div class="bold ${p.saldo.saldo > 0 ? 'danger' : 'ok'}" style="font-size:1.2rem">${eur(p.saldo.saldo)}</div>${p.saldo.saldo > 0 ? '</button>' : '</div>'}
       <div class="row" style="flex-wrap:nowrap"><button id="pf-edit">Editar</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
-          <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button></div></details></div>
+          <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button>${p.foto ? '<button role="menuitem" id="pf-foto-rm">Remover foto</button>' : ''}</div></details></div>
     </div>
-    ${alertasHtml(p)}
+    ${alertasHtml(p)}<div id="pf-portal"></div>
+    ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}" style="margin:10px 0 0">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
     ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
   </div>
-  ${secTabs(FICHA_TABS.map(([k, l]) => [`#/paciente/${id}/${k}`, l]), `#/paciente/${id}/${FICHA_TABS.some(([k]) => k === tab) ? tab : 'resumo'}`)}
+  ${fichaTabs(id, tab, p)}
   <div id="pf-body"></div>`;
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
   $('#pf-edit').onclick = () => editPaciente(p.id, () => render());
@@ -114,10 +138,12 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   $('#pf-esp').onclick = () => editEspera(null, { id: p.id, nome: p.nome });
   $('#pf-foto').onclick = () => escolherFoto(p.id);
   $('#pf-print').onclick = () => imprimirFicha(p);
+  if ($('#pf-foto-rm')) $('#pf-foto-rm').onclick = () => act(async () => { await PUT('t/pacientes/' + p.id, { foto: null }); render(); }, 'Foto removida');
+  portalNaFicha(p);
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, proteses: tabProtesesPac, anexos: tabAnexos };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -128,7 +154,7 @@ function atribuirMedicos(p) {
       <button type="button" class="ghost sm" data-ret="${a.medico_id}" aria-label="Retirar ${esc(a.nome)}">Retirar</button></li>`).join('') : '<li class="muted">Nenhum médico atribuído</li>'; };
   modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou && location.hash.startsWith('#/paciente/' + p.id)) render(); }, // já saiu da ficha: não redesenhar
     body: `<ul id="am-lista" class="plain" style="list-style:none;padding:0;margin:0 0 12px"></ul>
-      <form class="form-grid" onsubmit="return false">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      <form class="form-grid">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
       ${fld('Motivo (opcional)', inp('motivo', '', 'maxlength="100" placeholder="ex.: Ortodontia, Implante 36"'), 's2')}</form>`,
     buttons: [{ label: 'Fechar' }, { label: 'Atribuir', cls: 'primary', onClick: async c => {
       const f = readForm($('form', c.body));
@@ -153,15 +179,18 @@ async function tabResumo(el, p) {
     <div class="card"><h2 style="font-size:.92rem">Contactos</h2>
       <div>${morada || '<span class="muted">Sem morada</span>'}</div>
       <dl class="kv" style="margin-top:8px"><dt>Telemóvel</dt><dd class="num">${esc(p.telemovel || '—')}</dd>${p.telefone ? `<dt>Telefone</dt><dd class="num">${esc(p.telefone)}</dd>` : ''}<dt>E-mail</dt><dd>${esc(p.email || '—')}</dd></dl>
-      <div class="muted small" style="margin-top:8px">SNS: ${esc(p.sns || '—')} · CC: ${esc(p.cc || '—')}<br>Profissão: ${esc(p.profissao || '—')}</div>
-      <div class="muted small" style="margin-top:8px">Médico: ${esc(p.medico_nome || '—')}<br>1.ª visita: ${esc(p.razao_nome || '—')}<br>Criado em ${fmtDate(p.criado_em)}${p.alterado_em ? `<br>Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}` : ''}</div>
+      ${p.sns || p.cc || p.profissao ? `<div class="muted small" style="margin-top:8px">${[p.sns && 'SNS: ' + esc(p.sns), p.cc && 'CC: ' + esc(p.cc), p.profissao && 'Profissão: ' + esc(p.profissao)].filter(Boolean).join(' · ')}</div>` : ''}
+      <div class="muted small" style="margin-top:8px">${[p.medico_nome && `Médico: ${esc(p.medico_nome)}`, p.razao_nome && `1.ª visita: ${esc(p.razao_nome)}`, p.origem && `Chegou por: ${esc(p.origem)}`, `Criado em ${fmtDate(p.criado_em)}`,
+        p.alterado_em && `Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}`].filter(Boolean).join('<br>')}</div>
       ${p.contacto_emergencia || p.telefone_emergencia ? `<div style="margin-top:8px"><span class="danger bold">Emergência:</span> ${esc(p.contacto_emergencia || '')} ${esc(p.telefone_emergencia || '')}</div>` : ''}
       ${p.nacionalidade || p.idioma ? `<div class="muted small" style="margin-top:4px">${esc(p.nacionalidade || '')}${p.idioma ? ' · idioma ' + esc(p.idioma) : ''}</div>` : ''}
       ${p.agregado.length || p.titular_nome ? `<h2 style="font-size:.92rem;margin-top:14px">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}
         ${p.agregado.map(m => `<div><a href="#/paciente/${m.id}">${esc(m.nome)}</a> <span class="muted small">${m.id === p.agregado_id ? '(titular)' : ''}${m.data_nasc ? ' ' + idade(m.data_nasc) + ' anos' : ''}</span></div>`).join('')}` : ''}
       ${p.notas ? `<div class="alert info" style="margin-top:10px">${esc(p.notas)}</div>` : ''}</div>
     <div class="card"><h2 style="font-size:.92rem">Consultas</h2>
-      <div><span class="muted">Próxima:</span> ${p.proxima ? `<b>${fmtDT(p.proxima.inicio)}</b> · ${esc(p.proxima.medico_nome)}<br><span class="small">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</span>` : '—'}</div>
+      <div><span class="muted">Próxima:</span> ${p.proxima ? `<a href="#" id="pf-prox" title="Abrir a marcação"><b>${fmtDT(p.proxima.inicio)}</b></a> · ${esc(p.proxima.medico_nome)}<br><span class="small">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</span>
+        ${p.proxima.nao_atribuido ? '' : '<div class="row" style="margin-top:6px"><button type="button" class="sm" id="pf-remarcar">Remarcar</button></div>'}`
+        : '<span class="muted">sem consulta marcada</span> <button type="button" class="sm" id="pf-marcar" style="margin-left:6px">Marcar</button>'}</div>
       <div style="margin-top:10px"><span class="muted">Última:</span> ${p.ultima ? `${fmtDT(p.ultima.inicio)} · ${esc(p.ultima.medico_nome)} · ${esc(p.ultima.estado_nome)}` : '—'}</div>
       <h2 style="font-size:.92rem;margin-top:16px">Financeiro</h2>
       <div class="grid g3 small"><div><div class="muted">Faturado</div><b>${eur(p.saldo.faturado)}</b></div><div><div class="muted">Pago</div><b>${eur(p.saldo.pago)}</b></div>
@@ -176,12 +205,16 @@ async function tabResumo(el, p) {
         + `<div class="row between" style="margin-top:6px"><b>Por fazer${plan.length > 8 ? ` (${plan.length})` : ''}</b><b class="danger">${eur(plan.reduce((s, t) => s + liqTrat(t), 0))}</b></div>` : '<div class="muted">Sem tratamentos planeados</div>'}
     </div></div>
     <div class="card"><h2 style="font-size:.92rem">Últimas notas clínicas</h2>${notas.slice(0, 5).map(n => `<div style="padding:6px 0;border-bottom:1px solid var(--line2)"><div class="muted small">${fmtDT(n.data.replace(' ', 'T'))} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="muted">Sem notas</div>'}</div>`;
+  // telefone a tocar: da ficha vê-se a próxima consulta e remarca-se sem passar por outro ecrã
+  if ($('#pf-prox')) $('#pf-prox').onclick = e => { e.preventDefault(); openMarcacao({ id: p.proxima.id }); };
+  if ($('#pf-remarcar')) $('#pf-remarcar').onclick = () => remarcarNaGrelha(p.proxima);
+  if ($('#pf-marcar')) $('#pf-marcar').onclick = () => novaMarcacao();
 }
 
 // ---------- anamnese ----------
 async function tabAnamnese(el, p) {
   const a = p.anamnese || {};
-  el.innerHTML = `<div class="card"><form class="form-grid" onsubmit="return false">
+  el.innerHTML = `<div class="card"><form class="form-grid">
     ${fld('Alergias', txt('alergias', a.alergias, 'placeholder="Ex.: penicilina, látex, anestésicos…"'), 's2')}
     ${fld('Doenças / antecedentes', txt('doencas', a.doencas), 's2')}
     ${fld('Medicação habitual', txt('medicacao', a.medicacao), 's2')}
@@ -215,9 +248,11 @@ async function tabNotas(el, p) {
 
 // ---------- marcações do paciente ----------
 async function tabMarcacoes(el, p) {
+  const vazio = '<div class="empty">Ainda não tem marcações.<div style="margin-top:8px"><button type="button" data-acao="nova-marcacao">Nova marcação</button></div></div>';
   const ms = await GET(`pacientes/${p.id}/marcacoes`);
   const faltas = ms.filter(m => m.estado_categoria === 'FALTAS').length;
-  el.innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${ms.length} marcações · ${faltas} falta(s)</div>${table(ms, [
+  if (!ms.length) { el.innerHTML = `<div class="card">${vazio}</div>`; return; }
+  el.innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${pl(ms.length, 'marcação', 'marcações')} · ${pl(faltas, 'falta')}</div>${table(ms, [
     { h: 'Data', f: m => `<b>${fmtDT(m.inicio)}</b>` }, { h: 'Médico', f: m => esc(m.medico_nome) }, { h: 'Serviço', f: m => esc(m.servico_nome) },
     { h: 'Gabinete', f: m => esc(m.gabinete_nome) }, { h: 'Estado', f: m => `<span class="dot" style="background:${esc(m.estado_cor)}"></span>${esc(m.estado_nome)}` }, { h: 'Notas', f: m => esc(m.notas) },
     { h: '', cls: 'right', f: m => `<a class="btn sm" href="#/consulta/${m.id}">Abrir consulta</a>` },
@@ -257,13 +292,13 @@ async function tabTratamentos(el, p) {
       </span>
       <div class="spacer"></div><button class="primary" id="tr-new">Novo tratamento</button>
     </div>
-    <div class="tbl-wrap">${table(vis, [
-      { h: '', f: t => `<input type="checkbox" data-sel="${t.id}" ${st.sel.has(t.id) ? 'checked' : ''} aria-label="Selecionar">` },
-      { h: 'Data', cls: 'nowrap', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap', f: t => `<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
-      { h: 'Tratamento', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap', f: t => esc(t.medico_nome) },
-      { h: 'Estado', cls: 'nowrap', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
-      { h: 'Valor', cls: 'right nowrap', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
-      { h: '', cls: 'right nowrap', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
+    <div class="tbl-wrap fichas-sm fichas-linhas">${table(vis, [
+      { h: '', cls: 'f-sel', f: t => `<input type="checkbox" data-sel="${t.id}" ${st.sel.has(t.id) ? 'checked' : ''} aria-label="Selecionar ${esc(t.descricao)}">` },
+      { h: 'Data', cls: 'nowrap f-meta f-ini', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap f-meta', f: t => `${t.dente ? '<span class="f-rot">dente </span>' : ''}<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
+      { h: 'Tratamento', cls: 'f-quem', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap f-meta', f: t => esc(t.medico_nome) },
+      { h: 'Estado', cls: 'nowrap f-est', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
+      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
+      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
     ], { empty: st.filtro === 'todos' ? 'Sem tratamentos registados' : 'Nenhum tratamento neste estado', rowCls: t => 'row-' + t._e })}</div>
     <div class="row" style="margin-top:8px">
       <button class="sm ghost" id="tr-all">${todosSel() ? 'Desmarcar todos' : 'Selecionar todos'}</button>
@@ -330,8 +365,12 @@ async function tabTratamentos(el, p) {
 function editTratamento(t, p, onSaved) {
   const lk = L(); t = t || { estado: 'planeado', data: isoDate(), medico_id: App.user.medico_id || p.medico_id };
   const ent = byId(lk.entidades, p.entidade_id);
-  const faturado = !!t.documento_id; // o servidor só aceita alterar as notas de um tratamento faturado
-  modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid" onsubmit="return false">
+  const noSns = ['faturado', 'pago'].includes(t.cheque_estado); // cheque-dentista já faturado: o ato fica como está
+  const faturado = !!t.documento_id || noSns; // o servidor só aceita alterar as notas de um tratamento faturado
+  // "Pago por": o paciente ou um cheque-dentista ativo dele (o ato deixa de ficar por cobrar ao paciente)
+  const chqs = t.documento_id || t.oferta_motivo ? [] : (p.cheques?.ativos || []).map(c => [String(c.id), `Cheque-dentista n.º ${c.numero}`]);
+  if (t.cheque_id && !chqs.some(c => c[0] === String(t.cheque_id))) chqs.push([String(t.cheque_id), `Cheque-dentista n.º ${t.cheque_numero}`]);
+  modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid">
     ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição', inp('descricao', t.descricao), 's4')}
     ${fld('Dente(s)', inp('dente', t.dente, 'placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}
@@ -339,7 +378,8 @@ function editTratamento(t, p, onSaved) {
     ${fld('Médico', sel('medico_id', opts(lk.medicos, t.medico_id, { only: x => x.ativo })), 's2')}
     ${fld('Preço (€)', inp('preco', t.preco ?? '', 'type="number" step="0.01"'))}${fld('Desconto %', inp('desconto_pct', t.desconto_pct ?? ent?.desconto_pct ?? 0, 'type="number" step="0.01"'))}
     ${fld('IVA', sel('iva_id', ivaOpts(ivaFix({ ...t }).iva_id)))}${fld('Notas', inp('notas', t.notas), 's3')}
-    ${faturado ? `<div class="s4 muted small">Faturado${t.documento_numero ? ' em ' + esc(t.documento_numero) : ''}: só as notas podem ser alteradas.</div>` : ''}
+    ${chqs.length ? fld('Pago por', sel('cheque_id', optsArr([['', 'Paciente'], ...chqs], String(t.cheque_id || ''))), 's2') : ''}
+    ${faturado ? `<div class="s4 muted small">${noSns ? `Faturado ao SNS pelo cheque-dentista n.º ${esc(t.cheque_numero)}` : `Faturado${t.documento_numero ? ' em ' + esc(t.documento_numero) : ''}`}: só as notas podem ser alteradas.</div>` : ''}
   </form>`, buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (faturado) { await PUT('t/tratamentos/' + t.id, { notas: f.notas }); toast('Tratamento guardado'); return onSaved(); }
@@ -347,7 +387,12 @@ function editTratamento(t, p, onSaved) {
     f.paciente_id = p.id; f.servico_id = f.servico_id ? Number(f.servico_id) : null; f.medico_id = Number(f.medico_id);
     f.iva_id = Number(f.iva_id); f.iva = byId(L().ivas, f.iva_id)?.taxa ?? 0;
     f.faces = (f.faces || '').toUpperCase().replace(/[^OVLMDP]/g, '').replace(/P/g, 'L');
-    t.id ? await PUT('t/tratamentos/' + t.id, f) : await POST('t/tratamentos', f);
+    const novoChq = f.cheque_id ? Number(f.cheque_id) : null, antes = t.cheque_id || null; delete f.cheque_id;
+    const tid = t.id ? (await PUT('t/tratamentos/' + t.id, f), t.id) : (await POST('t/tratamentos', f)).id;
+    if (chqs.length && novoChq !== antes) { // primeiro sai do cheque antigo, depois entra no novo
+      if (antes) await POST(`cheques/${antes}/atos`, { desligar: [tid] });
+      if (novoChq) await POST(`cheques/${novoChq}/atos`, { ligar: [tid] });
+    }
     toast('Tratamento guardado'); onSaved();
   } }], onOpen: c => {
     const form = $('form', c.body);

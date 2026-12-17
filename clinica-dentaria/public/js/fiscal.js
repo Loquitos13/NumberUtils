@@ -179,7 +179,7 @@ async function fiscalSection(body) {
     $('#fc-novaserie').onclick = () => {
       const tem = t => ativas.some(s => s.tipo_doc === t && s.ambiente === 'producao' && s.tipo_serie !== 'F');
       const ano = seriesAnoNovo(series)?.ano || new Date().getFullYear(); // em dezembro, com as séries deste ano feitas, propõe as do ano seguinte
-      modal({ title: 'Nova série de produção', size: 'sm', body: `<form onsubmit="return false">
+      modal({ title: 'Nova série de produção', size: 'sm', body: `<form>
         ${emProd() ? `<label class="check"><input type="checkbox" name="formacao" id="fc-serie-f" aria-describedby="fc-serie-f-nota"> Série de formação</label>
           <p class="muted small" id="fc-serie-f-nota" style="margin:0 0 8px">Para os documentos de treino do modo de formação. Comunica-se à AT como série de formação e também precisa de código.</p>` : ''}
         ${fld('Identificador *', inp('identificador', ano, 'required maxlength="35"') + '<div class="muted small">Normalmente o ano. Não pode repetir um identificador já usado.</div>')}

@@ -87,7 +87,7 @@ test('primeiro acesso: entra com ADMIN_PASSWORD e é obrigado a mudar a palavra-
   cookie = l.cookie;
   assert.equal((await api('GET', 'lookups')).status, 403);
   await ok('POST', 'password', { atual: 'palavra-do-alojamento', nova: 'uma-palavra-nova-1' });
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente Remoto' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Remoto' })).id;
   assert.ok(pid);
 });
 

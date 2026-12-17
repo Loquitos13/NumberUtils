@@ -3,6 +3,7 @@
 // Decide o documento (FR / FT + RG / FT / nenhum) e chama FISCAL.emitir dentro de uma transação; a emissão em si é do núcleo fiscal.
 const D = require('./db');
 const FISCAL = require('./fiscal');
+const CHEQUE = require('./cheque');
 const { all, get, run } = D;
 const { r2 } = FISCAL;
 
@@ -42,7 +43,7 @@ const SQL_T = `SELECT t.*, s.nome sv_nome, s.preco sv_preco, s.iva sv_iva, s.iva
   COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) doc_nc
   FROM tratamentos t JOIN pacientes p ON p.id=t.paciente_id LEFT JOIN entidades e ON e.id=p.entidade_id LEFT JOIN servicos s ON s.id=t.servico_id
   LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' AND d.formacao=0`;
-const porCobrar = t => !t.doc_id && !t.oferta_motivo;
+const porCobrar = t => !t.doc_id && !t.oferta_motivo && !t.cheque_id; // o ato pelo cheque-dentista é pago pelo SNS: nunca fica por cobrar ao paciente
 const pendente = (t, de = desde()) => porCobrar(t) && (!t.data || t.data >= de); // os atos anteriores a cobranca_desde cobram-se se se quiser, mas não ficam pendentes
 const emDivida = t => t.doc_id ? r2(t.doc_total - t.doc_pago - t.doc_nc) : 0;
 
@@ -80,8 +81,10 @@ function estadoDe(m, feitos, de = desde()) {
   if (feitos.some(t => pendente(t, de))) return 'por_cobrar';
   if (!feitos.length) return m.sem_cobranca ? 'sem_cobranca' : m.fecho_clinico && String(m.inicio || '9') >= de ? 'por_cobrar' : 'sem_atos';
   if (feitos.some(porCobrar)) return 'sem_atos'; // só atos anteriores a cobranca_desde: nem pendente nem cobrada
-  if (feitos.every(t => t.oferta_motivo)) return 'oferta';
-  return feitos.some(t => emDivida(t) > 0.004) ? 'parcial' : 'cobrada';
+  const doPaciente = feitos.filter(t => !t.cheque_id);
+  if (!doPaciente.length) return 'cheque'; // tudo pelo cheque-dentista
+  if (doPaciente.every(t => t.oferta_motivo)) return 'oferta';
+  return doPaciente.some(t => emDivida(t) > 0.004) ? 'parcial' : 'cobrada';
 }
 // junta a cada marcação { cobranca: { estado, valor, a_pagar } } (valor: o que falta cobrar; a_pagar: depois de abatidos os adiantamentos do
 // paciente) — agenda, Início, consulta. Duas consultas à base para a lista toda (atos; saldos de adiantamento), nunca uma por marcação.
@@ -234,7 +237,7 @@ function ver(alvo) {
     if (meds.length === 1 && meds[0]) Object.assign(m, { medico_id: meds[0], medico_nome: nesta.find(t => t.medico_id === meds[0]).medico_nome });
   }
   // por cobrar nesta consulta (as ofertas ainda sem documento aparecem marcadas: podem ser desfeitas)
-  let linhas = nesta.filter(t => !t.doc_id).map(linhaDe);
+  let linhas = nesta.filter(t => !t.doc_id && !t.cheque_id).map(linhaDe);
   if (!nesta.length && !m.sem_cobranca && m.servico_id) linhas = [proposta(m.servico_id, m.paciente_id)].filter(Boolean);
   const pagas = linhas.filter(l => !l.oferta_motivo);
   const total = r2(pagas.reduce((a, l) => a + l.total, 0));
@@ -248,6 +251,8 @@ function ver(alvo) {
     adiantamentos,
     // atos do paciente feitos noutras alturas e ainda por faturar: a janela deixa juntá-los
     outros: feitos.filter(t => !nesta.includes(t) && porCobrar(t)).map(linhaDe),
+    // cheques-dentista que o paciente pode usar hoje: a janela oferece "Cheque-dentista" a quem paga
+    cheques: get('SELECT 1 FROM cheques_dentista WHERE paciente_id=? LIMIT 1', m.paciente_id) ? CHEQUE.ativosDe(m.paciente_id).map(({ id, numero, valor, validade, estado, n_feitos }) => ({ id, numero, valor, validade, estado, n_feitos })) : [],
     documentos: [...docs.values()], sem_cobranca: m.sem_cobranca || null, oferta_modo: cfg.oferta_modo || 'registo' };
 }
 
@@ -314,6 +319,7 @@ function cobrar(alvo, b, user) {
     });
     const cfg = D.getConfig();
     const ofertas = linhas.filter(l => l.oferta_motivo);
+    if (b.cheque_id) return comCheque(b, linhas, ofertas, { mid, pid, onde, alvo }, user);
     const { faturar, abates } = abater(linhas.filter(l => !l.oferta_motivo), saldosAdiantamento(pid));
     const total = r2(faturar.reduce((a, l) => a + l.total, 0));
     const pags = (Array.isArray(b.pagamentos) ? b.pagamentos : []).filter(p => p && Number(p.valor));
@@ -372,6 +378,20 @@ function cobrar(alvo, b, user) {
   });
 }
 
+// Cobrar com cheque-dentista { cheque_id, cheque_concluir? }: o paciente paga 0 e não leva documento; os atos ficam ligados ao cheque e, com o
+// tratamento concluído (por omissão), sai a fatura do cheque à entidade pagadora (cheque.js). As ofertas marcadas ficam como oferta.
+function comCheque(b, linhas, ofertas, { mid, pid, onde, alvo }, user) {
+  if ((Array.isArray(b.pagamentos) ? b.pagamentos : []).some(p => p && Number(p.valor))) throw erro(400, 'Com cheque-dentista o paciente não paga nada: retire os pagamentos.');
+  if (user.formacao) throw erro(409, 'A cobrança com cheque-dentista não se faz em modo de formação.');
+  const pelos = linhas.filter(l => !l.oferta_motivo);
+  if (!pelos.length) throw erro(400, 'Não há atos para o cheque-dentista: todos estão marcados como oferta.');
+  for (const l of ofertas) run("UPDATE tratamentos SET oferta_motivo=?, oferta_por=?, oferta_em=substr(agora(),1,16) WHERE id=?", l.oferta_motivo, user.id, l.tratamento_id);
+  if (ofertas.length) D.log(user.id, 'oferta', `${onde} ${ofertas.map(l => `${l.descricao} (${l.oferta_motivo})`).join('; ')}`.slice(0, 300));
+  const r = CHEQUE.cobrar(Number(b.cheque_id), pelos.map(l => l.tratamento_id), b.cheque_concluir !== false, b, user);
+  if (r.cheque.paciente_id !== pid) throw erro(400, 'O cheque-dentista não é deste paciente');
+  return { estado: mid ? concluir(mid, user) : ver(alvo).estado, documentos: r.documento ? [r.documento] : [], cheque: r.cheque };
+}
+
 // ---------- terceiros pagadores: a parte da entidade, faturada de uma vez ----------
 // Atos com comparticipação ainda por faturar à entidade: o registo vale enquanto o ato estiver ligado à fatura do paciente que o gerou (não
 // anulada) e não houver fatura à entidade, não anulada, com esse ato. Paciente só pelo n.º de processo (privacidade; guia, pergunta 24).
@@ -424,7 +444,7 @@ function aoMudarEstado(m, estadoId) {
 // com os dias úteis decorridos; `atraso` a partir do 5.º dia útil (art. 36.º n.º 1 do CIVA)
 function pendentes(user) {
   const de = desde(); // o que é anterior à cobrança obrigatória não é pendência
-  const params = [de], where = S.soMeus(user, 't.paciente_id', ["t.estado='realizado'", 'd.id IS NULL', 't.oferta_motivo IS NULL', '(t.data IS NULL OR t.data >= ?)'], params);
+  const params = [de], where = S.soMeus(user, 't.paciente_id', ["t.estado='realizado'", 'd.id IS NULL', 't.oferta_motivo IS NULL', 't.cheque_id IS NULL', '(t.data IS NULL OR t.data >= ?)'], params);
   const grupos = new Map();
   for (const t of all(`${SQL_T} WHERE ${where.join(' AND ')} ORDER BY t.data, t.id`, ...params)) {
     const k = t.marcacao_id ? 'm' + t.marcacao_id : `p${t.paciente_id}|${t.data}`;

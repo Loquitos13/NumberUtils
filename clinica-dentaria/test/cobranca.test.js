@@ -30,7 +30,7 @@ let MED, MED2, MEDC, SV, SV23, CONCL, EMCONS, hora = 0;
 const comissoes = async pid => { const nome = (await ok('GET', `t/pacientes/${pid}`)).nome; return (await ok('GET', `listagens/comissoes?de=${HOJE}&ate=${HOJE}`)).rows.filter(x => x.paciente_nome === nome).map(x => [x.descricao, x.valor, x.comissao]); };
 // consulta de hoje para um paciente novo, com os atos feitos indicados (preços)
 async function consulta({ precos = [], entidade_id, nif, servico_id = null, nome = 'Paciente', medico_id = MED } = {}) {
-  const pid = (await ok('POST', 't/pacientes', { nome: `${nome} ${hora}`, entidade_id, nif })).id;
+  const pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: `${nome} ${hora}`, entidade_id, nif })).id;
   const h = String(hora % 24).padStart(2, '0'), min = String(Math.floor(hora / 24) * 5).padStart(2, '0'); hora++;
   const mid = (await ok('POST', 'marcacoes', { paciente_id: pid, medico_id, servico_id, inicio: `${HOJE}T${h}:${min}`, fim: `${HOJE}T${h}:${min}`.replace(/:(\d\d)$/, (_, x) => ':' + String(Number(x) + 4).padStart(2, '0')), forcar: true })).id;
   const ts = [];
@@ -216,7 +216,7 @@ test('dias úteis: fins de semana e feriados não contam', () => {
 });
 
 test('pendentes: ato feito há semanas aparece em atraso (≥ 5.º dia útil), com os feriados da clínica', async () => {
-  const pid = (await ok('POST', 't/pacientes', { nome: 'Atrasado' })).id;
+  const pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Atrasado' })).id;
   const ha = n => iso(new Date(Date.now() - n * 864e5));
   await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Ato antigo', preco: 70, iva: 0, estado: 'realizado', data: ha(30) });
   // L13: a cobrança é obrigatória desde o 1.º arranque (config cobranca_desde = hoje); o que é anterior não é pendência
@@ -234,7 +234,7 @@ test('pendentes: ato feito há semanas aparece em atraso (≥ 5.º dia útil), c
 });
 
 test('cobranca_desde: consulta antiga com atos sem documento não fica "por cobrar" nem impede concluir; a de hoje fica', async () => {
-  const pid = (await ok('POST', 't/pacientes', { nome: 'Antigo' })).id;
+  const pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Antigo' })).id;
   const dia = iso(new Date(Date.now() - 90 * 864e5)); // anterior aos 60 dias do teste de cima
   const mid = (await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: MED, inicio: `${dia}T10:00`, fim: `${dia}T10:30`, forcar: true })).id;
   await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Ato de há 3 meses', preco: 70, iva: 0, estado: 'realizado', data: dia, marcacao_id: mid });

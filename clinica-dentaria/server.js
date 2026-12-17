@@ -2,6 +2,7 @@
 // Servidor HTTP da aplicação (sem dependências externas)
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -17,7 +18,9 @@ const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
+const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
+const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -82,8 +85,10 @@ function currentUser(req) {
   if (req.utilizador !== undefined) return req.utilizador; // já se leu neste pedido (cada leitura é uma ida à base de dados)
   return (req.utilizador = lerUtilizador(req));
 }
+// na tabela sessions fica só o resumo SHA-256 do token do cookie: quem ler a base de dados (ou uma cópia) não fica com sessões utilizáveis
+const sidDe = req => { const t = parseCookies(req).sid; return t ? crypto.createHash('sha256').update(String(t)).digest('hex') : ''; };
 function lerUtilizador(req) {
-  const t = parseCookies(req).sid;
+  const t = sidDe(req);
   if (!t) return null;
   // formacao: modo de formação desta sessão (só o admin liga); vive na linha da sessão, igual para todas as instâncias, e acaba com ela
   const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw, COALESCE(s.formacao, 0) formacao FROM sessions s JOIN users u ON u.id = s.user_id
@@ -108,7 +113,7 @@ function exigirPaciente(u, pid) {
     throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
 }
 // rota/:id → tabela de onde se tira o paciente
-const DONO = { marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const DONO = { cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
 const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
 // o único leitor de listas de ids do corpo: quem verifica e quem usa leem o mesmo (um texto "12" não passa a ser os ids 1 e 2)
 const lista = v => Array.isArray(v) ? v : [];
@@ -160,8 +165,8 @@ const TABLES = {
   armazens: { cols: ['nome', 'ativo'], admin: true, order: 'id' },
   produtos: { cols: ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor', 'ativo'], admin: false, order: 'nome' },
   sms_modelos: { cols: ['nome', 'assunto', 'texto', 'ativo'], admin: true, order: 'nome' },
-  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo',
-    'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id'], order: 'nome' },
+  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo', 'origem',
+    'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id', 'responsavel_id'], order: 'nome' },
   tratamentos: { cols: ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'iva', 'iva_id', 'notas', 'orcamento_id', 'marcacao_id'], order: 'data DESC, id DESC' },
   dentes_condicoes: { cols: ['paciente_id', 'dente', 'condicao', 'faces', 'notas', 'data'], order: 'dente' },
   notas_clinicas: { cols: ['paciente_id', 'medico_id', 'data', 'texto'], order: 'data DESC, id DESC' },
@@ -173,6 +178,21 @@ const TABLES = {
   anexos: { cols: ['categoria', 'descricao', 'dente', 'data'], filtros: ['paciente_id'], order: 'data DESC, id DESC' },
   movimentos_stock: { cols: ['produto_id', 'armazem_id', 'tipo', 'qtd', 'lote', 'validade', 'data', 'motivo'], order: 'data DESC, id DESC' },
 };
+
+// pacientes.foto: a imagem reduzida que a ficha grava (data:…) ou o valor que já lá está (o endereço interno da fotografia carregada pelo
+// paciente). Um endereço qualquer punha o browser de quem abre a ficha a pedir a imagem a um servidor de fora.
+function validarFoto(o, id) {
+  if (o.foto == null) return;
+  if (id && o.foto === get('SELECT foto FROM pacientes WHERE id=?', id)?.foto) return;
+  if (typeof o.foto !== 'string' || o.foto.length > 500e3 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(o.foto)) throw new HttpError(400, 'Fotografia inválida: escolha uma imagem (JPEG, PNG ou WebP)');
+}
+
+// colunas que só o administrador lê: a comissão e o NIF de cada médico (os ecrãs dos outros perfis só precisam do nome, cor e especialidade)
+const RESERVADAS = { medicos: ['comissao_pct', 'nif'] };
+function semReservados(table, row, user) {
+  if (row && RESERVADAS[table] && !isAdmin(user)) for (const c of RESERVADAS[table]) delete row[c];
+  return row;
+}
 
 function pick(body, cols) {
   const o = {};
@@ -201,15 +221,20 @@ function crud(method, table, id, query, body, user) {
   const def = Object.hasOwn(TABLES, table) ? TABLES[table] : null; // /api/t/constructor não é uma tabela
   if (!def) throw new HttpError(404, 'Recurso desconhecido');
   if (method === 'GET') {
-    if (id) { const row = get(`SELECT * FROM ${table} WHERE id=?`, id); if (!row) throw new HttpError(404, 'Não encontrado'); return row; }
+    if (id) {
+      const row = get(`SELECT * FROM ${table} WHERE id=?`, id);
+      if (!row || (table === 'bloqueios' && restrito(user) && row.medico_id != null && row.medico_id !== user.medico_id)) throw new HttpError(404, 'Não encontrado');
+      return semReservados(table, row, user);
+    }
     const where = []; const params = [];
     for (const c of [...def.cols, ...(def.filtros || []), 'id']) if (query.has(c)) { where.push(`${c} = ?`); params.push(query.get(c)); }
+    if (table === 'bloqueios' && restrito(user)) { where.push('(medico_id IS NULL OR medico_id = ?)'); params.push(user.medico_id ?? -1); } // como em /api/bloqueios: não as ausências dos colegas
     const colPac = table === 'pacientes' ? 'id' : [...def.cols, ...(def.filtros || [])].includes('paciente_id') ? 'paciente_id' : null;
     if (colPac) soMeus(user, colPac, where, params);
     // pacientes: as fotos (base64) de milhares de fichas davam dezenas de MB; a lista vem sem elas e limitada
     const pac = table === 'pacientes';
     return all(`SELECT ${pac ? ['id', 'criado_em', 'alterado_por', 'alterado_em', ...def.cols.filter(c => c !== 'foto')].join(',') : '*'} FROM ${table}
-      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${def.order}${pac ? ' LIMIT 1000' : ''}`, ...params);
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${def.order}${pac ? ' LIMIT 1000' : ''}`, ...params).map(r => semReservados(table, r, user));
   }
   if (def.admin) requireAdmin(user);
   // as notas clínicas só se escrevem por /api/notas (quem criou fica registado; apagar só o admin)
@@ -219,11 +244,22 @@ function crud(method, table, id, query, body, user) {
     const t = get("SELECT d.numero FROM tratamentos t JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?", id);
     const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => k === 'notas'); // num ato faturado nem a marcação se troca (tirava a consulta da cobrança)
     if (t && !soNotas) throw new HttpError(409, `Tratamento já faturado (${t.numero}). Para corrigir, emita uma nota de crédito.`);
+    const ch = get("SELECT c.numero, d.numero doc FROM tratamentos t JOIN cheques_dentista c ON c.id=t.cheque_id AND c.estado IN ('faturado','pago') LEFT JOIN documentos d ON d.id=c.documento_id WHERE t.id=?", id);
+    if (ch && !soNotas) throw new HttpError(409, `Ato faturado pelo cheque-dentista n.º ${ch.numero} (${ch.doc}). Para o corrigir, anule primeiro esse documento.`);
   }
   // apagar: tratamentos realizados e próteses só o admin; o plano de tratamentos e o odontograma corrigem-se no dia a dia (fica no log)
   // voltar a planear um realizado abriria caminho a apagá-lo: também só o admin
   if (method === 'PUT' && table === 'tratamentos' && 'estado' in body && body.estado !== 'realizado' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)) requireAdmin(user);
   if (method === 'DELETE' && (table === 'proteses' || (table === 'tratamentos' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)))) requireAdmin(user);
+  // o médico só cria, altera e apaga as SUAS ausências (as dos colegas e as da clínica são da receção e do administrador)
+  if (table === 'bloqueios' && method === 'POST' && (!body.inicio || !body.fim)) throw new HttpError(400, 'Indique o início e o fim');
+  if (table === 'bloqueios' && restrito(user)) {
+    const meu = v => v != null && v !== '' && Number(v) === user.medico_id;
+    const atual = id && get('SELECT medico_id FROM bloqueios WHERE id=?', id);
+    if (method === 'POST' && !('medico_id' in body)) body.medico_id = user.medico_id; // sem médico indicado, a ausência é a dele
+    if ((atual && !meu(atual.medico_id)) || (method !== 'DELETE' && 'medico_id' in body && !meu(body.medico_id)))
+      throw new HttpError(403, 'O perfil de médico só gere as suas próprias ausências: peça à receção ou a um administrador.');
+  }
   if (table === 'anexos') { const r = ANX.antesCrud(method, id, body, user); if (r) return r; } // normaliza o body antes do pick
   // comparticipação de 100 % daria ao paciente uma fatura de total 0, que o núcleo fiscal só aceita em ofertas e abates de adiantamento
   if (table === 'entidades' && body.comparticipacao_pct != null && body.comparticipacao_pct !== '' && !(Number(body.comparticipacao_pct) >= 0 && Number(body.comparticipacao_pct) < 100)) {
@@ -233,6 +269,8 @@ function crud(method, table, id, query, body, user) {
     const o = pick(body, def.cols);
     if (table === 'pacientes') {
       if (!o.nome) throw new HttpError(400, 'O nome é obrigatório');
+      // obrigatória ao criar (a idade decide o cheque-dentista e quem é encarregado de quem); as fichas antigas e importadas podem não a ter
+      o.data_nasc = D.validarDataNasc(o.data_nasc, true); PORTAL.validarResponsavel(null, o, user); validarFoto(o);
       if (!o.numero) o.numero = (get('SELECT MAX(numero) m FROM pacientes').m || 0) + 1;
       o.alterado_por = user.id; o.alterado_em = agora();
       validarNif(o.nif);
@@ -244,6 +282,7 @@ function crud(method, table, id, query, body, user) {
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
     const newId = tx(() => {
+      if (table === 'pacientes') PORTAL.conferirCadeia(null, o.responsavel_id);
       const nid = insert(table, o);
       if (table === 'pacientes') {
         if (restrito(user) && user.medico_id) atribuir(nid, user.medico_id, 'Criado pelo médico', user); // senão ficava sem acesso ao paciente que criou
@@ -257,17 +296,20 @@ function crud(method, table, id, query, body, user) {
   if (!id) throw new HttpError(400, 'Falta o id');
   if (method === 'PUT') {
     if (!get(`SELECT 1 FROM ${table} WHERE id=?`, id)) throw new HttpError(404, 'Não encontrado');
-    const o = pick(body, def.cols);
+    const o = pick(body, def.cols); let emailMudou = false;
     if (table === 'pacientes') {
       if ('nif' in o) validarNif(o.nif);
       if (o.agregado_id && Number(o.agregado_id) === Number(id)) o.agregado_id = null;
+      if ('data_nasc' in o) o.data_nasc = D.validarDataNasc(o.data_nasc);
+      PORTAL.validarResponsavel(id, o, user); validarFoto(o, id);
+      emailMudou = PORTAL.validarEmailDaConta(id, o, user);
       o.alterado_por = user.id; o.alterado_em = agora();
       // só quando o médico assistente muda: gravar a ficha não desfaz uma atribuição retirada
       if (o.medico_id && Number(o.medico_id) !== get('SELECT medico_id FROM pacientes WHERE id=?', id).medico_id) medicoNoPaciente(id, o.medico_id, 'Médico assistente', user, 'o atribuir');
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     FISCAL.dadosMestres(table, id, o);
-    update(table, id, o);
+    tx(() => { if (table === 'pacientes' && 'responsavel_id' in o) PORTAL.conferirCadeia(id, o.responsavel_id); update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); });
     D.log(user.id, `editar ${table}`, `id=${id}`);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
@@ -310,8 +352,10 @@ const AGENDA_SQL = `SELECT m.*, p.nome paciente_nome, p.telemovel paciente_telem
   FROM marcacoes m LEFT JOIN pacientes p ON p.id=m.paciente_id LEFT JOIN medicos md ON md.id=m.medico_id
   LEFT JOIN gabinetes g ON g.id=m.gabinete_id LEFT JOIN servicos s ON s.id=m.servico_id LEFT JOIN estados e ON e.id=m.estado_id`;
 
-// agenda do médico: as marcações dos pacientes que não lhe estão atribuídos aparecem (escalonamento), mas sem notas nem telemóvel
+// agenda do médico: só as SUAS consultas (as dos outros médicos não lhe chegam, nem o nome do paciente). Uma consulta sua com um paciente
+// que não lhe está atribuído aparece, mas sem notas nem telemóvel, e não abre a ficha.
 function agendaPara(user, rows) {
+  if (restrito(user)) rows = rows.filter(r => r.medico_id === (user.medico_id ?? -1));
   COBRANCA.estados(rows); // estado da cobrança de cada marcação: por cobrar / cobrada / oferta
   if (!restrito(user)) return rows;
   const meus = new Set(all('SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?', user.medico_id ?? -1).map(r => r.paciente_id));
@@ -319,7 +363,8 @@ function agendaPara(user, rows) {
   return rows;
 }
 
-function guardarMarcacao(id, body, user) {
+// base: endereço do pedido (para as ligações da confirmação automática, quando não há url_publica)
+function guardarMarcacao(id, body, user, base) {
   const o = pick(body, ['paciente_id', 'medico_id', 'gabinete_id', 'servico_id', 'inicio', 'fim', 'estado_id', 'notas', 'primeira']);
   const atual = id ? get('SELECT * FROM marcacoes WHERE id=?', id) : {};
   if (id && !atual) throw new HttpError(404, 'Marcação não encontrada');
@@ -357,7 +402,13 @@ function guardarMarcacao(id, body, user) {
   if (id && pedido && pedido !== atual.estado_id) {
     try { COBRANCA.aoMudarEstado(atual, pedido); } catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; delete o.estado_id; }
   } else if (!id && get("SELECT 1 FROM estados WHERE id=? AND categoria='REALIZADAS'", pedido) && pendente()) o.estado_id = pendente();
-  if (id && o.inicio && o.inicio !== atual.inicio) o.remarcacoes = (atual.remarcacoes || 0) + 1;
+  const cfg = D.getConfig();
+  if (id && o.inicio && o.inicio !== atual.inicio) {
+    o.remarcacoes = (atual.remarcacoes || 0) + 1;
+    // data nova: a resposta do paciente era para a data antiga, e o lembrete volta a contar (regra do lembrete, em comunicacao.js)
+    Object.assign(o, { confirmada_em: null, desmarcar_em: null, desmarcar_motivo: null, lembrete_em: COM.lembreteAoMarcar(cfg, o.inicio) ? agora() : null });
+  }
+  if (!id && COM.lembreteAoMarcar(cfg, o.inicio)) o.lembrete_em = agora(); // marcada já dentro da antecedência: não leva lembrete
   o.alterado_por = user.id; o.alterado_em = agora();
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
   else {
@@ -366,10 +417,9 @@ function guardarMarcacao(id, body, user) {
       try { COBRANCA.aoMudarEstado(get('SELECT * FROM marcacoes WHERE id=?', id), pedido); update('marcacoes', id, { estado_id: pedido }); }
       catch (e) { if (e.codigo !== 'por_cobrar') throw e; porCobrar = e; }
     }
-    const cfg = D.getConfig();
     if (cfg.confirmacao_auto === '1' && cfg.confirmacao_modelo_id && !body.sem_aviso) {
       const mid = id;
-      setImmediate(() => enviarMensagens({ modelo_id: Number(cfg.confirmacao_modelo_id), canais: (cfg.confirmacao_canais || 'sms').split(','), marcacao_ids: [mid], enviar: true }, user)
+      setImmediate(() => COM.enviarA({ modelo_id: Number(cfg.confirmacao_modelo_id), canais: (cfg.confirmacao_canais || 'sms').split(','), marcacao_ids: [mid], origem: 'confirmacao', user, base })
         .catch(e => console.error('confirmação automática:', e.message)));
     }
   }
@@ -483,9 +533,10 @@ function criarDocumento(body, user) {
     linhas.map(l => [String(l.descricao), l.qtd == null || l.qtd === '' ? 1 : n0(l.qtd), n0(l.preco), n0(l.desconto_pct), n0(l.iva_id), n0(l.iva), n0(l.servico_id), n0(l.tratamento_id), String(l.dente ?? '')])]);
   const ligar = DEBITO.includes(tipo) && !user.formacao; // os documentos de formação não mexem nos tratamentos
   if (ligar) for (const l of linhas) if (l.tratamento_id) {
-    const t = get(`SELECT t.paciente_id, d.numero FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
+    const t = get(`SELECT t.paciente_id, d.numero, (SELECT numero FROM cheques_dentista WHERE id=t.cheque_id) cheque FROM tratamentos t LEFT JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?`, l.tratamento_id);
     if (!t || Number(t.paciente_id) !== Number(body.paciente_id)) throw new HttpError(400, 'Tratamento não pertence a este paciente');
     if (t.numero) throw new HttpError(409, `"${l.descricao}" já está faturado (${t.numero}). Atualize a página.`);
+    if (t.cheque) throw new HttpError(409, `"${l.descricao}" vai pelo cheque-dentista n.º ${t.cheque} (pago pelo SNS). Para o faturar ao paciente, retire-o primeiro do cheque.`);
   }
   return emitido(() => {
     const ls = linhas.map(l => linhaFiscal(l, !corrige));
@@ -554,6 +605,7 @@ function reciboLegado(body, linhas, pagamentos, user) {
 
 function anularDocumento(id, user, motivo) {
   naoMedico(user, 'anular documentos');
+  if (!['admin', 'rececao'].includes(user.perfil)) throw new HttpError(403, 'Só a receção e os administradores podem anular documentos.');
   tx(() => {
     FISCAL.anular(id, motivo, user);
     run("UPDATE tratamentos SET documento_id=NULL WHERE documento_id=? AND (SELECT tipo FROM documentos WHERE id=?) <> 'NC'", id, id);
@@ -760,87 +812,53 @@ function estatisticas(q, user) {
 }
 
 // ---------- SMS ----------
-const SEGREDOS = ['smtp_password', 'sms_token'];
+const SEGREDOS = D.SEGREDOS_CFG; // smtp_password, sms_token: cifrados em repouso (db.js) e nunca devolvidos por nenhuma rota (só a máscara)
 const MASCARA = '••••••••';
-function cfgPublica() { const c = D.getConfig(); for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA; return c; }
-const emailConfigurado = c => !!(c.smtp_host && c.smtp_de);
-const smsConfigurado = c => !!c.sms_fornecedor;
-
-function contextoMarcacao(m, cfg) {
-  const [d, h] = m.inicio.split('T');
-  const dt = new Date(m.inicio);
-  return { data: d.split('-').reverse().join('/'), hora: h, dia_semana: ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'][dt.getDay()],
-    medico: m.medico_nome || '', servico: m.servico_nome || '', gabinete: m.gabinete_nome || '' };
+// quem não é administrador não recebe a configuração dos fornecedores de e-mail e SMS (utilizador, conta, URL da API — que pode trazer uma
+// chave); ficam o servidor e o remetente do e-mail, com que os ecrãs sabem se há envio por e-mail
+function cfgPublica(user) {
+  const c = D.getConfig();
+  for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA;
+  delete c.links_segredo;
+  if (!isAdmin(user)) for (const k of Object.keys(c)) if (/^(smtp_|sms_)/.test(k) && k !== 'smtp_host' && k !== 'smtp_de') delete c[k];
+  return c;
 }
+const { emailConfigurado, smsConfigurado } = COM;
 
-// canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
-async function enviarMensagens(body, user) {
-  const modelo = get('SELECT * FROM sms_modelos WHERE id=?', Number(body.modelo_id) || 0);
-  if (!modelo) throw new HttpError(400, 'Escolha um modelo de mensagem');
-  const cfg = D.getConfig();
-  const canais = (lista(body.canais).length ? body.canais : ['sms']).filter(c => c === 'sms' || c === 'email');
-  const alvos = [];
-  for (const mid of lista(body.marcacao_ids)) {
-    const m = get(`${AGENDA_SQL} WHERE m.id=?`, mid); if (!m) continue;
-    alvos.push({ p: get('SELECT * FROM pacientes WHERE id=?', m.paciente_id), extra: contextoMarcacao(m, cfg), marcacao_id: m.id });
-  }
-  for (const pid of lista(body.paciente_ids)) { const p = get('SELECT * FROM pacientes WHERE id=?', pid); if (p) alvos.push({ p, extra: {} }); }
-  const out = []; const tarefas = [];
-  for (const { p, extra, marcacao_id } of alvos) {
-    const ctx = { nome: p.nome, primeiro_nome: (p.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone,
-      email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...extra };
-    const texto = COM.renderModelo(modelo.texto, ctx);
-    const assunto = COM.renderModelo(modelo.assunto || modelo.nome, ctx);
-    for (const canal of canais) tarefas.push(async () => {
-      const destino = canal === 'sms' ? (p.telemovel || p.telefone || '') : (p.email || '');
-      let estado, erro = null;
-      if (!destino) estado = canal === 'sms' ? 'sem número' : 'sem e-mail';
-      else if (canal === 'sms' ? !p.sms_ok : !p.email_ok) estado = 'sem consentimento';
-      else if (body.enviar === false || !(canal === 'sms' ? smsConfigurado(cfg) : emailConfigurado(cfg))) estado = 'preparado';
-      else {
-        try {
-          if (canal === 'sms') await COM.enviarSMS(cfg, { para: destino, texto });
-          else await COM.enviarEmail(cfg, { para: destino, assunto, texto, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">${escHtml(texto).replace(/\n/g, '<br>')}</div>` });
-          estado = 'enviado';
-        } catch (e) { estado = 'erro'; erro = e.message; }
-      }
-      run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id) VALUES (?,?,?,agora(),?,?,?,?,?)",
-        p.id, destino, canal === 'email' ? `${assunto}\n\n${texto}` : texto, estado, user ? user.id : null, canal, erro, marcacao_id || null);
-      out.push({ paciente_id: p.id, nome: p.nome, canal, destino, telefone: canal === 'sms' ? destino : '', texto, assunto, estado, erro });
-    });
-  }
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(5, tarefas.length) }, async () => { while (i < tarefas.length) await tarefas[i++](); }));
-  return out;
+// endereço com que o pedido chegou (https://host): serve as ligações das mensagens quando a config url_publica está vazia
+function baseDe(req) {
+  const host = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim();
+  const https_ = HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
+  return /^[\w.-]+(:\d+)?$/.test(host) ? `${https_ ? 'https' : 'http'}://${host}` : '';
 }
+// o endereço de quem pede (atrás de um proxy de confiança, o que o proxy acrescentou): chave dos limites das páginas públicas
+// Em IPv6 conta a rede /64 (um só assinante tem 2^64 endereços: com o endereço inteiro, cada pedido vinha de um "posto" novo e os limites
+// não limitavam nada); um IPv4 mapeado (::ffff:a.b.c.d) é o IPv4.
+function redeDe(ip) {
+  const s = String(ip || '').trim().replace(/%.*$/, ''), v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
+  if (v4) return v4[1];
+  if (!net.isIPv6(s)) return s.slice(0, 100);
+  const [a, b = ''] = s.toLowerCase().split('::'), ini = a ? a.split(':') : [], fim = b ? b.split(':') : [];
+  const grupos = s.includes('::') ? [...ini, ...Array(Math.max(0, 8 - ini.length - fim.length)).fill('0'), ...fim] : ini;
+  return grupos.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+const ipDe = req => redeDe((TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress);
+// pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite do cookie)
+function origemOk(req) {
+  if (!req.headers.origin) return true;
+  let host; try { host = new URL(req.headers.origin).host; } catch { host = null; }
+  return host === String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
+}
+// Área do paciente (/portal): sessão e rotas próprias, fora de /api (portal.js)
+const PORTAL = require('./portal').ligar({ guardarMarcacao, feriadosAno, baseDe, ipDe, origemOk, readBody, TABLES,
+  seguro: req => HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') });
 
-// lembretes automáticos: a cada 5 minutos no processo permanente (setInterval) ou pelo cron do alojamento (GET /api/cron/lembretes).
-// Duas execuções ao mesmo tempo (duas instâncias, dois crons) não enviam a dobrar: cada marcação é marcada na base de dados antes de enviar,
-// e só envia quem a conseguiu marcar (o UPDATE … WHERE lembrete_em IS NULL é atómico). → número de marcações com lembrete enviado nesta execução
-let lembretesAtivos = false; // só poupa trabalho dentro do mesmo processo; quem garante é a marca na base de dados
-async function lembretesAutomaticos() {
-  const cfg = D.getConfig();
-  if (cfg.lembrete_auto !== '1' || !cfg.lembrete_modelo_id || lembretesAtivos) return 0;
-  const canais = (cfg.lembrete_canais || 'sms').split(',').filter(c => (c === 'sms' && smsConfigurado(cfg)) || (c === 'email' && emailConfigurado(cfg)));
-  if (!canais.length) return 0; // sem fornecedor configurado: não gastar o lembrete
-  lembretesAtivos = true;
-  let n = 0;
-  try {
-    const horas = Number(cfg.lembrete_horas) || 24;
-    const agoraD = new Date(); const lim = new Date(agoraD.getTime() + horas * 3600e3);
-    const f = d => `${dataLocal(d)}T${horaLocal(d)}`;
-    const ids = all(`SELECT m.id FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio > ? AND m.inicio <= ? AND m.lembrete_em IS NULL
-      AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS') ORDER BY m.inicio, m.id`, f(agoraD), f(lim)).map(r => r.id);
-    for (const id of ids) {
-      if (!run("UPDATE marcacoes SET lembrete_em=agora() WHERE id=? AND lembrete_em IS NULL", id).changes) continue; // outra execução ficou com ela
-      await enviarMensagens({ modelo_id: Number(cfg.lembrete_modelo_id), canais, marcacao_ids: [id], enviar: true }, null);
-      n++;
-    }
-    if (n) D.log(null, 'lembretes automáticos', `${n} marcação(ões)`);
-  } catch (e) { console.error('lembretes:', e.message); }
-  finally { lembretesAtivos = false; }
-  return n;
-}
+// envio manual (ecrãs Agenda e Comunicação). canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
+const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.modelo_id ?? 0, canais: body.canais, marcacao_ids: body.marcacao_ids, paciente_ids: body.paciente_ids, enviar: body.enviar, origem: 'manual', user, base });
+
+// mensagens automáticas (lembretes, faltas, aniversários, revisões, pós-consulta): a cada 5 minutos no processo permanente (setInterval) ou
+// pelo cron do alojamento (GET /api/cron/lembretes). As regras estão em comunicacao.js. → número de lembretes enviados nesta execução
+const lembretesAutomaticos = async opcoes => (await COM.automaticos(opcoes)).lembretes;
 
 // ---------- tarefas agendadas pelo alojamento (modo remoto: não há processo permanente para os setInterval) ----------
 // GET /api/cron/lembretes e GET /api/cron/diario, com Authorization: Bearer <CRON_SECRET> (é o que o cron da Vercel envia). Sem sessão: a rota
@@ -854,10 +872,11 @@ function exigirCron(req) {
 async function cron(req, tarefa) {
   if (req.method !== 'GET') throw new HttpError(405, 'Método não suportado');
   exigirCron(req);
-  if (tarefa === 'lembretes') return { ok: true, lembretes: await lembretesAutomaticos() };
+  // diario: o cron pode correr uma só vez por dia (janela do lembrete até ao fim do dia); 22 s de envios, que o pedido tem 30
+  if (tarefa === 'lembretes') return { ok: true, ...await COM.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
     const v = FISCAL.verificar({ completo: false }), t = Date.now();
-    return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada },
+    return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada }, cheques: CHEQUE.atualizar(),
       sessoes_expiradas: run("DELETE FROM sessions WHERE criado_em <= agora('-12 hours')").changes,
       tentativas_expiradas: run('DELETE FROM tentativas_login WHERE t < ?', t - JANELA_CONTA).changes + run('DELETE FROM pedidos_recentes WHERE t < ?', t - 60e3).changes };
   }
@@ -1028,6 +1047,11 @@ function listagem(tipo, q, user) {
       const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
       return { titulo: 'Consultas por confirmar', cols: agCols, rows };
     }
+    case 'pedidos-desmarcacao': { // o paciente respondeu "não posso ir" pela ligação da mensagem: a receção liga e remarca (ou desmarca)
+      const where = ['m.desmarcar_em IS NOT NULL', 'm.inicio > ?', "COALESCE(e.categoria,'OUTRAS') = 'OUTRAS'"], params = [agora().replace(' ', 'T')]; filtro(where, params, 'm.medico_id', 'medico_id'); soMeus(user, 'm.paciente_id', where, params);
+      const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
+      return { titulo: 'Pedidos de desmarcação', cols: [...agCols.slice(0, 4), { k: 'desmarcar_motivo', h: 'Motivo' }, { k: 'desmarcar_em', h: 'Pedido em' }], rows };
+    }
     case 'remarcacoes': {
       const where = ['m.inicio BETWEEN ? AND ?', "(m.remarcacoes > 0 OR e.categoria='INATIVAS')"], params = [de, ateF]; filtro(where, params, 'm.medico_id', 'medico_id'); soMeus(user, 'm.paciente_id', where, params);
       const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params);
@@ -1072,7 +1096,7 @@ function listagem(tipo, q, user) {
     }
     case 'ausencias': {
       const rows = all(`SELECT b.*, COALESCE(md.nome,'Todos (clínica)') medico_nome FROM bloqueios b LEFT JOIN medicos md ON md.id=b.medico_id
-        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ateF, de + 'T00:00').map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
+        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ateF, de + 'T00:00').filter(b => !restrito(user) || !b.medico_id || b.medico_id === user.medico_id).map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
       return { titulo: 'Férias e ausências dos médicos', cols: [{ k: 'medico_nome', h: 'Médico' }, { k: 'tipo_nome', h: 'Tipo' }, { k: 'inicio', h: 'Início', t: DT }, { k: 'fim', h: 'Fim', t: DT }, { k: 'motivo', h: 'Motivo' }], rows };
     }
     case 'espera': {
@@ -1110,9 +1134,12 @@ function listagem(tipo, q, user) {
       const where = ["t.estado='realizado'", 't.data BETWEEN ? AND ?']; const params = [de, ate];
       filtro(where, params, 't.medico_id', 'medico_id'); soMeus(user, 't.paciente_id', where, params);
       const rows = all(`SELECT t.data, p.nome paciente_nome, t.descricao, t.dente, COALESCE(md.nome,'(sem médico)') medico_nome,
-        ROUND(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)*(1+COALESCE(t.iva,0)/100.0),2) valor, d.numero documento FROM tratamentos t
+        COALESCE(lc.total, ROUND(t.preco*(1-COALESCE(t.desconto_pct,0)/100.0)*(1+COALESCE(t.iva,0)/100.0),2)) valor, COALESCE(d.numero, dc.numero) documento, ch.numero cheque FROM tratamentos t
         JOIN pacientes p ON p.id=t.paciente_id LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN documentos d ON d.id=t.documento_id
-        WHERE ${where.join(' AND ')} ORDER BY medico_nome, t.data`, ...params).map(r => ({ ...r, documento: r.documento || 'por faturar' }));
+        LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id LEFT JOIN documentos dc ON dc.id=ch.documento_id AND dc.estado='emitido'
+        LEFT JOIN documento_linhas lc ON lc.documento_id=dc.id AND lc.tratamento_id=t.id
+        WHERE ${where.join(' AND ')} ORDER BY medico_nome, t.data`, ...params) // ato pelo cheque-dentista: vale a parte dele na fatura do cheque
+        .map(({ cheque, ...r }) => ({ ...r, documento: r.documento || (cheque ? `cheque-dentista ${cheque}` : 'por faturar') }));
       return { titulo: 'Produção (tratamentos realizados)', grupo: 'medico_nome', cols: [{ k: 'data', h: 'Data', t: D_ }, { k: 'paciente_nome', h: 'Paciente' },
         { k: 'descricao', h: 'Tratamento' }, { k: 'dente', h: 'Dente' }, { k: 'documento', h: 'Faturado em' }, { k: 'valor', h: 'Valor', t: M }], rows };
     }
@@ -1150,16 +1177,20 @@ function listagem(tipo, q, user) {
 }
 
 // tentativas de login falhadas: 'ip:<endereço>' (5 em 10 min → 10 min de bloqueio), '<conta>|<ip>' (10 → 15 min de bloqueio nesse posto)
-// e 'conta:<login>' (de qualquer posto: só atraso progressivo a partir de 3, no máximo 5 s, para um colega não bloquear a conta de outro PC)
+// e 'conta:<login>' (de qualquer endereço): um teto contra a adivinhação repartida por muitos endereços — TETO_CONTA falhas em 15 min e a
+// entrada por palavra-passe nessa conta fica reservada aos endereços onde ela já entrou com sucesso nos últimos 30 dias (os computadores
+// da clínica), até a janela passar. Já não há atraso por conta: bastava a um estranho falhar de 5 em 5 s, de endereços diferentes, para
+// o dono da conta (o `admin`, por exemplo) estar sempre «à espera». O endereço conhecido fica em 'ok:<conta>|<ip>' com t = fim da validade.
 // Vivem na base de dados (tentativas_login: chave, n, t em ms), não na memória do processo: valem para todas as instâncias e sobrevivem a um reinício.
-const JANELA_IP = 10 * 60e3, JANELA_CONTA = 15 * 60e3;
+const JANELA_IP = 10 * 60e3, JANELA_CONTA = 15 * 60e3, TETO_CONTA = 30, CONHECIDO = 30 * 864e5;
 const HASH_FALSO = D.hashPassword(crypto.randomBytes(16).toString('hex')); // o scrypt corre também para logins inexistentes (sem enumeração por tempo)
 function bloqueioLogin(ip, conta) {
-  const agoraMs = Date.now(), f = new Map(all('SELECT chave, n, t FROM tentativas_login WHERE chave IN (?,?,?)', ip, conta, conta + '|' + ip).map(r => [r.chave, r]));
+  const agoraMs = Date.now(), f = new Map(all('SELECT chave, n, t FROM tentativas_login WHERE chave IN (?,?,?,?)', ip, conta, conta + '|' + ip, `ok:${conta}|${ip}`).map(r => [r.chave, r]));
   const fi = f.get(ip), fp = f.get(conta + '|' + ip), fc = f.get(conta);
   if (fi && fi.n >= 5 && agoraMs - fi.t < JANELA_IP) return 'Demasiadas tentativas falhadas. Aguarde 10 minutos.';
   if (fp && fp.n >= 10 && agoraMs - fp.t < JANELA_CONTA) return 'Conta bloqueada temporariamente neste posto por tentativas falhadas. Aguarde 15 minutos.';
-  if (fc && fc.n >= 3) { const espera = Math.min(2 ** (fc.n - 3), 5) * 1000 - (agoraMs - fc.t); if (espera > 0) return `Demasiadas tentativas falhadas. Aguarde ${Math.ceil(espera / 1000)} s.`; }
+  if (fc && fc.n >= TETO_CONTA && agoraMs - fc.t < JANELA_CONTA && !(f.get(`ok:${conta}|${ip}`)?.t > agoraMs))
+    return 'Demasiadas tentativas falhadas nesta conta. Entre a partir de um computador onde já a usou, ou aguarde 15 minutos.';
   return null;
 }
 // Uma instrução para as três chaves: soma 1 (ou recomeça em 1 se a última falha já saiu da janela — 10 min por IP, 15 min nas outras) e,
@@ -1179,11 +1210,7 @@ async function api(req, res, url) {
   const q = url.searchParams;
   const m = req.method;
   // pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite=Strict)
-  if (!['GET', 'HEAD'].includes(m) && req.headers.origin) {
-    let host; try { host = new URL(req.headers.origin).host; } catch { host = null; }
-    const esperado = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || '').split(',')[0].trim(); // atrás de um proxy, o Host original
-    if (host !== esperado) throw new HttpError(403, 'Origem do pedido não permitida');
-  }
+  if (!['GET', 'HEAD'].includes(m) && !origemOk(req)) throw new HttpError(403, 'Origem do pedido não permitida');
   if (parts[0] === 'cron') return cron(req, parts[1]); // tarefas agendadas: autenticam-se com CRON_SECRET, não com sessão
   // sem sessão, recusa antes de ler/analisar o corpo (não gasta CPU nem memória com pedidos anónimos)
   if (parts[0] !== 'login' && !currentUser(req)) { res.setHeader('Connection', 'close'); throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.'); }
@@ -1193,20 +1220,22 @@ async function api(req, res, url) {
   if (parts[0] === 'login') {
     if (m !== 'POST') throw new HttpError(405, 'Método não suportado');
     const login = String(body.login || '').trim();
-    const xff = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim();
-    const ip = 'ip:' + String(xff || req.socket.remoteAddress || '').slice(0, 100), conta = 'conta:' + login.normalize('NFKC').toLowerCase().slice(0, 100);
+    const ip = 'ip:' + ipDe(req), conta = 'conta:' + login.normalize('NFKC').toLowerCase().slice(0, 100);
     const bloq = bloqueioLogin(ip, conta);
     if (bloq) throw new HttpError(429, bloq);
     const u = get('SELECT * FROM users WHERE login=? AND ativo=1', login);
     const okPw = D.checkPassword(String(body.password || ''), u ? u.pass_hash : HASH_FALSO);
     if (!u || !okPw) {
       registarFalhas(ip, conta);
-      D.log(null, 'login falhado', login.slice(0, 100)); throw new HttpError(401, 'Utilizador ou palavra-passe incorretos');
+      // só o nome de um utilizador que existe: o que se escreve por engano neste campo (uma palavra-passe, por exemplo) não fica no registo
+      D.log(null, 'login falhado', u || get('SELECT 1 FROM users WHERE login=?', login) ? login.slice(0, 100) : 'desconhecido'); throw new HttpError(401, 'Utilizador ou palavra-passe incorretos');
     }
-    run('DELETE FROM tentativas_login WHERE chave IN (?,?,?)', ip, conta, conta + '|' + ip);
+    // entrou: limpam-se as falhas deste endereço e deste posto (não as da conta vindas de outros: o teto continua a valer para quem a ataca)
+    run('DELETE FROM tentativas_login WHERE chave IN (?,?)', ip, conta + '|' + ip);
+    run('INSERT INTO tentativas_login (chave, n, t) VALUES (?,0,?) ON CONFLICT (chave) DO UPDATE SET t=excluded.t', `ok:${conta}|${ip}`, Date.now() + CONHECIDO);
     run("DELETE FROM sessions WHERE criado_em <= agora('-12 hours')");
     const token = crypto.randomBytes(24).toString('hex');
-    run("INSERT INTO sessions (token, user_id, criado_em) VALUES (?,?,agora())", token, u.id);
+    run("INSERT INTO sessions (token, user_id, criado_em) VALUES (?,?,agora())", crypto.createHash('sha256').update(token).digest('hex'), u.id);
     D.log(u.id, 'login', '');
     return send(res, 200, { id: u.id, nome: u.nome, perfil: u.perfil, medico_id: u.medico_id, trocar_pw: u.trocar_pw },
       { 'Set-Cookie': `sid=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${60 * 60 * 12}${HTTPS || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : ''}` });
@@ -1224,7 +1253,7 @@ async function api(req, res, url) {
   if (restrito(user)) for (const pid of pacientesDoPedido(parts, id, q, body)) exigirPaciente(user, pid);
 
   switch (r0) {
-    case 'logout': run('DELETE FROM sessions WHERE token=?', parseCookies(req).sid); return { ok: true };
+    case 'logout': run('DELETE FROM sessions WHERE token=?', sidDe(req)); return { ok: true };
     case 'me': return user;
     case 'password': {
       const u = get('SELECT * FROM users WHERE id=?', user.id);
@@ -1233,23 +1262,24 @@ async function api(req, res, url) {
       if (nova.length < 8) throw new HttpError(400, 'A nova palavra-passe deve ter pelo menos 8 caracteres');
       if (nova === u.login || D.checkPassword(nova, u.pass_hash)) throw new HttpError(400, 'Escolha uma palavra-passe diferente da atual e do nome de utilizador');
       run('UPDATE users SET pass_hash=?, trocar_pw=0 WHERE id=?', D.hashPassword(nova), user.id);
-      run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, parseCookies(req).sid);
+      run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, sidDe(req));
       if (u.login === 'admin' && !D.remoto) fs.rm(path.join(D.DATA_DIR, 'PRIMEIRO-ACESSO.txt'), { force: true }, () => {});
       return { ok: true };
     }
     case 'config':
       if (r1 === 'logo') return logotipo(m, req, res, user); // GET/PUT/DELETE /api/config/logo
-      if (m === 'GET') return cfgPublica();
+      if (m === 'GET') return cfgPublica(user);
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
-      if (Object.keys(body).some(k => /^(backup_|saft_|instalado_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
+      if (Object.keys(body).some(k => /^(backup_|saft_|instalado_|links_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
+      if (Object.keys(body).some(k => /^cheque_/.test(k))) throw new HttpError(400, 'A configuração do cheque-dentista altera-se em Configuração › Cheque-dentista');
       // o NIF do emitente está assinado em cada documento (QR e SAF-T): com documentos certificados já não muda
       if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
       }
-      for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
+      for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) D.gravarConfig(k, v); // smtp_password e sms_token vão cifrados (db.js)
       D.log(user.id, 'alterar configuração', Object.keys(body).join(','));
-      return cfgPublica();
+      return cfgPublica(user);
     case 'servicos-frequentes': {
       const mid = q.get('medico_id') ? Number(q.get('medico_id')) : null;
       if (mid !== null && !Number.isInteger(mid)) throw new HttpError(400, 'medico_id inválido');
@@ -1258,7 +1288,7 @@ async function api(req, res, url) {
     }
     case 'lookups': // dados de referência para a interface
       return {
-        medicos: all('SELECT * FROM medicos ORDER BY nome'), gabinetes: all('SELECT * FROM gabinetes ORDER BY nome'),
+        medicos: all('SELECT * FROM medicos ORDER BY nome').map(md => semReservados('medicos', md, user)), gabinetes: all('SELECT * FROM gabinetes ORDER BY nome'),
         estados: all('SELECT * FROM estados ORDER BY ordem, id'), servicos: all('SELECT * FROM servicos ORDER BY codigo, nome'),
         especialidades: all('SELECT * FROM especialidades ORDER BY nome'), razoes: all('SELECT * FROM razoes_visita ORDER BY abreviatura'),
         entidades: all('SELECT * FROM entidades ORDER BY nome'), laboratorios: all('SELECT * FROM laboratorios ORDER BY nome'),
@@ -1267,7 +1297,7 @@ async function api(req, res, url) {
         meios_pagamento: Object.keys(FISCAL.MECANISMOS), motivos_nc: Object.entries(FISCAL.MOTIVOS_NC), // listas únicas do núcleo fiscal
 
         tipos_bloqueio: TIPOS_BLOQ, utilizadores: all('SELECT id, nome FROM users ORDER BY nome'), anexo_categorias: ANX.CATEGORIAS,
-        config: cfgPublica(),
+        config: cfgPublica(user),
       };
     case 'users': {
       requireAdmin(user);
@@ -1304,6 +1334,7 @@ async function api(req, res, url) {
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {
+      if (id && (r2_ === 'foto' || r2_ === 'portal')) return PORTAL.daFicha(m, r2_, id, body, user, res); // fotografia carregada pelo paciente; estado da Área do paciente na ficha
       if (id && r2_ === 'medicos') {
         if (!atribuiMedicos(user)) throw new HttpError(403, 'Só a receção ou o administrador atribuem médicos aos pacientes');
         if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado');
@@ -1351,6 +1382,7 @@ async function api(req, res, url) {
         p.por_realizar = r2(all("SELECT preco, desconto_pct, iva, iva_id FROM tratamentos WHERE paciente_id=? AND estado='planeado'", id)
           .reduce((a, t) => { const c = calcLinha(t); return a + c.base + c.iva; }, 0));
         p.alterado_por_nome = p.alterado_por ? get('SELECT nome FROM users WHERE id=?', p.alterado_por)?.nome : null;
+        p.cheques = CHEQUE.resumoDe(p); // cheque-dentista: quantos tem, os ativos e se tem idade para os ter
         const tit = p.agregado_id || id;
         const pa = [tit, tit, id], wa = soMeus(user, 'id', ['(id=? OR agregado_id=?)', 'id != ?'], pa); // o médico só vê os familiares que também são seus
         p.agregado = all(`SELECT id, nome, numero, data_nasc, agregado_id FROM pacientes WHERE ${wa.join(' AND ')} ORDER BY nome`, ...pa);
@@ -1363,10 +1395,11 @@ async function api(req, res, url) {
       if (id && binario) return ANX.carregar(id, q, user, () => readBody(req, res, ANX.LIMITE, true));
       if (id && r2_ === 'marcacoes') return all(`${AGENDA_SQL} WHERE m.paciente_id=? ORDER BY m.inicio DESC`, id);
       if (id && r2_ === 'em-aberto') return emAberto(id);
-      if (id && r2_ === 'tratamentos') return all(`SELECT t.*, md.nome medico_nome, s.codigo servico_codigo, d.numero documento_numero, d.tipo documento_tipo, d.total documento_total,
+      if (id && r2_ === 'tratamentos') return all(`SELECT t.*, ch.numero cheque_numero, ch.estado cheque_estado, md.nome medico_nome, s.codigo servico_codigo, d.numero documento_numero, d.tipo documento_tipo, d.total documento_total,
         COALESCE((SELECT SUM(valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0) + COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) documento_pago,
         o.numero orcamento_numero, o.estado orcamento_estado, mk.inicio marcacao_inicio FROM tratamentos t
         LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN documentos d ON d.id=t.documento_id LEFT JOIN orcamentos o ON o.id=t.orcamento_id LEFT JOIN marcacoes mk ON mk.id=t.marcacao_id
+        LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id
         WHERE t.paciente_id=? ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id);
       if (id && r2_ === 'notas') return all(`SELECT n.*, md.nome medico_nome, u.nome user_nome FROM notas_clinicas n LEFT JOIN medicos md ON md.id=n.medico_id
         LEFT JOIN users u ON u.id=n.user_id WHERE n.paciente_id=? ORDER BY n.data DESC, n.id DESC`, id);
@@ -1420,8 +1453,8 @@ async function api(req, res, url) {
     }
     case 'marcacoes': {
       if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
-      if (m === 'POST') return guardarMarcacao(null, body, user);
-      if (m === 'PUT' && id) return guardarMarcacao(id, body, user);
+      if (m === 'POST') return guardarMarcacao(null, body, user, baseDe(req));
+      if (m === 'PUT' && id) return guardarMarcacao(id, body, user, baseDe(req));
       if (m === 'DELETE' && id) {
         // consulta com fecho clínico, "sem cobrança" ou atos feitos: apagá-la fazia desaparecer o que está por cobrar
         if (!isAdmin(user) && get("SELECT 1 FROM marcacoes m WHERE m.id=? AND (m.fecho_clinico IS NOT NULL OR m.sem_cobranca IS NOT NULL OR EXISTS (SELECT 1 FROM tratamentos t WHERE t.marcacao_id=m.id AND t.estado='realizado'))", id)) {
@@ -1465,7 +1498,9 @@ async function api(req, res, url) {
     case 'bloqueios': {
       const de = q.get('de') || today(); const ate = q.get('ate') || de;
       return all(`SELECT b.*, md.nome medico_nome FROM bloqueios b LEFT JOIN medicos md ON md.id=b.medico_id
-        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ate + 'T23:59', de + 'T00:00').map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
+        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ate + 'T23:59', de + 'T00:00')
+        .filter(b => !restrito(user) || !b.medico_id || b.medico_id === user.medico_id) // o médico vê as suas ausências e as da clínica, não as dos colegas
+        .map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
     }
     case 'espera': {
       const params = [q.get('estado') || 'aguarda'], where = soMeus(user, 'le.paciente_id', ['le.estado = ?'], params);
@@ -1474,6 +1509,7 @@ async function api(req, res, url) {
         WHERE ${where.join(' AND ')} ORDER BY le.criado_em`, ...params);
     }
     case 'listagens': return listagem(r1, q, user);
+    case 'cheques': return CHEQUE.api(m, parts, body, user, q); // cheque-dentista: receção e admin gerem; o médico vê os dos seus pacientes e liga atos
     case 'consultas': case 'cobranca': case 'entidades': return COBRANCA.api(m, parts, body, user); // entidades/:id/faturar
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
@@ -1594,9 +1630,15 @@ async function api(req, res, url) {
       return rows.filter(r => md(de) <= md(ate) ? (md(r.data_nasc) >= md(de) && md(r.data_nasc) <= md(ate)) : (md(r.data_nasc) >= md(de) || md(r.data_nasc) <= md(ate)));
     }
     case 'sms': {
-      if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user);
+      if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user, baseDe(req));
       if (r1 === 'historico') {
         const params = [], where = soMeus(user, 'h.paciente_id', [], params);
+        // campanhas e mensagens a contactos comerciais são do Comercial (admin e receção): os outros perfis não as veem
+        if (!['admin', 'rececao'].includes(user.perfil)) where.push("COALESCE(h.origem,'manual') <> 'campanha' AND h.contacto_id IS NULL");
+        // filtros: origem (manual, confirmacao, lembrete, falta, aniversario, revisao, posconsulta, campanha…) e resultado
+        const RES = { enviado: ['enviado'], falhou: ['erro'], 'sem-consentimento': ['sem consentimento'], 'sem-contacto': ['sem número', 'sem e-mail'], preparado: ['preparado'] }[q.get('resultado')];
+        if (q.get('origem')) { where.push("COALESCE(h.origem,'manual') = ?"); params.push(q.get('origem')); }
+        if (RES) { where.push(`h.estado IN (${RES.map(() => '?').join(',')})`); params.push(...RES); }
         return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params);
       }
       if (r1 === 'teste' && m === 'POST') {
@@ -1604,7 +1646,7 @@ async function api(req, res, url) {
         const cfg = D.getConfig();
         if (!(body.canal === 'email' ? emailConfigurado(cfg) : smsConfigurado(cfg))) throw new HttpError(400, `Configure primeiro o envio de ${body.canal === 'email' ? 'e-mail (SMTP)' : 'SMS'}`);
         try {
-          if (body.canal === 'email') await COM.enviarEmail(cfg, { para: body.para, assunto: 'Teste de e-mail — ' + (cfg.clinica_nome || 'Clínica'), texto: 'Se recebeu esta mensagem, o envio de e-mail está a funcionar.' });
+          if (body.canal === 'email') await COM.emailDeTeste(cfg, body.para); // com o aspeto das mensagens a sério (logótipo, botões)
           else await COM.enviarSMS(cfg, { para: body.para, texto: 'Teste de SMS — ' + (cfg.clinica_nome || 'Clínica') });
         } catch (e) { throw new HttpError(502, 'O envio falhou: ' + e.message); } // o admin precisa do motivo para corrigir a configuração
         return { ok: true };
@@ -1621,6 +1663,7 @@ async function api(req, res, url) {
       return {
         ambito,
         hoje: agendaPara(user, marc),
+        pedidos_desmarcacao: listagem('pedidos-desmarcacao', new URLSearchParams(), user).rows.map(r => ({ id: r.id, paciente_nome: r.paciente_nome, telemovel: r.telemovel, inicio: r.inicio, motivo: r.desmarcar_motivo })),
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
@@ -1645,8 +1688,10 @@ async function api(req, res, url) {
         fiscal: { ambiente: f.ambiente, pronto: f.pronto, bloqueada: f.bloqueada, integridade_ok: f.integridade?.ok !== false, chave: f.chave_presente,
           falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
         copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
+        cheques: CHEQUE.painel(),
+        segredos: D.estadoSegredos(), // palavra-passe do SMTP e token de SMS: cifrados? (nunca os valores)
         saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
-        mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
+        mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, automaticos: COM.AUTOMATISMOS.filter(k => c[k + '_auto'] === '1').length, url_publica: !!COM.baseUrl(baseDe(req)), cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
         utilizadores: { ativos: n('SELECT COUNT(*) n FROM users WHERE ativo=1'), por_mudar_pw: n('SELECT COUNT(*) n FROM users WHERE ativo=1 AND trocar_pw=1'),
           sem_medico: n("SELECT COUNT(*) n FROM users WHERE ativo=1 AND perfil='medico' AND medico_id IS NULL"),
           falhados_24h: n("SELECT COUNT(*) n FROM logs WHERE acao='login falhado' AND data > agora('-24 hours')"),
@@ -1666,11 +1711,12 @@ async function api(req, res, url) {
     case 'fiscal': // faturação certificada: só administradores
       requireAdmin(user);
       if (m === 'POST' && r1 === 'formacao') { // modo de formação: só nesta sessão
-        run('UPDATE sessions SET formacao=? WHERE token=?', body.ativo ? 1 : 0, parseCookies(req).sid);
+        run('UPDATE sessions SET formacao=? WHERE token=?', body.ativo ? 1 : 0, sidDe(req));
         D.log(user.id, 'modo de formação', body.ativo ? 'ligado' : 'desligado');
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
+    case 'comercial': return COMERCIAL.api(m, parts, body, user, q); // só admin e receção (o módulo recusa os outros perfis)
     case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res, body); // SAF-T (PT): só administradores
     case 'backup': requireAdmin(user);
       if (r1 === 'estado') return estadoCopias();
@@ -1682,6 +1728,9 @@ async function api(req, res, url) {
 // ---------- ficheiros estáticos ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+// aplicação interna: só código, estilos, tipos de letra e imagens servidos daqui; nada de código em linha (os style="" ficam: 'unsafe-inline' só nos estilos).
+// img: data: (ícone, logótipo nos documentos) e blob: (pré-visualizações de ficheiros escolhidos); os documentos em srcdoc herdam esta política
+const CSP_APP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 function serveStatic(req, res, url) {
   let p; try { p = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'Endereço inválido'); }
   if (p === '/') p = '/index.html';
@@ -1690,7 +1739,7 @@ function serveStatic(req, res, url) {
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Não encontrado'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': ['.woff2', '.webp'].includes(path.extname(file)) ? 'max-age=604800' : 'no-cache' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': ['.woff2', '.webp'].includes(path.extname(file)) ? 'max-age=604800' : 'no-cache', 'Content-Security-Policy': CSP_APP });
     res.end(data);
   });
 }
@@ -1702,6 +1751,9 @@ const CONTAR = process.env.DB_CONTAR === '1';
 async function tratar(req, res) {
   if (CONTAR) { const n0 = D.db.instrucoes, wh = res.writeHead; res.writeHead = function (...a) { res.setHeader('X-DB-Queries', D.db.instrucoes - n0); return wh.apply(res, a); }; }
   if (HTTPS) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  // base de todas as respostas (as páginas públicas põem os seus, mais apertados, por cima): o tipo é o declarado, a aplicação não se
+  // mostra dentro de páginas de outros sítios e as ligações para fora não levam o endereço de onde se veio
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Referrer-Policy', 'same-origin');
   try {
     const url = new URL(req.url, 'http://localhost');
     if (D.faltaAdmin) {
@@ -1709,6 +1761,8 @@ async function tratar(req, res) {
       return send(res, 503, `<!doctype html><html lang="pt"><meta charset="utf-8"><title>Configuração em falta</title><body style="font-family:sans-serif;max-width:40em;margin:15vh auto;padding:0 1em"><h1>Configuração em falta</h1><p>${MSG_FALTA_ADMIN}</p></body></html>`,
         { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     }
+    if (url.pathname.startsWith('/c/')) return await COM.paginaPublica(req, res, url, ipDe(req)); // respostas do paciente às mensagens: sem sessão, com token
+    if (url.pathname === '/portal' || url.pathname.startsWith('/portal/')) return await PORTAL.tratar(req, res, url); // Área do paciente: sessão própria, nunca a das contas internas
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const out = await api(req, res, url);
     if (out !== undefined && !res.headersSent) send(res, 200, out);

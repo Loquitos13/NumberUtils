@@ -41,7 +41,7 @@ before(async () => {
   ck.rececao = await login('rec', 'provisoria1');
   assert.equal((await pedido('POST', 'password', { ck: ck.rececao, corpo: { atual: 'provisoria1', nova: 'palavra-boa-1' } })).status, 200);
   md = (await pedido('POST', 't/medicos', { ck: ck.admin, corpo: { nome: 'Dr. Limites', ativo: 1 } })).json.id;
-  pid = (await pedido('POST', 't/pacientes', { ck: ck.admin, corpo: { nome: 'Paciente Limites' } })).json.id;
+  pid = (await pedido('POST', 't/pacientes', { ck: ck.admin, corpo: { data_nasc: '1980-05-20', nome: 'Paciente Limites' } })).json.id;
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
