@@ -984,7 +984,8 @@ test('fotografia: JPEG, PNG ou WebP até 2 MB, pelo conteúdo e não pelo Conten
   await ok('PUT', 't/pacientes/' + A, { foto: 'data:image/png;base64,' + png(32, 32, 60).toString('base64') });
   const daClinica = await portal('GET', '/api/perfil/foto', null, cA);
   assert.equal(daClinica.status, 200); assert.equal(daClinica.headers.get('content-type'), 'image/png'); assert.equal(daClinica.buf.length, 60);
-  await ok('PUT', 't/pacientes/' + A, { foto: 'data:text/html;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64') });
+  assert.equal((await api('PUT', 't/pacientes/' + A, { foto: 'data:text/html;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64') })).status, 400, 'a ficha só aceita uma imagem');
+  D.run('UPDATE pacientes SET foto=? WHERE id=?', 'data:text/html;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64'), A); // um valor antigo, de antes da validação
   assert.equal((await portal('GET', '/api/perfil/foto', null, cA)).status, 404, 'o que não é imagem não se serve');
   // remover
   assert.equal((await enviar(boa)).status, 200);

@@ -5,8 +5,10 @@
 // - A conta é o e-mail de UMA ficha (contaDe) e uma palavra-passe (o mesmo scrypt das contas internas, db.js hashPassword). A palavra-passe
 //   define-se por uma ligação de uso único enviada para esse e-mail (primeiro acesso, esquecimento, convite da receção); na base fica só o
 //   SHA-256 do token. As respostas de entrar e de pedir a ligação são iguais, exista ou não a conta, e demoram o mesmo.
-// - As tentativas de um estranho nunca fecham a porta ao dono: limites por endereço e por par (conta, endereço), nunca por conta; pedir
-//   ligações em nome de outro não invalida a que ele já recebeu. A receção envia a ligação a partir da ficha, sem estes limites.
+// - As tentativas de um estranho nunca fecham a porta ao dono: limites por endereço (em IPv6, por rede /64) e por par (conta, endereço).
+//   Por conta há só um teto contra a adivinhação repartida por muitos endereços (MAX_FALHAS_CONTA em 15 min): atingido, a entrada por
+//   palavra-passe dessa conta faz uma pausa, mas o dono entra sempre pela ligação enviada para o e-mail. Pedir ligações em nome de outro
+//   não invalida a que ele já recebeu. A receção envia a ligação a partir da ficha, sem estes limites.
 // - Sessão própria (cookie `psid`, só em /portal, HttpOnly, SameSite=Lax; 30 min parada, 12 h no máximo; tabela portal_sessoes). Não é uma
 //   sessão das contas internas: /api/* nunca a lê, e o cookie interno (`sid`) não vale aqui. Trocar a palavra-passe encerra as outras.
 // - A sessão chega à ficha da conta e às dos seus dependentes (pacientes.responsavel_id, que só a receção muda), relidas em cada pedido.
@@ -44,6 +46,9 @@ const MIN = 60e3, JANELA = 15 * MIN; // janela dos limites (a limpeza da tabela 
 const VALIDADE_CODIGO = 10 * MIN, MAX_TENTATIVAS = 5;
 const SESSAO_PARADA = 30 * MIN, SESSAO_MAX = 12 * 60 * MIN;
 const MAX_CODIGOS_DESTINO = 3, MAX_CODIGOS_IP = 10, MAX_ENTRADAS_IP = 20, MAX_NOVOS_IP = 3, MAX_PEDIDOS_IP = 10;
+// palavras-passe erradas para a MESMA conta, vindas de quaisquer endereços, em 15 min: acima disto é adivinhação repartida (uma rede de
+// máquinas dá a cada endereço as suas 20 tentativas). Quem se engana sozinho nunca lá chega: o par (conta, endereço) trava-o muito antes.
+const MAX_FALHAS_CONTA = 30;
 const PW_MIN = 10;
 // ligações para definir a palavra-passe: não se envia outra se há uma válida enviada há menos de 5 min; no máximo 5 por dia e por conta
 const ESPERA_LIGACAO = 5 * MIN, MAX_LIGACOES_DIA = 5;
@@ -126,12 +131,14 @@ const VALIDADE = { pw: 60 * MIN, convite: 24 * 60 * MIN };
 const ligacoesDe = pid => all("SELECT id, finalidade, usado, t FROM portal_codigos WHERE paciente_id=? AND finalidade IN ('pw','convite') AND t > ? ORDER BY id DESC", pid, Date.now() - 24 * 60 * MIN);
 const valida = (l, agora = Date.now()) => !l.usado && agora - Number(l.t) < VALIDADE[l.finalidade];
 // → 'enviada' | 'recente' (há uma ligação válida enviada há pouco: não se envia outra) | 'teto' (limite diário de e-mails para esta conta).
-// Em nenhum caso se anula uma ligação já enviada: quem pede em nome de outro não lha tira.
+// Em nenhum caso se anula uma ligação já enviada: quem pede em nome de outro não lha tira. O teto só trava enquanto houver uma ligação
+// válida por usar (está na caixa de correio do dono): esgotado o teto e expiradas todas, o dono volta a conseguir uma — senão, cinco
+// pedidos de um estranho deixavam-no um dia inteiro sem forma de recuperar a conta (no pior caso sai uma por hora).
 async function enviarLigacao(c, conta, finalidade, semLimites = false) {
   const agora = Date.now(), ls = ligacoesDe(conta.id);
   if (!semLimites) {
     if (ls.some(l => valida(l, agora) && agora - Number(l.t) < ESPERA_LIGACAO)) return 'recente';
-    if (ls.length >= MAX_LIGACOES_DIA) { D.log(null, 'portal: limite diário de ligações', `paciente=${conta.id}`); return 'teto'; }
+    if (ls.length >= MAX_LIGACOES_DIA && ls.some(l => valida(l, agora))) { D.log(null, 'portal: limite diário de ligações', `paciente=${conta.id}`); return 'teto'; }
   }
   const token = crypto.randomBytes(32).toString('base64url'), clinica = c.clinica_nome || 'Clínica';
   tx(() => {
@@ -158,8 +165,14 @@ async function recuperar(req, body) {
   if (contar('portal:ip:' + S.ipDe(req)) > MAX_PEDIDOS_IP) throw DEMASIADOS();
   const conta = contaDe(email);
   if (conta) {
-    try { await enviarLigacao(c, conta, 'pw'); }
-    catch (e) { console.error('portal: envio da ligação:', e.message); D.log(null, 'portal: envio da ligação falhou', `paciente=${conta.id}: ${String(e.message).slice(0, 200)}`); }
+    // a resposta NÃO espera pelo servidor de e-mail: com um SMTP lento (mais do que o atraso comum) demorava mais para um e-mail com conta
+    // do que para um sem conta, e isso dizia quem é paciente. O envio continua depois da resposta (num alojamento serverless, waitUntil).
+    const envio = enviarLigacao(c, conta, 'pw')
+      .catch(e => { console.error('portal: envio da ligação:', e.message); D.log(null, 'portal: envio da ligação falhou', `paciente=${conta.id}: ${String(e.message).slice(0, 200)}`); });
+    // numa função serverless o processo pode parar depois da resposta: aí o envio entrega-se ao waitUntil da plataforma e, se não o houver,
+    // espera-se por ele como antes (a diferença de tempo só existe com um SMTP mais lento do que o atraso comum)
+    const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+    if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(envio); else if (process.env.VERCEL) await envio;
   }
   await esperar(fim);
   return { ok: true }; // igual para um e-mail sem conta
@@ -181,14 +194,18 @@ function abrirSessao(req, res, conta) {
 const esperaDoPar = f => f && Number(f.n) >= 3 && Date.now() - Number(f.t) < JANELA ? Math.min(2 ** (Number(f.n) - 3), 300) * 1000 - (Date.now() - Number(f.t)) : 0;
 const falhaNoPar = chave => run(`INSERT INTO tentativas_login AS f (chave, n, t) VALUES (?,1,?) ON CONFLICT (chave) DO UPDATE SET n = CASE WHEN excluded.t - f.t < ${JANELA} THEN f.n ELSE 0 END + 1, t = excluded.t`, chave, Date.now());
 const SEGUNDOS = ms => { const s = Math.ceil(ms / 1000); return s >= 90 ? `${Math.ceil(s / 60)} minutos` : `${s} s`; };
-function conferirPw(req, email, pw, conta) {
-  const ip = S.ipDe(req), kIp = 'portal:e:' + ip, kPar = `portal:c:${hmac('conta|' + (email || '')).slice(0, 32)}|${ip}`;
+// comSessao: quem já tem sessão aberta (trocar a palavra-passe, mudar o e-mail) não fica à espera do teto da conta, que é para quem entra
+function conferirPw(req, email, pw, conta, comSessao = false) {
+  const ip = S.ipDe(req), kConta = hmac('conta|' + (email || '')).slice(0, 32), kIp = 'portal:e:' + ip, kPar = `portal:c:${kConta}|${ip}`, kTeto = 'portal:a:' + kConta;
   if (contados(kIp) >= MAX_ENTRADAS_IP) throw DEMASIADOS();
   const espera = esperaDoPar(get('SELECT n, t FROM tentativas_login WHERE chave=?', kPar));
   if (espera > 0) throw erro(429, `Demasiadas tentativas falhadas. Aguarde ${SEGUNDOS(espera)} e volte a tentar.`);
-  const h = conta && get('SELECT pass_hash FROM portal_contas WHERE paciente_id=?', conta.id)?.pass_hash;
+  // igual para um e-mail sem conta (a chave é do e-mail escrito, exista ou não): não diz quem é paciente
+  if (!comSessao && contados(kTeto) >= MAX_FALHAS_CONTA) throw erro(429, 'Houve demasiadas tentativas falhadas de entrar com este e-mail. Para entrar agora, peça uma ligação em «Primeiro acesso ou esqueci-me da palavra-passe»; ou aguarde 15 minutos.', 'teto_conta');
+  // as mesmas idas à base de dados com ou sem conta (num Postgres remoto cada uma é uma ida à rede: a diferença media-se de fora)
+  const h = get('SELECT pass_hash FROM portal_contas WHERE paciente_id=?', conta ? conta.id : -1)?.pass_hash;
   const certo = D.checkPassword(String(pw ?? '').slice(0, 200), h || HASH_FALSO) && !!h;
-  if (!certo) { contar(kIp); falhaNoPar(kPar); return false; }
+  if (!certo) { contar(kIp); falhaNoPar(kPar); if (!comSessao) contar(kTeto); return false; }
   run('DELETE FROM tentativas_login WHERE chave=?', kPar);
   return true;
 }
@@ -223,7 +240,7 @@ function definir(req, res, body) {
 }
 // Trocar a palavra-passe dentro da sessão: pede a atual e encerra as outras sessões da conta.
 function trocarPw(req, s, body) {
-  if (!conferirPw(req, s.conta.email, body.atual, s.conta)) throw erro(401, 'A palavra-passe atual não está certa.');
+  if (!conferirPw(req, s.conta.email, body.atual, s.conta, true)) throw erro(401, 'A palavra-passe atual não está certa.');
   const hash = D.hashPassword(validarPw(body.nova, s.conta.email));
   tx(() => {
     run('UPDATE portal_contas SET pass_hash=?, pw_em=agora() WHERE paciente_id=?', hash, s.conta.id);
@@ -547,7 +564,7 @@ async function pedirMudanca(req, s, pid, body) {
   const campo = Object.hasOwn(CAMPOS, body.campo) ? body.campo : null, alvo = destinoDe(body.valor), c = cfg(), fim = performance.now() + atraso();
   if (!campo || !alvo || alvo.canal !== CAMPOS[campo]) throw erro(400, campo === 'telemovel' ? TEL_MSG : 'O e-mail não parece válido.');
   // o e-mail da própria conta é com o que se entra e se recupera a palavra-passe: mudá-lo pede a palavra-passe atual (uma sessão esquecida aberta não chega)
-  if (campo === 'email' && pid === s.conta.id && !conferirPw(req, s.conta.email, body.atual, s.conta)) throw erro(401, 'A palavra-passe atual não está certa.', 'pw');
+  if (campo === 'email' && pid === s.conta.id && !conferirPw(req, s.conta.email, body.atual, s.conta, true)) throw erro(401, 'A palavra-passe atual não está certa.', 'pw');
   if (campo === 'email' && emailAlheio(s, alvo.destino)) { D.log(null, 'portal: e-mail recusado', `paciente=${pid}: já está noutra ficha`); throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.'); }
   if (!(alvo.canal === 'email' ? COM.emailConfigurado(c) : COM.smsConfigurado(c))) throw erro(409, `Nesta clínica não é possível confirmar ${campo === 'email' ? 'um e-mail' : 'um telemóvel'} novo por aqui. Fale com a receção.`);
   if (contar('portal:ip:' + S.ipDe(req)) > MAX_CODIGOS_IP || contar('portal:d:' + hmac('destino|' + alvo.destino).slice(0, 32)) > MAX_CODIGOS_DESTINO) throw DEMASIADOS();
@@ -746,6 +763,27 @@ function validarResponsavel(id, o, user) {
   D.log(user.id, 'encarregado do paciente', `paciente=${id ?? 'novo'}: ${atual ?? '—'} → ${novo ?? '—'}`);
 }
 
+// E-mail da ficha no CRUD interno. A conta da Área do paciente É o e-mail, por isso:
+// - numa ficha com dependentes (um encarregado) só a receção e o administrador o mudam, como só eles ligam dependentes: quem o mudasse
+//   para um endereço seu e pedisse a ligação de «esqueci-me» entrava na conta e chegava às fichas dos dependentes (um médico, a pacientes
+//   que não lhe estão atribuídos);
+// - → true se o e-mail muda mesmo (quem chama grava a ficha e chama emailMudadoPelaClinica na mesma transação).
+function validarEmailDaConta(id, o, user) {
+  if (!('email' in o)) return false;
+  const atual = get('SELECT email FROM pacientes WHERE id=?', id)?.email;
+  if (String(o.email ?? '').trim().toLowerCase() === String(atual ?? '').trim().toLowerCase()) return false;
+  if (!['admin', 'rececao'].includes(user.perfil) && get('SELECT 1 FROM pacientes WHERE responsavel_id=?', id))
+    throw erro(403, 'Este paciente é encarregado de outros: só a receção e o administrador lhe mudam o e-mail (é com ele que entra na Área do paciente).');
+  return true;
+}
+// A clínica mudou o e-mail (estava errado, era de outra pessoa): quem tinha a conta pelo e-mail antigo deixa de entrar — a palavra-passe,
+// as sessões e as ligações por usar acabam ali. O dono do e-mail novo define a sua pela ligação de primeiro acesso.
+function emailMudadoPelaClinica(pid, user) {
+  const n = run('DELETE FROM portal_contas WHERE paciente_id=?', pid).changes + run('DELETE FROM portal_sessoes WHERE conta_id=?', pid).changes
+    + run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND usado=0", pid).changes;
+  if (n) D.log(user.id, 'Área do paciente: conta encerrada', `paciente=${pid}: o e-mail da ficha foi alterado pela clínica`);
+}
+
 // ---------- HTTP ----------
 const CAB = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -838,4 +876,4 @@ function ligar(s) {
   return module.exports;
 }
 
-module.exports = { ligar, tratar, daFicha, validarResponsavel, destinoDe, telemovelDe, contaDe, dimensoes, vagas, regras };
+module.exports = { ligar, tratar, daFicha, validarResponsavel, validarEmailDaConta, emailMudadoPelaClinica, destinoDe, telemovelDe, contaDe, dimensoes, vagas, regras };

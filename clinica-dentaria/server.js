@@ -2,6 +2,7 @@
 // Servidor HTTP da aplicação (sem dependências externas)
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -176,6 +177,14 @@ const TABLES = {
   movimentos_stock: { cols: ['produto_id', 'armazem_id', 'tipo', 'qtd', 'lote', 'validade', 'data', 'motivo'], order: 'data DESC, id DESC' },
 };
 
+// pacientes.foto: a imagem reduzida que a ficha grava (data:…) ou o valor que já lá está (o endereço interno da fotografia carregada pelo
+// paciente). Um endereço qualquer punha o browser de quem abre a ficha a pedir a imagem a um servidor de fora.
+function validarFoto(o, id) {
+  if (o.foto == null) return;
+  if (id && o.foto === get('SELECT foto FROM pacientes WHERE id=?', id)?.foto) return;
+  if (typeof o.foto !== 'string' || o.foto.length > 500e3 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(o.foto)) throw new HttpError(400, 'Fotografia inválida: escolha uma imagem (JPEG, PNG ou WebP)');
+}
+
 function pick(body, cols) {
   const o = {};
   for (const c of cols) if (Object.prototype.hasOwnProperty.call(body, c)) {
@@ -203,9 +212,14 @@ function crud(method, table, id, query, body, user) {
   const def = Object.hasOwn(TABLES, table) ? TABLES[table] : null; // /api/t/constructor não é uma tabela
   if (!def) throw new HttpError(404, 'Recurso desconhecido');
   if (method === 'GET') {
-    if (id) { const row = get(`SELECT * FROM ${table} WHERE id=?`, id); if (!row) throw new HttpError(404, 'Não encontrado'); return row; }
+    if (id) {
+      const row = get(`SELECT * FROM ${table} WHERE id=?`, id);
+      if (!row || (table === 'bloqueios' && restrito(user) && row.medico_id != null && row.medico_id !== user.medico_id)) throw new HttpError(404, 'Não encontrado');
+      return row;
+    }
     const where = []; const params = [];
     for (const c of [...def.cols, ...(def.filtros || []), 'id']) if (query.has(c)) { where.push(`${c} = ?`); params.push(query.get(c)); }
+    if (table === 'bloqueios' && restrito(user)) { where.push('(medico_id IS NULL OR medico_id = ?)'); params.push(user.medico_id ?? -1); } // como em /api/bloqueios: não as ausências dos colegas
     const colPac = table === 'pacientes' ? 'id' : [...def.cols, ...(def.filtros || [])].includes('paciente_id') ? 'paciente_id' : null;
     if (colPac) soMeus(user, colPac, where, params);
     // pacientes: as fotos (base64) de milhares de fichas davam dezenas de MB; a lista vem sem elas e limitada
@@ -228,6 +242,15 @@ function crud(method, table, id, query, body, user) {
   // voltar a planear um realizado abriria caminho a apagá-lo: também só o admin
   if (method === 'PUT' && table === 'tratamentos' && 'estado' in body && body.estado !== 'realizado' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)) requireAdmin(user);
   if (method === 'DELETE' && (table === 'proteses' || (table === 'tratamentos' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)))) requireAdmin(user);
+  // o médico só cria, altera e apaga as SUAS ausências (as dos colegas e as da clínica são da receção e do administrador)
+  if (table === 'bloqueios' && method === 'POST' && (!body.inicio || !body.fim)) throw new HttpError(400, 'Indique o início e o fim');
+  if (table === 'bloqueios' && restrito(user)) {
+    const meu = v => v != null && v !== '' && Number(v) === user.medico_id;
+    const atual = id && get('SELECT medico_id FROM bloqueios WHERE id=?', id);
+    if (method === 'POST' && !('medico_id' in body)) body.medico_id = user.medico_id; // sem médico indicado, a ausência é a dele
+    if ((atual && !meu(atual.medico_id)) || (method !== 'DELETE' && 'medico_id' in body && !meu(body.medico_id)))
+      throw new HttpError(403, 'O perfil de médico só gere as suas próprias ausências: peça à receção ou a um administrador.');
+  }
   if (table === 'anexos') { const r = ANX.antesCrud(method, id, body, user); if (r) return r; } // normaliza o body antes do pick
   // comparticipação de 100 % daria ao paciente uma fatura de total 0, que o núcleo fiscal só aceita em ofertas e abates de adiantamento
   if (table === 'entidades' && body.comparticipacao_pct != null && body.comparticipacao_pct !== '' && !(Number(body.comparticipacao_pct) >= 0 && Number(body.comparticipacao_pct) < 100)) {
@@ -238,7 +261,7 @@ function crud(method, table, id, query, body, user) {
     if (table === 'pacientes') {
       if (!o.nome) throw new HttpError(400, 'O nome é obrigatório');
       // obrigatória ao criar (a idade decide o cheque-dentista e quem é encarregado de quem); as fichas antigas e importadas podem não a ter
-      o.data_nasc = D.validarDataNasc(o.data_nasc, true); PORTAL.validarResponsavel(null, o, user);
+      o.data_nasc = D.validarDataNasc(o.data_nasc, true); PORTAL.validarResponsavel(null, o, user); validarFoto(o);
       if (!o.numero) o.numero = (get('SELECT MAX(numero) m FROM pacientes').m || 0) + 1;
       o.alterado_por = user.id; o.alterado_em = agora();
       validarNif(o.nif);
@@ -263,19 +286,20 @@ function crud(method, table, id, query, body, user) {
   if (!id) throw new HttpError(400, 'Falta o id');
   if (method === 'PUT') {
     if (!get(`SELECT 1 FROM ${table} WHERE id=?`, id)) throw new HttpError(404, 'Não encontrado');
-    const o = pick(body, def.cols);
+    const o = pick(body, def.cols); let emailMudou = false;
     if (table === 'pacientes') {
       if ('nif' in o) validarNif(o.nif);
       if (o.agregado_id && Number(o.agregado_id) === Number(id)) o.agregado_id = null;
       if ('data_nasc' in o) o.data_nasc = D.validarDataNasc(o.data_nasc);
-      PORTAL.validarResponsavel(id, o, user);
+      PORTAL.validarResponsavel(id, o, user); validarFoto(o, id);
+      emailMudou = PORTAL.validarEmailDaConta(id, o, user);
       o.alterado_por = user.id; o.alterado_em = agora();
       // só quando o médico assistente muda: gravar a ficha não desfaz uma atribuição retirada
       if (o.medico_id && Number(o.medico_id) !== get('SELECT medico_id FROM pacientes WHERE id=?', id).medico_id) medicoNoPaciente(id, o.medico_id, 'Médico assistente', user, 'o atribuir');
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     FISCAL.dadosMestres(table, id, o);
-    update(table, id, o);
+    tx(() => { update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); });
     D.log(user.id, `editar ${table}`, `id=${id}`);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
@@ -779,7 +803,15 @@ function estatisticas(q, user) {
 // ---------- SMS ----------
 const SEGREDOS = ['smtp_password', 'sms_token'];
 const MASCARA = '••••••••';
-function cfgPublica() { const c = D.getConfig(); for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA; delete c.links_segredo; return c; }
+// quem não é administrador não recebe a configuração dos fornecedores de e-mail e SMS (utilizador, conta, URL da API — que pode trazer uma
+// chave); ficam o servidor e o remetente do e-mail, com que os ecrãs sabem se há envio por e-mail
+function cfgPublica(user) {
+  const c = D.getConfig();
+  for (const k of SEGREDOS) if (c[k]) c[k] = MASCARA;
+  delete c.links_segredo;
+  if (!isAdmin(user)) for (const k of Object.keys(c)) if (/^(smtp_|sms_)/.test(k) && k !== 'smtp_host' && k !== 'smtp_de') delete c[k];
+  return c;
+}
 const { emailConfigurado, smsConfigurado } = COM;
 
 // endereço com que o pedido chegou (https://host): serve as ligações das mensagens quando a config url_publica está vazia
@@ -789,7 +821,17 @@ function baseDe(req) {
   return /^[\w.-]+(:\d+)?$/.test(host) ? `${https_ ? 'https' : 'http'}://${host}` : '';
 }
 // o endereço de quem pede (atrás de um proxy de confiança, o que o proxy acrescentou): chave dos limites das páginas públicas
-const ipDe = req => String((TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress || '').slice(0, 100);
+// Em IPv6 conta a rede /64 (um só assinante tem 2^64 endereços: com o endereço inteiro, cada pedido vinha de um "posto" novo e os limites
+// não limitavam nada); um IPv4 mapeado (::ffff:a.b.c.d) é o IPv4.
+function redeDe(ip) {
+  const s = String(ip || '').trim().replace(/%.*$/, ''), v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
+  if (v4) return v4[1];
+  if (!net.isIPv6(s)) return s.slice(0, 100);
+  const [a, b = ''] = s.toLowerCase().split('::'), ini = a ? a.split(':') : [], fim = b ? b.split(':') : [];
+  const grupos = s.includes('::') ? [...ini, ...Array(Math.max(0, 8 - ini.length - fim.length)).fill('0'), ...fim] : ini;
+  return grupos.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+const ipDe = req => redeDe((TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim()) || req.socket.remoteAddress);
 // pedidos que alteram dados vindos de outra origem são recusados (defesa contra CSRF além do SameSite do cookie)
 function origemOk(req) {
   if (!req.headers.origin) return true;
@@ -1043,7 +1085,7 @@ function listagem(tipo, q, user) {
     }
     case 'ausencias': {
       const rows = all(`SELECT b.*, COALESCE(md.nome,'Todos (clínica)') medico_nome FROM bloqueios b LEFT JOIN medicos md ON md.id=b.medico_id
-        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ateF, de + 'T00:00').map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
+        WHERE b.inicio <= ? AND b.fim >= ? ORDER BY b.inicio`, ateF, de + 'T00:00').filter(b => !restrito(user) || !b.medico_id || b.medico_id === user.medico_id).map(b => ({ ...b, tipo_nome: TIPOS_BLOQ[b.tipo] || b.tipo }));
       return { titulo: 'Férias e ausências dos médicos', cols: [{ k: 'medico_nome', h: 'Médico' }, { k: 'tipo_nome', h: 'Tipo' }, { k: 'inicio', h: 'Início', t: DT }, { k: 'fim', h: 'Fim', t: DT }, { k: 'motivo', h: 'Motivo' }], rows };
     }
     case 'espera': {
@@ -1163,8 +1205,7 @@ async function api(req, res, url) {
   if (parts[0] === 'login') {
     if (m !== 'POST') throw new HttpError(405, 'Método não suportado');
     const login = String(body.login || '').trim();
-    const xff = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim();
-    const ip = 'ip:' + String(xff || req.socket.remoteAddress || '').slice(0, 100), conta = 'conta:' + login.normalize('NFKC').toLowerCase().slice(0, 100);
+    const ip = 'ip:' + ipDe(req), conta = 'conta:' + login.normalize('NFKC').toLowerCase().slice(0, 100);
     const bloq = bloqueioLogin(ip, conta);
     if (bloq) throw new HttpError(429, bloq);
     const u = get('SELECT * FROM users WHERE login=? AND ativo=1', login);
@@ -1209,7 +1250,7 @@ async function api(req, res, url) {
     }
     case 'config':
       if (r1 === 'logo') return logotipo(m, req, res, user); // GET/PUT/DELETE /api/config/logo
-      if (m === 'GET') return cfgPublica();
+      if (m === 'GET') return cfgPublica(user);
       requireAdmin(user);
       if (Object.keys(body).some(k => /^(fiscal_|oferta_)/.test(k))) throw new HttpError(400, 'A configuração fiscal altera-se em Configuração › Faturação certificada');
       if (Object.keys(body).some(k => /^(backup_|saft_|instalado_|links_)/.test(k))) throw new HttpError(400, 'Estes registos são mantidos pela aplicação e não se alteram aqui');
@@ -1220,7 +1261,7 @@ async function api(req, res, url) {
       }
       for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
       D.log(user.id, 'alterar configuração', Object.keys(body).join(','));
-      return cfgPublica();
+      return cfgPublica(user);
     case 'servicos-frequentes': {
       const mid = q.get('medico_id') ? Number(q.get('medico_id')) : null;
       if (mid !== null && !Number.isInteger(mid)) throw new HttpError(400, 'medico_id inválido');
@@ -1238,7 +1279,7 @@ async function api(req, res, url) {
         meios_pagamento: Object.keys(FISCAL.MECANISMOS), motivos_nc: Object.entries(FISCAL.MOTIVOS_NC), // listas únicas do núcleo fiscal
 
         tipos_bloqueio: TIPOS_BLOQ, utilizadores: all('SELECT id, nome FROM users ORDER BY nome'), anexo_categorias: ANX.CATEGORIAS,
-        config: cfgPublica(),
+        config: cfgPublica(user),
       };
     case 'users': {
       requireAdmin(user);
@@ -1686,6 +1727,9 @@ const CONTAR = process.env.DB_CONTAR === '1';
 async function tratar(req, res) {
   if (CONTAR) { const n0 = D.db.instrucoes, wh = res.writeHead; res.writeHead = function (...a) { res.setHeader('X-DB-Queries', D.db.instrucoes - n0); return wh.apply(res, a); }; }
   if (HTTPS) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  // base de todas as respostas (as páginas públicas põem os seus, mais apertados, por cima): o tipo é o declarado, a aplicação não se
+  // mostra dentro de páginas de outros sítios e as ligações para fora não levam o endereço de onde se veio
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Referrer-Policy', 'same-origin');
   try {
     const url = new URL(req.url, 'http://localhost');
     if (D.faltaAdmin) {
