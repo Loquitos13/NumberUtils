@@ -160,6 +160,7 @@ async function main() {
       await fecharModais(); await toasts();
       await page.click('#btn-new-pac'); await page.waitForSelector(`${modalTopo} input[name=nome]`);
       await page.fill(`${modalTopo} input[name=nome]`, 'Teste NIF Errado');
+      await page.fill(`${modalTopo} input[name=data_nasc]`, '1990-01-01');
       await page.fill(`${modalTopo} input[name=nif]`, '123456780');
       const resp = page.waitForResponse(r => r.url().includes('/api/t/pacientes') && r.request().method() === 'POST');
       // o 400 é provocado: aceita-se desde antes do clique até o erro estar no ecrã (a mensagem da consola pode chegar antes ou bem depois da resposta)
@@ -299,7 +300,7 @@ async function main() {
       const falhas = [];
       const tenta = async (nome, fn, re) => { try { await toasts(); await fn(); await esperaToast(re); } catch (e) { falhas.push(`${nome}: ${e.message.slice(0, 80)}`); } await fecharModais(); };
       await tenta('paciente', async () => {
-        await page.click('#btn-new-pac'); await page.fill(`${modalTopo} input[name=nome]`, 'Paciente Toast');
+        await page.click('#btn-new-pac'); await page.fill(`${modalTopo} input[name=nome]`, 'Paciente Toast'); await page.fill(`${modalTopo} input[name=data_nasc]`, '1990-01-01');
         await page.locator(`${modalTopo} footer button.primary`).click();
       }, /Paciente guardado/);
       await tenta('tratamento', async () => {

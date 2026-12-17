@@ -26,7 +26,7 @@ before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente Teste' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Teste' })).id;
   const trat = preco => ok('POST', 't/tratamentos', { paciente_id: pid, descricao: 'Tratamento ' + preco, preco, iva: 0, estado: 'realizado', data: hoje() });
   t1 = (await trat(50)).id; t2 = (await trat(80)).id;
 });

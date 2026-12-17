@@ -54,8 +54,8 @@ before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
-  semNif = (await ok('POST', 't/pacientes', { nome: 'Rui <b>Sem</b> Nif', email: 'rui@exemplo.pt' })).id;
-  comNif = (await ok('POST', 't/pacientes', { nome: 'Marta Contribuinte', nif: '123456789', morada: 'Rua das Flores, 7', cod_postal: '4000-123', localidade: 'Porto' })).id;
+  semNif = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Rui <b>Sem</b> Nif', email: 'rui@exemplo.pt' })).id;
+  comNif = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Marta Contribuinte', nif: '123456789', morada: 'Rua das Flores, 7', cod_postal: '4000-123', localidade: 'Porto' })).id;
   medico = (await ok('POST', 't/medicos', { nome: 'Dra. Alfa', ativo: 1 })).id;
   await ok('POST', 'users', { nome: 'Alfa', login: 'alfa', password: 'provisoria1', perfil: 'medico', medico_id: medico });
   D.run("UPDATE users SET trocar_pw=0 WHERE login='alfa'");

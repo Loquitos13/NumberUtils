@@ -81,7 +81,7 @@ const DIA0 = '2031-03-04'; // terça-feira
 const dia = n => { const d = new Date(DIA0 + 'T12:00'); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const relogio = (n, hora) => mock.timers.setTime(new Date(`${dia(n)}T${hora}`).getTime());
 let est, modelos, MED, seq = 0;
-const paciente = async (extra = {}) => { seq++; return (await ok('POST', 't/pacientes', { nome: `Paciente${seq} Teste`, telemovel: '9000002' + String(seq).padStart(2, '0'), email: `p${seq}@example.com`, ...extra })).id; };
+const paciente = async (extra = {}) => { seq++; return (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: `Paciente${seq} Teste`, telemovel: '9000002' + String(seq).padStart(2, '0'), email: `p${seq}@example.com`, ...extra })).id; };
 const marcar = async (p, n, hora, extra = {}) => (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: MED, inicio: `${dia(n)}T${hora}`, fim: `${dia(n)}T${hora.slice(0, 3)}${String(Number(hora.slice(3)) + 20).padStart(2, '0')}`, forcar: true, sem_aviso: true, ...extra })).id;
 const marc = id => ok('GET', 'marcacoes/' + id);
 // consulta realizada: criar "Concluída" pede a cobrança (409 por_cobrar); fecha-se sem cobrança

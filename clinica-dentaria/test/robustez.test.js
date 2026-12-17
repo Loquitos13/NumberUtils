@@ -33,8 +33,8 @@ before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
-  pA = (await ok('POST', 't/pacientes', { nome: 'Ana Robusta' })).id;
-  pB = (await ok('POST', 't/pacientes', { nome: 'Bruno Robusto' })).id;
+  pA = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Ana Robusta' })).id;
+  pB = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Bruno Robusto' })).id;
   await ok('POST', 'users', { nome: 'Receção', login: 'rec', password: 'provisoria1', perfil: 'rececao' });
   ckRec = (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'rec', password: 'provisoria1' }) }))
     .headers.get('set-cookie').split(';')[0];
@@ -93,7 +93,7 @@ test('anamnese sem paciente e orçamento com data inválida dão 400', async () 
 });
 
 test('devedores e pendentes batem certo com o saldo de cada paciente', async () => {
-  const pC = (await ok('POST', 't/pacientes', { nome: 'Carla Credora' })).id;
+  const pC = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Carla Credora' })).id;
   await ok('POST', `pacientes/${pC}/adiantamento`, { valor: 15 }); // dinheiro recebido sem ato: fatura-recibo de adiantamento
   await fatura(pB, 70);
   const ft = await fatura(pA, 60);
@@ -208,9 +208,9 @@ test('revisões: última consulta realizada há mais de um ano e sem marcação 
     const m = await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: med, inicio, fim: inicio.slice(0, 11) + '11:00', forcar: true });
     if (estado_id) { await ok('POST', `consultas/${m.id}/cobrar`, { sem_cobranca: 'Consulta de controlo' }); assert.equal((await ok('GET', `marcacoes/${m.id}`)).estado_id, estado_id); }
   };
-  const pR = (await ok('POST', 't/pacientes', { nome: 'Rev Antiga' })).id;
-  const pF = (await ok('POST', 't/pacientes', { nome: 'Rev Com Futura' })).id;
-  const pN = (await ok('POST', 't/pacientes', { nome: 'Rev Recente' })).id;
+  const pR = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Rev Antiga' })).id;
+  const pF = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Rev Com Futura' })).id;
+  const pN = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Rev Recente' })).id;
   await mk(pR, '2020-03-02T10:00', real);
   await mk(pF, '2020-03-02T10:00', real); await mk(pF, '2099-03-02T10:00');
   await mk(pN, hoje() + 'T10:00', real);

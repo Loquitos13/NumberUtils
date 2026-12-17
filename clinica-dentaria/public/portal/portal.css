@@ -67,7 +67,7 @@ main:focus { outline: none; }
 label.f { display: block; font-size: .95rem; font-weight: 600; margin: 14px 0 5px; }
 label.f:first-child { margin-top: 0; }
 .dica { display: block; font-size: .88rem; font-weight: 400; color: var(--muted); }
-input[type="text"], input[type="email"], input[type="tel"], input[type="date"], select, textarea { display: block; width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid #8a919c; border-radius: 6px;
+input[type="text"], input[type="password"], input[type="email"], input[type="tel"], input[type="date"], select, textarea { display: block; width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid #8a919c; border-radius: 6px;
   background: #fff; color: var(--ink); font: inherit; font-size: 17px; }
 textarea { min-height: 84px; resize: vertical; }
 input.codigo { font-size: 1.6rem; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
@@ -129,3 +129,8 @@ input.codigo { font-size: 1.6rem; letter-spacing: .3em; text-align: center; font
 legend.f { padding: 0; margin: 0 0 6px; font-size: .95rem; font-weight: 600; }
 details > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; color: var(--blue); }
 details[open] > summary { margin-bottom: 8px; }
+
+.pessoa { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.pessoa label.f { margin: 0; white-space: nowrap; }
+.pessoa select { flex: 1; min-width: 0; }
+.caixa.peq { font-size: .92rem; margin-top: 6px; }

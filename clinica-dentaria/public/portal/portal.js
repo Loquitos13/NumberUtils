@@ -23,7 +23,22 @@
     [].concat(filhos == null ? [] : filhos).forEach(function (f) { if (f != null && f !== false) el.appendChild(typeof f === 'object' ? f : document.createTextNode(String(f))); });
     return el;
   }
-  function mostrar(nos) { app.textContent = ''; [].concat(nos).forEach(function (n) { if (n) app.appendChild(n); }); }
+  function mostrar(nos) { app.textContent = ''; var sp = seletorPessoa(); if (sp) app.appendChild(sp); [].concat(nos).forEach(function (n) { if (n) app.appendChild(n); }); }
+  // quem tem dependentes (filhos) escolhe de quem são as consultas, as marcações e o perfil que está a ver
+  function seletorPessoa() {
+    var s = E.estado && E.estado.sessao;
+    if (!s || s.pessoas.length < 2 || definirToken) return null;
+    var sel = h('select', { id: 'pessoa' }, s.pessoas.map(function (p) { return h('option', { value: String(p.id), selected: p.id === s.pessoa }, p.nome + (p.id === s.conta ? ' (eu)' : '')); }));
+    sel.addEventListener('change', async function () {
+      var id = Number(sel.value);
+      try { await api('POST', 'pessoa', { id: id }); s.pessoa = id; } catch (e) { aviso(e.message, true); }
+      desenhar();
+    });
+    return h('div', { cls: 'c pessoa' }, [h('label', { cls: 'f', for: 'pessoa' }, 'A ver'), sel]);
+  }
+  function eConta() { var s = E.estado.sessao; return s.pessoa === s.conta; }
+  function primeiroNome() { var s = E.estado.sessao, p = s.pessoas.filter(function (x) { return x.id === s.pessoa; })[0]; return p ? p.nome.split(/\s+/)[0] : ''; }
+  function comPessoa(url) { return url + (url.indexOf('?') < 0 ? '?' : '&') + 'p=' + E.estado.sessao.pessoa; }
   function dataDe(iso) { var p = iso.slice(0, 10).split('-'); return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])); }
   function dataLonga(iso) { var d = dataDe(iso); return DIAS[d.getDay()] + ', ' + d.getDate() + ' de ' + MESES[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' de ' + d.getFullYear() : ''); }
   function dataCurta(iso) { return iso.slice(0, 10).split('-').reverse().join('/'); }
@@ -39,7 +54,8 @@
   }
   // pedido à API do portal: devolve o JSON ou lança um erro com a mensagem do servidor; sessão terminada → volta à entrada
   async function api(metodo, caminho, corpo, binario) {
-    var o = { method: metodo, credentials: 'same-origin', headers: {} };
+    var o = { method: metodo, credentials: 'same-origin', headers: {} }, ses = E.estado && E.estado.sessao;
+    if (ses && ses.pessoa) o.headers['X-Pessoa'] = String(ses.pessoa); // a pessoa que esta janela está a ver (a conta ou um dependente)
     if (binario) { o.body = corpo; o.headers['Content-Type'] = 'application/octet-stream'; }
     else if (corpo) { o.body = JSON.stringify(corpo); o.headers['Content-Type'] = 'application/json'; }
     var r;
@@ -79,9 +95,9 @@
     var rod = document.getElementById('rodape'); rod.textContent = '';
     rod.appendChild(document.createTextNode([c.nome, c.morada].filter(Boolean).join(' · ')));
     if (c.telefone) { rod.appendChild(document.createTextNode(' · ')); rod.appendChild(h('a', { href: 'tel:' + c.telefone.replace(/[^\d+]/g, '') }, c.telefone)); }
-    var pessoa = s && s.pessoa ? s.pessoas.filter(function (p) { return p.id === s.pessoa; })[0] : null;
+    var pessoa = s && !definirToken ? s.pessoas.filter(function (p) { return p.id === s.conta; })[0] : null;
     var quem = document.getElementById('quem'); quem.hidden = !pessoa; quem.textContent = pessoa ? pessoa.nome : '';
-    document.getElementById('sair').hidden = !s;
+    document.getElementById('sair').hidden = !s || !!definirToken;
     abas.hidden = !pessoa; abas.textContent = '';
     if (pessoa) [['consultas', 'Consultas'], ['marcar', 'Marcar'], ['perfil', 'Perfil']].forEach(function (a) {
       abas.appendChild(h('button', { type: 'button', 'aria-current': E.aba === a[0] ? 'page' : null, onclick: function () { ir(a[0]); } }, a[1]));
@@ -91,8 +107,8 @@
   function desenhar() {
     moldura();
     var s = E.estado.sessao;
+    if (definirToken) return ecraDefinir();
     if (!s) return ecraEntrar();
-    if (!s.pessoa) return ecraPessoas();
     return ({ consultas: ecraConsultas, marcar: ecraMarcar, perfil: ecraPerfil })[E.aba]();
   }
   document.getElementById('sair').addEventListener('click', async function () {
@@ -102,41 +118,82 @@
   async function recarregarEstado() { E.estado = await api('GET', 'estado'); }
 
   // ---------- entrar ----------
-  function ecraEntrar() {
-    var can = E.estado.canais, c = E.estado.clinica;
-    var rot = can.email && can.sms ? 'E-mail ou telemóvel' : can.email ? 'E-mail' : 'Telemóvel';
-    var inC = h('input', { type: can.email ? 'text' : 'tel', inputmode: can.email ? 'email' : 'tel', autocomplete: can.email ? 'username' : 'tel', autocapitalize: 'none', spellcheck: 'false', required: true, maxlength: 200 });
-    var passo1 = formulario([
+  function inEmail(valor) { return h('input', { type: 'email', inputmode: 'email', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, maxlength: 200, value: valor || '' }); }
+  // palavra-passe com "mostrar": quem escreve num telemóvel vê o que escreveu, sem ter de a repetir
+  function inPw(auto) {
+    var i = h('input', { type: 'password', autocomplete: auto, required: true, maxlength: 200 }), ver = h('input', { type: 'checkbox' });
+    ver.addEventListener('change', function () { i.type = ver.checked ? 'text' : 'password'; });
+    return { input: i, mostrar: h('label', { cls: 'caixa peq' }, [ver, h('span', null, 'Mostrar a palavra-passe')]) };
+  }
+  function ecraEntrar(email) {
+    var c = E.estado.clinica, inE = inEmail(email), pw = inPw('current-password');
+    var f = formulario([
       h('h1', null, 'Área do paciente'),
       h('p', null, 'Veja as suas consultas e faturas, marque consultas e mantenha os seus dados em dia.'),
-      campo(rot, inC, 'O que deu à clínica e está na sua ficha.'),
-      h('div', { cls: 'acoes' }, h('button', { type: 'submit', cls: 'b p bloco' }, 'Enviar código de acesso')),
-      h('p', { cls: 'muted peq' }, 'Não há palavra-passe: enviamos-lhe um código de 6 dígitos de cada vez que entra.'),
-    ], async function () {
-      var contacto = inC.value.trim();
-      if (!contacto) throw new Error('Escreva o seu ' + rot.toLowerCase() + '.');
-      var r = await api('POST', 'codigo', { contacto: contacto });
-      passoCodigo(contacto, r.canal);
-    });
-    var novo = h('details', { cls: 'c estreito' }, [h('summary', null, 'Ainda não é paciente?'), formNovo(c)]);
-    mostrar([h('div', { cls: 'c estreito' }, passo1), novo]);
-  }
-  function passoCodigo(contacto, canal) {
-    var inK = h('input', { type: 'text', cls: 'codigo', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]*', maxlength: 7, required: true, 'aria-describedby': 'ajuda-codigo' });
-    var f = formulario([
-      h('h1', null, 'Escreva o código'),
-      h('p', { id: 'ajuda-codigo' }, ['Se ', h('b', null, contacto), ' estiver na sua ficha, vai receber ' + (canal === 'sms' ? 'um SMS' : 'um e-mail') + ' com um código de 6 dígitos dentro de momentos. Vale 10 minutos.']),
-      campo('Código de 6 dígitos', inK),
+      campo('E-mail', inE, 'O que deu à clínica e está na sua ficha.'),
+      campo('Palavra-passe', pw.input), pw.mostrar,
       h('div', { cls: 'acoes' }, h('button', { type: 'submit', cls: 'b p bloco' }, 'Entrar')),
-      h('p', { cls: 'muted peq' }, ['Não chegou? Confirme o contacto, veja a pasta de spam, ou ligue para a clínica', E.estado.clinica.telefone ? ' (' + E.estado.clinica.telefone + ')' : '', '.']),
-      h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b ghost', onclick: function () { desenhar(); } }, 'Usar outro contacto')),
+      h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b ghost bloco', onclick: function () { ecraRecuperar(inE.value.trim()); } }, 'Primeiro acesso ou esqueci-me da palavra-passe')),
     ], async function () {
-      var codigo = inK.value.replace(/\D/g, '');
-      if (codigo.length !== 6) throw new Error('O código tem 6 dígitos.');
-      await api('POST', 'entrar', { contacto: contacto, codigo: codigo });
+      if (!inE.value.trim() || !pw.input.value) throw new Error('Escreva o e-mail e a palavra-passe.');
+      await api('POST', 'entrar', { email: inE.value.trim(), password: pw.input.value });
       await recarregarEstado(); E.aba = 'consultas'; desenhar();
     });
-    mostrar(h('div', { cls: 'c estreito' }, f)); inK.focus();
+    var novo = h('details', { cls: 'c estreito' }, [h('summary', null, 'Ainda não é paciente?'), formNovo(c)]);
+    mostrar([h('div', { cls: 'c estreito' }, f), novo]);
+  }
+  // primeiro acesso e esquecimento são o mesmo caminho: uma ligação enviada para o e-mail da ficha
+  function ecraRecuperar(email) {
+    var c = E.estado.clinica, inE = inEmail(email), caixa = h('div', { cls: 'c estreito' });
+    caixa.appendChild(formulario([
+      h('h1', null, 'Definir a palavra-passe'),
+      h('p', null, 'Escreva o e-mail que deu à clínica. Enviamos-lhe uma ligação para escolher a palavra-passe (na primeira vez, ou se se esqueceu dela).'),
+      campo('E-mail', inE),
+      h('div', { cls: 'acoes' }, h('button', { type: 'submit', cls: 'b p bloco' }, 'Enviar ligação')),
+      h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b ghost bloco', onclick: function () { ecraEntrar(inE.value.trim()); } }, 'Voltar à entrada')),
+    ], async function () {
+      var v = inE.value.trim();
+      if (!v) throw new Error('Escreva o seu e-mail.');
+      await api('POST', 'recuperar', { email: v });
+      caixa.textContent = '';
+      caixa.appendChild(h('h1', null, 'Veja o seu e-mail'));
+      caixa.appendChild(h('p', null, ['Se ', h('b', null, v), ' for o e-mail da sua ficha, vai receber dentro de momentos uma ligação para escolher a palavra-passe. Vale 1 hora.']));
+      caixa.appendChild(h('p', { cls: 'muted peq' }, ['Não chegou? Veja a pasta de spam e confirme o e-mail. Se continuar sem chegar, ligue para a clínica', c.telefone ? ' (' + c.telefone + ')' : '', ': a receção confirma o e-mail da ficha e envia-lhe a ligação.']));
+      caixa.appendChild(h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b bloco', onclick: function () { ecraEntrar(v); } }, 'Voltar à entrada')));
+    }));
+    mostrar(caixa); inE.focus();
+  }
+  // a ligação do e-mail traz o token depois do # (não vai ao servidor nem fica no histórico: tira-se do endereço logo ao abrir)
+  var definirToken = null;
+  (function () {
+    var m = /^#definir=([\w-]{43})$/.exec(location.hash);
+    if (m) { definirToken = m[1]; try { history.replaceState(null, '', location.pathname); } catch (e) { location.hash = ''; } }
+  })();
+  async function ecraDefinir() {
+    var token = definirToken, min = E.estado.pw_min || 10, caixa = h('div', { cls: 'c estreito' });
+    mostrar(h('p', { cls: 'carregar' }, 'A carregar…'));
+    var info;
+    try { info = await api('POST', 'definir', { token: token }); }
+    catch (e) {
+      definirToken = null;
+      caixa.appendChild(h('h1', null, 'Esta ligação já não serve')); caixa.appendChild(h('p', { cls: 'msg erro' }, e.message));
+      caixa.appendChild(h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b p bloco', onclick: function () { ecraRecuperar(''); } }, 'Pedir outra ligação')));
+      return mostrar(caixa);
+    }
+    var pw = inPw('new-password');
+    pw.input.minLength = min;
+    caixa.appendChild(formulario([
+      h('h1', null, 'Escolha a palavra-passe'),
+      h('p', null, ['Para a conta ', h('b', null, info.email), '.']),
+      campo('Palavra-passe nova', pw.input, 'Pelo menos ' + min + ' caracteres. Uma frase de que se lembre serve bem.'), pw.mostrar,
+      h('div', { cls: 'acoes' }, h('button', { type: 'submit', cls: 'b p bloco' }, 'Guardar e entrar')),
+    ], async function () {
+      if (pw.input.value.length < min) throw new Error('A palavra-passe tem de ter pelo menos ' + min + ' caracteres.');
+      await api('POST', 'definir', { token: token, password: pw.input.value });
+      definirToken = null;
+      await recarregarEstado(); E.aba = 'consultas'; desenhar(); aviso('Palavra-passe guardada.');
+    }));
+    mostrar(caixa); pw.input.focus();
   }
   function formNovo(c) {
     var n = h('input', { type: 'text', autocomplete: 'name', maxlength: 120, required: true }), t = h('input', { type: 'tel', inputmode: 'tel', autocomplete: 'tel', maxlength: 20, required: true });
@@ -153,16 +210,6 @@
     }));
     return caixa;
   }
-  function ecraPessoas() {
-    var s = E.estado.sessao;
-    mostrar(h('div', { cls: 'c estreito' }, [h('h1', null, 'Quem quer ver?'), h('p', null, 'Há mais de uma pessoa com este contacto.'),
-      h('div', { cls: 'pessoas' }, s.pessoas.map(function (p) {
-        var b = h('button', { type: 'button', cls: 'b bloco' }, p.nome);
-        b.addEventListener('click', acao(b, async function () { await api('POST', 'pessoa', { id: p.id }); s.pessoa = p.id; E.aba = 'consultas'; desenhar(); }));
-        return b;
-      }))]));
-  }
-
   // ---------- consultas ----------
   function local() { var c = E.estado.clinica; return [c.nome, c.morada].filter(Boolean).join(', '); }
   function etiqueta(m) {
@@ -186,16 +233,16 @@
       h('dl', null, [h('dt', null, 'Tratamento'), h('dd', null, m.tratamento), m.medico ? h('dt', null, 'Com') : null, m.medico ? h('dd', null, m.medico) : null, h('dt', null, 'Onde'), h('dd', null, local())]),
       m.pediu_desmarcar ? h('p', { cls: 'msg erro' }, 'A clínica já sabe que não pode vir e vai contactá-lo para remarcar.') : null,
       h('div', { cls: 'acoes' }, ac), painel,
-      h('div', { cls: 'acoes' }, h('a', { cls: 'b ghost', href: '/portal/api/consultas/' + m.id + '/ics', download: 'consulta.ics' }, 'Adicionar ao calendário')),
+      h('div', { cls: 'acoes' }, h('a', { cls: 'b ghost', href: comPessoa('/portal/api/consultas/' + m.id + '/ics'), download: 'consulta.ics' }, 'Adicionar ao calendário')),
     ]);
   }
-  function linkDoc(d) { return h('a', { cls: 'b', href: '/portal/api/documentos/' + d.id, target: '_blank', rel: 'noopener' }, 'Ver ' + d.tipo + ' ' + d.numero); }
+  function linkDoc(d) { return h('a', { cls: 'b', href: comPessoa('/portal/api/documentos/' + d.id), target: '_blank', rel: 'noopener' }, 'Ver ' + d.tipo + ' ' + d.numero); }
   async function ecraConsultas() {
     mostrar(h('p', { cls: 'carregar' }, 'A carregar as suas consultas…'));
     var d;
     try { d = await api('GET', 'consultas'); } catch (e) { if (E.estado.sessao) mostrar(h('p', { cls: 'msg erro' }, e.message)); return; }
     if (E.aba !== 'consultas') return;
-    var nos = [h('h1', null, 'As minhas consultas'), h('h2', null, 'Próximas')];
+    var nos = [h('h1', null, eConta() ? 'As minhas consultas' : 'Consultas de ' + primeiroNome()), h('h2', null, 'Próximas')];
     if (d.proximas.length) d.proximas.forEach(function (m) { nos.push(cartaoProxima(m, ecraConsultas)); });
     else nos.push(h('div', { cls: 'c vazio' }, [h('p', null, 'Não tem consultas marcadas.'), h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b p', onclick: function () { ir('marcar'); } }, 'Marcar consulta'))]));
     nos.push(h('h2', null, 'Anteriores'));
@@ -207,7 +254,7 @@
     nos.push(h('h2', null, 'Faturas'));
     if (d.faturas.length) nos.push(h('ul', { cls: 'lista' }, d.faturas.map(function (x) {
       return h('li', { cls: 'fatura' }, [h('div', null, [h('div', { cls: 't' }, x.tipo + ' ' + x.numero), h('div', { cls: 'muted peq' }, [dataCurta(x.data), ' · ', h('span', { cls: 'v' }, euros(x.total))])]),
-        h('a', { cls: 'b', href: '/portal/api/documentos/' + x.id, target: '_blank', rel: 'noopener', 'aria-label': 'Ver ou descarregar ' + x.tipo + ' ' + x.numero }, 'Ver / descarregar')]);
+        h('a', { cls: 'b', href: comPessoa('/portal/api/documentos/' + x.id), target: '_blank', rel: 'noopener', 'aria-label': 'Ver ou descarregar ' + x.tipo + ' ' + x.numero }, 'Ver / descarregar')]);
     })));
     else nos.push(h('div', { cls: 'c vazio' }, h('p', null, 'Ainda não há faturas em seu nome. Aparecem aqui depois de cada consulta paga.')));
     nos.push(h('p', { cls: 'muted peq' }, 'As faturas abrem numa página nova, prontas a imprimir ou guardar como PDF (2.ª via).'));
@@ -221,7 +268,7 @@
     var d;
     try { d = await api('GET', 'marcar'); } catch (e) { if (E.estado.sessao) mostrar(h('p', { cls: 'msg erro' }, e.message)); return; }
     if (E.aba !== 'marcar') return;
-    var tel = E.estado.clinica.telefone, nos = [h('h1', null, 'Marcar consulta')];
+    var tel = E.estado.clinica.telefone, nos = [h('h1', null, eConta() ? 'Marcar consulta' : 'Marcar consulta para ' + primeiroNome())];
     if (!d.servicos.length) {
       nos.push(h('div', { cls: 'c vazio' }, [h('p', null, 'De momento não há tratamentos para marcar por aqui.'), tel ? h('p', null, ['Ligue para a clínica: ', h('a', { href: 'tel:' + tel.replace(/[^\d+]/g, '') }, tel), '.']) : null]));
       return mostrar(nos);
@@ -321,7 +368,7 @@
     desenharPerfil(p);
   }
   function desenharPerfil(p) {
-    var nos = [h('h1', null, 'O meu perfil')];
+    var nos = [h('h1', null, eConta() ? 'O meu perfil' : 'Perfil de ' + primeiroNome())];
 
     // fotografia
     var ficheiro = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true, 'aria-label': 'Escolher fotografia' });
@@ -333,17 +380,17 @@
       await api('POST', 'perfil/foto', f, true); aviso('Fotografia guardada.'); ecraPerfil();
     }));
     bTirar.addEventListener('click', acao(bTirar, async function () { await api('DELETE', 'perfil/foto'); aviso('Fotografia removida.'); ecraPerfil(); }));
-    var av = p.foto ? h('img', { cls: 'avatar', src: '/portal/api/perfil/foto?' + Date.now(), alt: 'A sua fotografia', width: 84, height: 84 }) : h('div', { cls: 'avatar', 'aria-hidden': 'true' }, iniciais(p.nome));
+    var av = p.foto ? h('img', { cls: 'avatar', src: comPessoa('/portal/api/perfil/foto?' + Date.now()), alt: 'Fotografia', width: 84, height: 84 }) : h('div', { cls: 'avatar', 'aria-hidden': 'true' }, iniciais(p.nome));
     nos.push(h('div', { cls: 'c foto' }, [av, h('div', null, [h('div', { cls: 'acoes' }, [bFoto, p.foto ? bTirar : null]), ficheiro, h('p', { cls: 'muted peq' }, 'Opcional. JPEG, PNG ou WebP até 2 MB. Só a clínica a vê.')])]));
 
     // dados
-    var nome = h('input', { type: 'text', value: p.nome, autocomplete: 'name', maxlength: 200, required: true }), nasc = h('input', { type: 'date', value: p.data_nasc, autocomplete: 'bday', max: new Date().toISOString().slice(0, 10) });
+    var nome = h('input', { type: 'text', value: p.nome, autocomplete: 'name', maxlength: 200, required: true }), nasc = h('input', { type: 'date', value: p.data_nasc, autocomplete: 'bday', max: new Date().toISOString().slice(0, 10), disabled: p.data_nasc_fixa });
     var nif = h('input', { type: 'text', value: p.nif, inputmode: 'numeric', maxlength: 9, autocomplete: 'off', disabled: p.nif_fixo }), morada = h('input', { type: 'text', value: p.morada, autocomplete: 'street-address', maxlength: 200 });
     var cp = h('input', { type: 'text', value: p.cod_postal, inputmode: 'numeric', autocomplete: 'postal-code', maxlength: 8, placeholder: '0000-000' }), loc = h('input', { type: 'text', value: p.localidade, autocomplete: 'address-level2', maxlength: 80 });
     var sms = h('input', { type: 'checkbox', checked: p.sms_ok }), mail = h('input', { type: 'checkbox', checked: p.email_ok });
     nos.push(h('h2', null, 'Dados pessoais'));
     nos.push(h('div', { cls: 'c' }, formulario([
-      campo('Nome completo', nome), h('div', { cls: 'linha2' }, [campo('Data de nascimento', nasc), campo('NIF', nif, p.nif_fixo ? 'Já consta de faturas emitidas: para o corrigir, fale com a receção.' : 'Usado nas faturas a partir de agora; as já emitidas não mudam.')]),
+      campo('Nome completo', nome), h('div', { cls: 'linha2' }, [campo('Data de nascimento', nasc, p.data_nasc_fixa ? 'Se estiver errada, fale com a receção.' : 'Confirme antes de guardar: depois só a receção a corrige.'), campo('NIF', nif, p.nif_fixo ? 'A fatura já emitida não muda; se o NIF estiver errado, a receção anula-a e emite outra.' : 'Usado nas faturas a partir de agora; as já emitidas não mudam.')]),
       campo('Morada', morada), h('div', { cls: 'linha2' }, [campo('Código postal', cp), campo('Localidade', loc)]),
       h('fieldset', { cls: 'grupo' }, [h('legend', { cls: 'f' }, 'Como prefere ser contactado'),
         h('label', { cls: 'caixa' }, [sms, h('span', null, 'Aceito receber SMS da clínica (lembretes e avisos)')]), h('label', { cls: 'caixa' }, [mail, h('span', null, 'Aceito receber e-mails da clínica (lembretes e avisos)')])]),
@@ -361,12 +408,15 @@
       var caixa = h('div'), b = h('button', { type: 'button', cls: 'b ghost' }, valor ? 'Alterar' : 'Indicar');
       b.addEventListener('click', function () {
         var novo = h('input', { type: tipo, inputmode: tipo, maxlength: 200, autocomplete: 'off', required: true });
+        var daConta = campoNome === 'email' && eConta(), atual = daConta ? inPw('current-password') : null; // o e-mail com que se entra só muda com a palavra-passe
         caixa.textContent = '';
-        caixa.appendChild(formulario([campo('Novo ' + rotulo.toLowerCase(), novo, 'Enviamos um código para o novo contacto. Só muda depois de o escrever aqui.'),
+        caixa.appendChild(formulario([campo('Novo ' + rotulo.toLowerCase(), novo, campoNome === 'telemovel' ? 'Fora de Portugal, escreva o indicativo (por exemplo +34 612 345 678). Enviamos um código por SMS; só muda depois de o escrever aqui.'
+            : daConta ? 'Passa a ser o e-mail com que entra. Enviamos-lhe um código; só muda depois de o escrever aqui.' : 'Enviamos um código para o novo e-mail. Só muda depois de o escrever aqui.'),
+          atual ? campo('Palavra-passe atual', atual.input) : null,
           h('div', { cls: 'acoes' }, [h('button', { type: 'submit', cls: 'b p' }, 'Enviar código'), h('button', { type: 'button', cls: 'b ghost', onclick: function () { caixa.textContent = ''; } }, 'Cancelar')])],
         async function () {
           var v = novo.value.trim();
-          await api('POST', 'perfil/contacto', { campo: campoNome, valor: v });
+          await api('POST', 'perfil/contacto', { campo: campoNome, valor: v, atual: atual ? atual.input.value : undefined });
           var cod = h('input', { type: 'text', cls: 'codigo', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, required: true });
           caixa.textContent = '';
           caixa.appendChild(formulario([h('p', null, ['Enviámos um código para ', h('b', null, v), '. Vale 10 minutos.']), campo('Código de 6 dígitos', cod),
@@ -381,11 +431,9 @@
       });
       return h('div', null, [h('div', { cls: 'par' }, [h('div', { cls: 'v' }, [h('span', { cls: 'r' }, rotulo), valor || 'Por indicar']), b]), caixa]);
     }
-    if (E.estado.canais.email) cont.appendChild(linhaContacto('email', 'E-mail', p.email, 'email'));
-    else cont.appendChild(h('div', { cls: 'par' }, h('div', { cls: 'v' }, [h('span', { cls: 'r' }, 'E-mail'), p.email || 'Por indicar'])));
-    if (E.estado.canais.sms) cont.appendChild(linhaContacto('telemovel', 'Telemóvel', p.telemovel, 'tel'));
-    else cont.appendChild(h('div', { cls: 'par' }, h('div', { cls: 'v' }, [h('span', { cls: 'r' }, 'Telemóvel'), p.telemovel || 'Por indicar'])));
-    if (!E.estado.canais.email || !E.estado.canais.sms) cont.appendChild(h('p', { cls: 'muted peq' }, 'Para alterar o ' + (E.estado.canais.email ? 'telemóvel' : 'e-mail') + ', fale com a receção.'));
+    cont.appendChild(linhaContacto('email', 'E-mail', p.email, 'email'));
+    if (E.estado.sms) cont.appendChild(linhaContacto('telemovel', 'Telemóvel', p.telemovel, 'tel'));
+    else { cont.appendChild(h('div', { cls: 'par' }, h('div', { cls: 'v' }, [h('span', { cls: 'r' }, 'Telemóvel'), p.telemovel || 'Por indicar']))); cont.appendChild(h('p', { cls: 'muted peq' }, 'Para alterar o telemóvel, fale com a receção.')); }
     nos.push(cont);
 
     // seguro: fica por validar pela receção
@@ -407,7 +455,18 @@
       caixaS.appendChild(h('p', { cls: 'muted peq' }, 'Não encontra o seu? Diga-o na receção.'));
     } else caixaS.appendChild(h('p', { cls: 'muted peq' }, 'Para indicar ou mudar o seguro, fale com a receção.'));
     nos.push(caixaS);
-    if (E.estado.sessao.pessoas.length > 1) nos.push(h('div', { cls: 'acoes' }, h('button', { type: 'button', cls: 'b', onclick: function () { E.estado.sessao.pessoa = null; desenhar(); } }, 'Ver outra pessoa')));
+    // palavra-passe: só na ficha da própria conta
+    if (eConta()) {
+      var pwA = inPw('current-password'), pwN = inPw('new-password'), min = E.estado.pw_min || 10;
+      nos.push(h('h2', null, 'Palavra-passe'));
+      nos.push(h('div', { cls: 'c' }, formulario([campo('Palavra-passe atual', pwA.input), campo('Palavra-passe nova', pwN.input, 'Pelo menos ' + min + ' caracteres. As outras sessões abertas terminam.'), pwN.mostrar,
+        h('div', { cls: 'acoes' }, h('button', { type: 'submit', cls: 'b' }, 'Trocar a palavra-passe'))],
+      async function () {
+        if (pwN.input.value.length < min) throw new Error('A palavra-passe nova tem de ter pelo menos ' + min + ' caracteres.');
+        await api('POST', 'perfil/password', { atual: pwA.input.value, nova: pwN.input.value });
+        pwA.input.value = ''; pwN.input.value = ''; aviso('Palavra-passe trocada.');
+      })));
+    }
     mostrar(nos);
   }
 

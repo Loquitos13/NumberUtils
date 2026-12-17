@@ -27,7 +27,7 @@ before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente Perio' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Perio' })).id;
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -82,7 +82,7 @@ test('alterar e eliminar um exame, com registo', async () => {
 });
 
 test('lista do paciente para comparar: mais recente primeiro, com índices', async () => {
-  const p2 = (await ok('POST', 't/pacientes', { nome: 'Paciente Comparação' })).id;
+  const p2 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Comparação' })).id;
   await ok('POST', `pacientes/${p2}/perio`, { data: '2026-01-15', dados: { 36: dente([6, 5, 4, 3, 3, 3]) } });
   await ok('POST', `pacientes/${p2}/perio`, { data: '2026-06-15', dados: { 36: dente([3, 3, 3, 3, 3, 3]) } });
   const l = await ok('GET', `pacientes/${p2}/perio`);

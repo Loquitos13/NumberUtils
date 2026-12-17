@@ -178,6 +178,7 @@ Fichas dos pacientes. Para a faturação contam o nome, o NIF e a morada, que s�
 | `alterado_por` | integer |  |  | Último utilizador que alterou a ficha (→ users.id). |
 | `alterado_em` | text |  |  | Data e hora da última alteração. |
 | `origem` | text |  |  | Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal. |
+| `responsavel_id` | integer |  |  | Encarregado (→ pacientes.id): a conta dele na Área do paciente vê e gere esta ficha. Só a receção e o administrador o definem; um dependente não é encarregado de ninguém. |
 
 ### servicos
 
@@ -460,9 +461,10 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `pacientes_medicos` | Atribuição de pacientes a médicos (controlo de acesso do perfil médico). | paciente_id, medico_id, motivo, atribuido_por, atribuido_em, ordem |
 | `pedidos_recentes` | Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos. | chave, t, numero |
 | `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em |
-| `portal_codigos` | Área do paciente: códigos de 6 dígitos enviados por e-mail ou SMS para entrar ou para confirmar um contacto novo. Guarda o destino, o resumo (HMAC) do código (nunca o código), as tentativas e se já foi usado; valem 10 minutos e não vão na cópia de segurança. | id, destino, canal, finalidade, codigo_hash, paciente_id, sessao, tentativas, usado, t |
+| `portal_codigos` | Área do paciente: ligações de uso único para definir a palavra-passe (1 hora; 24 horas no convite da receção) e códigos de 6 dígitos para confirmar um e-mail ou telemóvel novo (10 minutos). Guarda o destino e só o resumo do token ou do código, as tentativas e se já foi usado; não vão na cópia de segurança. | id, destino, canal, finalidade, codigo_hash, paciente_id, sessao, tentativas, usado, t |
+| `portal_contas` | Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado. | paciente_id, pass_hash, pw_em, criado_em |
 | `portal_pacientes` | Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida. | paciente_id, acesso_em, entidade_id, beneficiario, seguro_em |
-| `portal_sessoes` | Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, contacto com que se entrou, ficha escolhida, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança. | token_hash, destino, canal, paciente_id, criado, visto |
+| `portal_sessoes` | Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, a ficha dona da conta, a pessoa escolhida — ela ou um dependente —, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança. | token_hash, destino, canal, paciente_id, criado, visto, conta_id |
 | `produtos` | Produtos de stock (consumíveis; não são artigos de faturação). | id, codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo, fornecedor, ativo |
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |

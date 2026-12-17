@@ -124,14 +124,14 @@ test('seguimento: adiar esconde até à data, resolvido passa a feito, perdido p
 test('marcar consulta: cria a ficha (com origem e consentimento), avisa de fichas parecidas, e segue agendado → compareceu', async () => {
   const c = await novo({ origem: 'Instagram', interesse: 'Branqueamento', consentimento: true });
   await ok('POST', 'comercial/interacoes', { contacto_id: c.id, tipo: 'chamada', resultado: 'Atendeu' });
-  const r = await ok('POST', `comercial/contactos/${c.id}/paciente`, {}, 'rec');
+  const r = await ok('POST', `comercial/contactos/${c.id}/paciente`, { data_nasc: '1980-05-20' }, 'rec');
   assert.equal(r.criado, true);
   const p = await ok('GET', `t/pacientes/${r.paciente.id}`);
   assert.equal(p.nome, c.nome); assert.equal(p.telemovel, c.telemovel); assert.equal(p.origem, 'Instagram'); assert.equal(p.sms_ok, 1);
   // segunda chamada não duplica a ficha
   assert.equal((await ok('POST', `comercial/contactos/${c.id}/paciente`, {})).paciente.id, p.id);
   // marcação de outra pessoa não serve
-  const outro = (await ok('POST', 't/pacientes', { nome: 'Alheio Qualquer' })).id;
+  const outro = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Alheio Qualquer' })).id;
   assert.equal((await api('POST', `comercial/contactos/${c.id}/agendar`, { marcacao_id: await marcar(outro, 3) })).status, 400);
   const mid = await marcar(p.id, 2);
   assert.equal((await ok('POST', `comercial/contactos/${c.id}/agendar`, { marcacao_id: mid })).estado, 'agendado');
@@ -143,7 +143,7 @@ test('marcar consulta: cria a ficha (com origem e consentimento), avisa de ficha
   assert.equal((await ok('GET', `comercial/contactos/${c.id}`)).estado, 'compareceu');
 
   // ficha parecida já existente: não cria, devolve as candidatas; a receção escolhe ligar ou criar
-  const ja = (await ok('POST', 't/pacientes', { nome: 'Gervásia Pontífice', telemovel: '900000277' })).id;
+  const ja = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Gervásia Pontífice', telemovel: '900000277' })).id;
   const d = await ok('POST', 'comercial/contactos', { nome: 'Gervásia Pontífice', telemovel: '900000277', origem: 'Site', forcar: true });
   const av = await ok('POST', `comercial/contactos/${d.id}/paciente`, {});
   assert.deepEqual(av.duplicados.map(x => x.id), [ja]); assert.equal(av.paciente, undefined);
@@ -155,14 +155,14 @@ test('marcar consulta: cria a ficha (com origem e consentimento), avisa de ficha
 
 test('faltou à primeira consulta: o contacto volta ao seguimento; a falta de um paciente também aparece, até remarcar', async () => {
   const c = await novo();
-  const pid = (await ok('POST', `comercial/contactos/${c.id}/paciente`, { criar: true })).paciente.id;
+  const pid = (await ok('POST', `comercial/contactos/${c.id}/paciente`, { criar: true, data_nasc: '1980-05-20' })).paciente.id;
   const mid = await marcar(pid, -1, estadoDe('FALTAS'));
   await ok('POST', `comercial/contactos/${c.id}/agendar`, { marcacao_id: mid });
   const l = await linha(`c:${c.id}:falta:${mid}`);
   assert.ok(l, 'contacto que faltou está na lista'); assert.equal(l.acao, 'marcar');
   assert.equal(await linha(`f:${mid}`), undefined, 'a mesma falta não aparece duas vezes');
   // paciente normal que faltou
-  const p2 = (await ok('POST', 't/pacientes', { nome: 'Faltosa Recorrente', telemovel: '900000276' })).id;
+  const p2 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Faltosa Recorrente', telemovel: '900000276' })).id;
   const m2 = await marcar(p2, -2, estadoDe('FALTAS'));
   assert.ok(await linha(`f:${m2}`));
   await marcar(p2, 5);
@@ -170,7 +170,7 @@ test('faltou à primeira consulta: o contacto volta ao seguimento; a falta de um
 });
 
 test('lista de hoje: consultas do próximo dia útil por confirmar e orçamentos parados; nada de dados clínicos', async () => {
-  const p = (await ok('POST', 't/pacientes', { nome: 'Confirmanda Tardia', telemovel: '900000275' })).id;
+  const p = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Confirmanda Tardia', telemovel: '900000275' })).id;
   let d = 1; while ([0, 6].includes(new Date(dia(d) + 'T12:00').getDay())) d++;
   const mid = await marcar(p, d);
   const l = await linha(`m:${mid}:conf`);
@@ -184,7 +184,7 @@ test('lista de hoje: consultas do próximo dia útil por confirmar e orçamentos
 
 test('campanhas: a previsão mostra quem fica de fora; só envia com o número confirmado e a quem consentiu', async () => {
   D.run('UPDATE pacientes SET ativo=0'); // segmento limpo
-  const P = async (nome, extra) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+  const P = async (nome, extra) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
   const sim = await P('Aceita Mensagens', { telemovel: '900000271', sms_ok: 1, data_nasc: '1980-05-10' });
   const nao = await P('Recusa Mensagens', { telemovel: '900000272', sms_ok: 0, data_nasc: '1981-05-11' });
   const sem = await P('Sem Telemovel', { sms_ok: 1, data_nasc: '1982-05-12' });

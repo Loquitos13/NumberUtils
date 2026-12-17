@@ -23,7 +23,7 @@ const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 2
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const hoje = () => iso(new Date());
 const ANO = new Date().getFullYear();
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const doc = (tipo, paciente_id, linhas, extra = {}) => api('POST', 'documentos', { tipo, paciente_id, linhas, ...extra });
 const okDoc = async (...a) => { const r = await doc(...a); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 const saldo = async pid => (await ok('GET', `pacientes/${pid}/contacorrente`)).saldo;
@@ -358,11 +358,11 @@ test('mapa de caixa: totais por meio de pagamento, sem anulados', async () => {
 test('NIF: dígito de controlo (incl. 5xx e 9xx)', async () => {
   for (const nif of ['123456789', '501442600', '500000000', '980000009', '999999990', '123 456 789']) {
     assert.doesNotThrow(() => D.validarNif(nif), nif);
-    assert.equal((await api('POST', 't/pacientes', { nome: 'NIF ' + nif, nif })).status, 200, nif);
+    assert.equal((await api('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'NIF ' + nif, nif })).status, 200, nif);
   }
   for (const nif of ['123456780', '501442601', '980000000', '12345678', '1234567890', 'abcdefghi', '12345678X']) {
     assert.throws(() => D.validarNif(nif), e => e.status === 400, nif);
-    assert.equal((await api('POST', 't/pacientes', { nome: 'NIF ' + nif, nif })).status, 400, nif);
+    assert.equal((await api('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'NIF ' + nif, nif })).status, 400, nif);
   }
   const p = await paciente('NIF Editar');
   assert.equal((await api('PUT', `t/pacientes/${p}`, { nif: '123456780' })).status, 400);

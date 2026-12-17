@@ -138,10 +138,12 @@ function contactoParaPaciente(id, body, user) {
     const d = duplicados(c, id).filter(x => x.tipo === 'paciente');
     if (d.length) return { duplicados: d };
   }
-  const criado = !pid;
+  // ficha nova: a data de nascimento é obrigatória (como em POST t/pacientes); sem ela, o cliente pergunta-a e repete o pedido
+  if (!pid && !String(body.data_nasc ?? '').trim()) return { falta: 'data_nasc' };
+  const criado = !pid, nasc = pid ? null : D.validarDataNasc(body.data_nasc, true);
   tx(() => {
     if (!pid) {
-      pid = inserir('pacientes', { numero: (get('SELECT MAX(numero) m FROM pacientes').m || 0) + 1, nome: c.nome, telemovel: c.telemovel, email: c.email, origem: c.origem,
+      pid = inserir('pacientes', { numero: (get('SELECT MAX(numero) m FROM pacientes').m || 0) + 1, nome: c.nome, data_nasc: nasc, telemovel: c.telemovel, email: c.email, origem: c.origem,
         notas: c.interesse ? `Interesse: ${c.interesse}` : null, sms_ok: consente ? 1 : 0, email_ok: consente ? 1 : 0, alterado_por: user.id, alterado_em: agoraT().replace('T', ' ') });
       D.log(user.id, 'criar pacientes', `id=${pid} (contacto ${id})`);
     } else if (c.origem) run('UPDATE pacientes SET origem=? WHERE id=? AND origem IS NULL', c.origem, pid);

@@ -68,7 +68,7 @@ function prm(p) {
 function all(sql, ...p) { return P.q(pg(sql), prm(p)).rows; }
 function get(sql, ...p) { return P.q(pg(sql), prm(p)).rows[0]; }
 // { lastInsertRowid, changes } como no SQLite: um INSERT numa tabela com id devolve-o (RETURNING id)
-const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas', 'ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_sessoes', 'portal_pacientes'];
+const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas', 'ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_sessoes', 'portal_pacientes', 'portal_contas'];
 function run(sql, ...p) {
   const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
   const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
@@ -351,6 +351,8 @@ CREATE INDEX IF NOT EXISTS idx_portal_cod_destino ON portal_codigos(destino);
 CREATE TABLE IF NOT EXISTS portal_sessoes (
   token_hash TEXT PRIMARY KEY, destino TEXT NOT NULL, canal TEXT NOT NULL, paciente_id INTEGER REFERENCES pacientes(id) ON DELETE CASCADE,
   criado BIGINT NOT NULL, visto BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS portal_contas (
+  paciente_id INTEGER PRIMARY KEY REFERENCES pacientes(id) ON DELETE CASCADE, pass_hash TEXT, pw_em TEXT, criado_em TEXT DEFAULT (agora()));
 CREATE TABLE IF NOT EXISTS portal_pacientes (
   paciente_id INTEGER PRIMARY KEY REFERENCES pacientes(id) ON DELETE CASCADE, acesso_em TEXT, entidade_id INTEGER, beneficiario TEXT, seguro_em TEXT);
 `;
@@ -414,6 +416,8 @@ const MIGRACOES = [
   'ALTER TABLE servicos ADD COLUMN portal INTEGER DEFAULT 0',
   'ALTER TABLE entidades ADD COLUMN portal INTEGER DEFAULT 0',
   'ALTER TABLE marcacoes ADD COLUMN portal INTEGER DEFAULT 0',
+  'ALTER TABLE pacientes ADD COLUMN responsavel_id INTEGER', // encarregado (pacientes.id): a conta dele na Área do paciente vê esta ficha
+  'ALTER TABLE portal_sessoes ADD COLUMN conta_id INTEGER', // a ficha dona da conta; paciente_id passa a ser a pessoa escolhida (ela ou um dependente)
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -514,6 +518,7 @@ CREATE INDEX IF NOT EXISTS idx_abate_trat ON adiantamento_abates(tratamento_id);
 CREATE INDEX IF NOT EXISTS idx_entato_trat ON entidade_atos(tratamento_id);
 CREATE INDEX IF NOT EXISTS idx_entato_ent ON entidade_atos(entidade_id);
 CREATE INDEX IF NOT EXISTS idx_cheque_pac ON cheques_dentista(paciente_id);
+CREATE INDEX IF NOT EXISTS idx_pac_responsavel ON pacientes(responsavel_id);
 CREATE INDEX IF NOT EXISTS idx_trat_cheque ON tratamentos(cheque_id);
 CREATE INDEX IF NOT EXISTS idx_marc_pac ON marcacoes(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_notas_pac ON notas_clinicas(paciente_id);
@@ -674,6 +679,17 @@ function nifValido(oito) {
   return oito + c;
 }
 
+// data de nascimento → 'AAAA-MM-DD' ou null (vazia); lança erro 400 se não existir, for futura ou tiver mais de 120 anos, ou se faltar e for obrigatória
+function validarDataNasc(v, obrigatoria = false) {
+  const erro = msg => Object.assign(new Error(msg), { status: 400 });
+  const s = String(v ?? '').trim();
+  if (!s) { if (obrigatoria) throw erro('A data de nascimento é obrigatória'); return null; }
+  const d = new Date(s + 'T12:00:00Z'), n = new Date(), hoje = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  if (!/^\d{4}-\d\d-\d\d$/.test(s) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) throw erro('A data de nascimento não é uma data válida');
+  if (s > hoje) throw erro('A data de nascimento não pode ser no futuro');
+  if (Number(s.slice(0, 4)) < n.getFullYear() - 120) throw erro('A data de nascimento não pode ter mais de 120 anos');
+  return s;
+}
 // lança erro 400 se o NIF (opcional) não for válido
 function validarNif(nif) {
   if (!nif) return;
@@ -799,6 +815,8 @@ function seedDemo() {
   for (const [k, v] of [['portal_ativo', '1'], ['portal_modo', 'pedido']]) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v);
   run("UPDATE servicos SET portal=1 WHERE codigo IN ('C001','H001')");
   run("UPDATE entidades SET portal=1 WHERE nome IN ('Médis','Multicare','AdvanceCare')");
+  // uma encarregada (n.º 3) com dois filhos menores (n.º 21 e 22, os dois com cheque-dentista): a conta dela vê as três fichas
+  run('UPDATE pacientes SET responsavel_id=(SELECT id FROM pacientes WHERE numero=3) WHERE numero IN (21,22)');
 }
 
 // Cheques-dentista de demonstração, um por estado que a receção encontra: por utilizar e quase a caducar, em tratamento, concluído por faturar e caducado.
@@ -1076,4 +1094,4 @@ function log(userId, acao, detalhe) {
 }
 
 module.exports = { ISENCOES, AUTOMATISMOS, db, DB_FILE, DATA_DIR, remoto, faltaAdmin, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas,
-  lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, log, addDays, validarNif };
+  lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, log, addDays, validarNif, validarDataNasc };

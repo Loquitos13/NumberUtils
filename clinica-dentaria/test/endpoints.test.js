@@ -79,6 +79,8 @@ ep('admin', 'POST', `pacientes/${N}/medicos`, {}, { rececao: true }); ep('admin'
 for (const s of ['resumo', 'perio', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente']) ep('todos', 'GET', `pacientes/1/${s}`);
 ep('todos', 'GET', 'pacientes'); ep('todos', 'GET', 'pacientes?q=a'); ep('todos', 'PUT', `pacientes/${N}/anamnese-extra`, {});
 ep('todos', 'POST', `pacientes/${N}/anexos`, undefined, { binario: true });
+// Área do paciente na ficha: todos veem o estado e a fotografia; validar o seguro indicado e enviar o convite é da receção e do administrador
+ep('todos', 'GET', 'pacientes/1/portal'); ep('todos', 'GET', `pacientes/${N}/foto`); ep('admin', 'POST', `pacientes/${N}/portal`, {}, { rececao: true });
 ep('todos', 'PUT', `anamnese/${N}`, {}); ep('todos', 'GET', `perio/${N}`);
 ep('todos', 'POST', 'notas', {}); ep('admin', 'DELETE', `notas/${N}`);
 ep('todos', 'GET', 'agenda'); ep('todos', 'GET', `marcacoes/${N}`); ep('todos', 'POST', 'marcacoes', {}); ep('todos', 'PUT', `marcacoes/${N}`, {});
@@ -142,7 +144,7 @@ test('estatísticas e painel por perfil: a faturação da clínica só chega a a
   const post = async (url, corpo) => { const r = await pedido('POST', '/api/' + url, { ck: ck.admin, corpo }); assert.equal(r.status, 200, r.texto); return JSON.parse(r.texto); };
   const antes = (await j('admin', 'estatisticas')).o.kpi, antesD = (await j('admin', 'dashboard')).o;
   const outro = (await post('t/medicos', { nome: 'Dra. Outra Pessoa', comissao_pct: 40 })).id;
-  const p2 = (await post('t/pacientes', { nome: 'Paciente Alheio' })).id;
+  const p2 = (await post('t/pacientes', { nome: 'Paciente Alheio', data_nasc: '1980-05-20' })).id;
   const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...extra });
   await post('documentos', { tipo: 'FR', paciente_id: 1, medico_id: MD, linhas: [L(100)] });               // ato do médico: 100
   await post('documentos', { tipo: 'FR', paciente_id: p2, medico_id: outro, linhas: [L(251.37)] });        // ato de outro médico
@@ -281,7 +283,7 @@ test('pacientes?limit fica entre 1 e 1000', async () => {
 
 test('t/pacientes (lista) devolve no máximo 1000 fichas e sem fotografias; a ficha por id traz a foto', async () => {
   const foto = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
-  const id = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { nome: 'Com Foto', foto } })).texto).id;
+  const id = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { data_nasc: '1980-05-20', nome: 'Com Foto', foto } })).texto).id;
   const lista = JSON.parse((await pedido('GET', '/api/t/pacientes', { ck: ck.admin })).texto);
   assert.equal(lista.length, 1000);
   assert.ok(lista.every(p => !('foto' in p) && p.nome));
@@ -320,7 +322,7 @@ test('listagens/ocupacao de um mês: valores calculados à mão', async () => {
     const md = JSON.parse((await pedido('POST', '/api/t/medicos', { ck: ck.admin, corpo: { nome: 'Dra. Ocupação', ativo: 1 } })).texto).id;
     D.run("INSERT INTO feriados (nome, data, fixo) VALUES ('Dia da Liberdade', '04-25', 1)");
     const est = n => D.get('SELECT id FROM estados WHERE nome=?', n)?.id ?? D.run('INSERT INTO estados (nome, categoria) VALUES (?,?)', n, { Faltou: 'FALTAS', Desmarcada: 'INATIVAS' }[n] || 'OUTRAS').lastInsertRowid;
-    const pac = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { nome: 'Paciente Ocupação' } })).texto).id;
+    const pac = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ck.admin, corpo: { data_nasc: '1980-05-20', nome: 'Paciente Ocupação' } })).texto).id;
     const marc = (i, f, e) => D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', pac, md, i, f, est(e));
     marc('2030-04-02T09:00', '2030-04-02T10:00', 'Marcada');     // 60
     marc('2030-04-02T10:00', '2030-04-02T10:30', 'Faltou');      // faltas não contam

@@ -34,9 +34,10 @@ route('pacientes', async (view) => {
 async function editPaciente(id, onSaved, prefill = {}) {
   const lk = L();
   const p = id ? await GET('t/pacientes/' + id) : { sms_ok: 1, email_ok: 1, ativo: 1, ...prefill };
+  const gereEnc = ['admin', 'rececao'].includes(App.user.perfil); // só a receção e o administrador ligam uma ficha a um encarregado
   // paciente novo ao balcão ou ao telefone: à vista só o que identifica e permite contactar; o resto abre em "Mais dados" (ao editar vem aberto)
   const body = `<form class="form-grid" onsubmit="return false">
-    ${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}${fld('Data de nascimento', inp('data_nasc', p.data_nasc, 'type="date"'))}
+    ${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}${fld('Data de nascimento *', inp('data_nasc', p.data_nasc, `type="date" max="${isoDate()}" ${id ? '' : 'required'}`) + (id && !p.data_nasc ? '<div class="small" style="color:var(--red)">Em falta: preencha-a.</div>' : ''))}
     ${fld('Telemóvel', inp('telemovel', p.telemovel, 'type="tel"'))}${fld('E-mail', inp('email', p.email, 'type="email"'), 's2')}${fld('NIF', inp('nif', p.nif, 'maxlength="9" inputmode="numeric"'))}
     <div class="s4">${chk('rgpd_consent', p.rgpd_consent, 'Consentimento RGPD assinado')} ${chk('sms_ok', p.sms_ok, 'Aceita SMS')} ${chk('email_ok', p.email_ok, 'Aceita e-mail')} ${id ? chk('ativo', p.ativo, 'Ativo') : ''}</div>
     <details class="s4 mais-dados" ${id ? 'open' : ''}><summary>Mais dados <span class="muted">— morada, documentos, seguro, agregado, médico</span></summary><div class="form-grid">
@@ -47,6 +48,7 @@ async function editPaciente(id, onSaved, prefill = {}) {
     ${fld('Nacionalidade', inp('nacionalidade', p.nacionalidade ?? (id ? '' : 'Portuguesa'), 'list="dl-nac"'))}${fld('Idioma', sel('idioma', optsArr([['', '—'], ['PT', 'Português'], ['EN', 'Inglês'], ['FR', 'Francês'], ['ES', 'Espanhol'], ['DE', 'Alemão'], ['IT', 'Italiano']], p.idioma)))}
     ${fld('Contacto de emergência (nome)', inp('contacto_emergencia', p.contacto_emergencia))}${fld('Telefone de emergência', inp('telefone_emergencia', p.telefone_emergencia, 'type="tel"'))}
     <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar — titular (deixe vazio se for o titular)')}</div>
+    ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor) — na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
     <datalist id="dl-nac">${['Portuguesa', 'Brasileira', 'Angolana', 'Cabo-verdiana', 'Espanhola', 'Francesa', 'Inglesa', 'Ucraniana', 'Romena'].map(n => `<option value="${n}">`).join('')}</datalist>
     ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}
     ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
@@ -57,14 +59,18 @@ async function editPaciente(id, onSaved, prefill = {}) {
   modal({ title: id ? 'Editar paciente' : 'Novo paciente', size: 'lg', body, buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
     if (!f.nome.trim()) throw new Error('O nome é obrigatório');
+    if (!id && !f.data_nasc) throw new Error('A data de nascimento é obrigatória');
     if (f.rgpd_consent && !p.rgpd_consent) f.rgpd_data = isoDate();
-    for (const k of ['entidade_id', 'medico_id', 'razao_visita_id', 'agregado_id']) f[k] = f[k] ? Number(f[k]) : null;
+    for (const k of ['entidade_id', 'medico_id', 'razao_visita_id', 'agregado_id', ...(gereEnc ? ['responsavel_id'] : [])]) f[k] = f[k] ? Number(f[k]) : null;
     const r = id ? await PUT('t/pacientes/' + id, f) : await POST('t/pacientes', f);
     toast('Paciente guardado'); onSaved && onSaved(r);
   } }], onOpen: async c => {
     const form = $('form', c.body);
     bindPacField(form, 'agregado_id');
-    if (p.agregado_id) { const t = await GET('t/pacientes/' + p.agregado_id).catch(() => null); if (t) $('[data-pac="agregado_id"]', form).value = t.nome; }
+    for (const k of ['agregado_id', ...(gereEnc ? ['responsavel_id'] : [])]) {
+      if (k !== 'agregado_id') bindPacField(form, k);
+      if (p[k]) { const t = await GET('t/pacientes/' + p[k]).catch(() => null); if (t) $(`[data-pac="${k}"]`, form).value = t.nome; }
+    }
   } });
 }
 

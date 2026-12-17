@@ -28,7 +28,7 @@ const hoje = () => { const d = new Date(); return `${d.getFullYear()}-${String(d
 const ANO = hoje().slice(0, 4), MES = hoje().slice(5, 7), PERIODO = `ano=${ANO}&mes=${MES}`;
 const L = (preco, extra = {}) => ({ descricao: 'Consulta', preco, iva: 0, ...extra });
 const doc = (tipo, paciente_id, linhas, extra = {}) => ok('POST', 'documentos', { tipo, paciente_id, linhas, ...extra });
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const recibo = (paciente_id, documento_id, valor, metodo = 'Numerário') => ok('POST', 'recibos', { paciente_id, documento_id, valor, metodo });
 
 // leitura do XML sem dependências: blocos e valores por nome de elemento

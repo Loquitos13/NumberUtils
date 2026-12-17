@@ -15,6 +15,7 @@ const path = require('node:path');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-portal-'));
 process.env.DATA_DIR = dir;
 process.env.ADMIN_PASSWORD = 'segredo-de-teste';
+process.env.TRUST_PROXY = '1'; // como na Vercel: o endereço de quem pede vem do proxy (X-Forwarded-For), o que deixa os testes fazer pedidos de vários endereços
 process.env.PORTAL_ATRASO_MS = '0'; // o atraso mínimo comum da resposta ao pedido de código (1,2 a 2 s) só atrasava os testes
 const { server } = require('../server');
 const D = require('../db');
@@ -30,9 +31,9 @@ async function api(metodo, url, corpo, quem = 'admin', headers = {}) {
 }
 const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 // pedido à Área do paciente: o cookie é o que se passar (nunca o das contas internas)
-async function portal(metodo, caminho, corpo, { cookie = '', headers = {}, bruto } = {}) {
+async function portal(metodo, caminho, corpo, { cookie = '', headers = {}, bruto, ip } = {}) {
   const r = await fetch(base + '/portal' + caminho, { method: metodo, redirect: 'manual',
-    headers: { ...(bruto ? {} : corpo ? { 'Content-Type': 'application/json' } : {}), Cookie: cookie, ...headers }, body: bruto ? corpo : corpo ? JSON.stringify(corpo) : undefined });
+    headers: { ...(bruto ? {} : corpo ? { 'Content-Type': 'application/json' } : {}), Cookie: cookie, ...(ip && { 'X-Forwarded-For': ip }), ...headers }, body: bruto ? corpo : corpo ? JSON.stringify(corpo) : undefined });
   const buf = Buffer.from(await r.arrayBuffer()); let body = buf.toString('utf8');
   if (/json/.test(r.headers.get('content-type') || '')) body = JSON.parse(body);
   return { status: r.status, body, buf, headers: r.headers };
@@ -86,19 +87,23 @@ let relogioMs;
 const relogio = (n, hora) => { relogioMs = new Date(`${dia(n)}T${hora}`).getTime(); mock.timers.setTime(relogioMs); };
 const passar = minutos => { relogioMs += minutos * 60e3; mock.timers.setTime(relogioMs); };
 let est, MED, MED2, SV, SV2, SVNAO, ISE, ENT, ENTNAO, seq = 0;
-const paciente = async (extra = {}) => { seq++; return (await ok('POST', 't/pacientes', { nome: `Paciente${seq} Portal`, telemovel: '9100002' + p2(seq), email: `p${seq}@example.com`, ...extra })).id; };
+const paciente = async (extra = {}) => { seq++; return (await ok('POST', 't/pacientes', { nome: `Paciente${seq} Portal`, data_nasc: '1980-05-20', telemovel: '9100002' + p2(seq), email: `p${seq}@example.com`, ...extra })).id; };
 const marcar = async (p, n, hora, extra = {}) => (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: MED, servico_id: SV, inicio: `${dia(n)}T${hora}`, fim: `${dia(n)}T${hora.slice(0, 3)}${p2(Number(hora.slice(3)) + 20)}`, forcar: true, sem_aviso: true, ...extra })).id;
-// entra na Área do paciente com o e-mail (ou o telemóvel) e devolve o cookie da sessão
-async function entrar(contacto) {
-  semLimites(); D.run('DELETE FROM portal_codigos WHERE usado=1'); // nem o limite diário de códigos por contacto
-  const n = mails.length + sms.length;
-  assert.equal((await portal('POST', '/api/codigo', { contacto })).status, 200);
-  await ate(() => mails.length + sms.length > n);
-  const codigo = contacto.includes('@') ? codigoDoMail(contacto) : codigoDoSms(contacto);
-  const r = await portal('POST', '/api/entrar', { contacto, codigo });
+// palavra-passe de teste (não é segredo de nada: as contas são de pacientes inventados nesta base temporária)
+const PW = 'palavra-passe de teste';
+let hashPW;
+// entra na Área do paciente com o e-mail e a palavra-passe (a conta fica com a palavra-passe de teste se ainda não tiver nenhuma) → cookie da sessão
+async function entrar(email, extra = {}) {
+  semLimites();
+  const conta = PORTAL.contaDe(email);
+  if (conta && !D.get('SELECT 1 FROM portal_contas WHERE paciente_id=? AND pass_hash IS NOT NULL', conta.id))
+    D.run('INSERT INTO portal_contas (paciente_id, pass_hash) VALUES (?,?) ON CONFLICT (paciente_id) DO UPDATE SET pass_hash=excluded.pass_hash', conta.id, hashPW ||= D.hashPassword(PW));
+  const r = await portal('POST', '/api/entrar', { email, password: PW }, extra);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return { cookie: r.headers.get('set-cookie').split(';')[0], setCookie: r.headers.get('set-cookie'), ...r.body };
 }
+// a ligação de definir a palavra-passe que o último e-mail para esse endereço trouxe
+const ligacaoDoMail = para => { const m = mails.filter(x => x.para === para).at(-1), t = textoDe(m.bruto); return { texto: t, url: /(https?:\/\/\S+)#definir=/.exec(t)[1], token: /#definir=([\w-]{43})/.exec(t)[1] }; };
 const nifValido = base8 => { let s = 0; for (let i = 0; i < 8; i++) s += Number(base8[i]) * (9 - i); const r = 11 - (s % 11); return base8 + (r >= 10 ? 0 : r); };
 
 let A, B, cA, cB; // dois pacientes e as suas sessões
@@ -127,21 +132,24 @@ before(async () => {
 after(() => { mock.timers.reset(); server.close(); smtpFalso.close(); smsFalso.close(); try { D.db.close(); } catch { /* já fechada */ } fs.rmSync(dir, { recursive: true, force: true }); });
 
 // ---------- 1. ligar ----------
-test('desligada (ou ligada sem e-mail nem SMS): tudo em /portal responde 404', async () => {
-  const todas = async esperado => { for (const c of ['', '/portal.js', '/portal.css', '/logo', '/api/estado']) assert.equal((await portal('GET', c)).status, esperado, c); assert.equal((await portal('POST', '/api/codigo', { contacto: 'a@example.com' })).status, esperado); };
+test('desligada, sem e-mail configurado ou sem endereço público: tudo em /portal responde 404', async () => {
+  const todas = async esperado => { for (const c of ['', '/portal.js', '/portal.css', '/logo', '/api/estado']) assert.equal((await portal('GET', c)).status, esperado, c); assert.equal((await portal('POST', '/api/recuperar', { email: 'a@example.com' })).status, esperado); };
   await todas(404);
-  await ok('PUT', 'config', { portal_ativo: '1' });
-  await todas(404); // ligada, mas sem canal para enviar o código
-  await ok('PUT', 'config', { smtp_host: '127.0.0.1', smtp_porta: String(smtpFalso.address().port), smtp_seguranca: 'nenhuma', smtp_de: 'envios@clinica.example',
-    sms_fornecedor: 'http', sms_url: `http://127.0.0.1:${smsFalso.address().port}/sms`, sms_metodo: 'POST', sms_auth_header: 'api-key', sms_token: 'chave-falsa', sms_remetente: 'Clinica',
+  await ok('PUT', 'config', { portal_ativo: '1', portal_url: 'https://clinica.example' });
+  await todas(404); // ligada, mas sem e-mail para enviar a ligação da palavra-passe
+  await ok('PUT', 'config', { sms_fornecedor: 'http', sms_url: `http://127.0.0.1:${smsFalso.address().port}/sms`, sms_metodo: 'POST', sms_auth_header: 'api-key', sms_token: 'chave-falsa', sms_remetente: 'Clinica',
     sms_corpo: '{"sender":"{remetente}","recipient":"{numero}","content":"{texto}"}' });
+  await todas(404); // só o SMS não chega: a conta é o e-mail
+  await ok('PUT', 'config', { smtp_host: '127.0.0.1', smtp_porta: String(smtpFalso.address().port), smtp_seguranca: 'nenhuma', smtp_de: 'envios@clinica.example' });
   assert.equal((await portal('GET', '/api/estado')).status, 200);
-  await ok('PUT', 'config', { portal_ativo: '0' });
+  await ok('PUT', 'config', { portal_url: '' });
+  await todas(404); // sem endereço público configurado não há ligação segura para pôr no e-mail (nunca se usa o Host do pedido)
+  await ok('PUT', 'config', { portal_url: 'https://clinica.example', portal_ativo: '0' });
   await todas(404);
   await ok('PUT', 'config', { portal_ativo: '1' });
 });
 
-test('a página: CSP restrita, sem cache, sem indexação; sem sessão só se sabe o nome da clínica e os canais', async () => {
+test('a página: CSP restrita, sem cache, sem indexação; sem sessão só se sabe o nome e os contactos da clínica', async () => {
   const p = await portal('GET', '');
   assert.equal(p.status, 200);
   assert.match(p.headers.get('content-type'), /text\/html/);
@@ -150,124 +158,198 @@ test('a página: CSP restrita, sem cache, sem indexação; sem sessão só se sa
   assert.equal(p.headers.get('cache-control'), 'no-store');
   assert.match(p.headers.get('x-robots-tag'), /noindex/);
   assert.equal(p.headers.get('x-frame-options'), 'DENY');
+  assert.equal(p.headers.get('referrer-policy'), 'no-referrer');
   assert.doesNotMatch(p.body, /<script(?![^>]*\ssrc=)|style=|onclick=/i, 'nada em linha: a CSP não o deixava correr');
   for (const [c, tipo] of [['/portal.js', /javascript/], ['/portal.css', /css/], ['/logo', /image\/png/]]) { const r = await portal('GET', c); assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), tipo); assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); }
   assert.doesNotMatch((await portal('GET', '/portal.js')).body, /localStorage|sessionStorage|innerHTML/, 'nada guardado no navegador e nenhum HTML montado com dados');
   const e = await portal('GET', '/api/estado');
-  assert.deepEqual(e.body, { clinica: { nome: 'Clínica de Teste', morada: 'Rua do Teste, 1, 4000-001 Porto', telefone: '220000000', email: 'geral@clinica.pt' }, canais: { email: true, sms: true }, modo: 'pedido', sessao: null });
+  assert.deepEqual(e.body, { clinica: { nome: 'Clínica de Teste', morada: 'Rua do Teste, 1, 4000-001 Porto', telefone: '220000000', email: 'geral@clinica.pt' }, modo: 'pedido', pw_min: 10, sms: true, sessao: null });
   assert.equal(e.headers.get('cache-control'), 'no-store'); assert.match(e.headers.get('x-robots-tag'), /noindex/);
   for (const c of ['/api/consultas', '/api/perfil', '/api/marcar', '/api/documentos/1', '/api/perfil/foto', '/api/vagas']) assert.equal((await portal('GET', c)).status, 401, c);
   for (const c of ['/outra', '/pagina.html', '/index.html', '/portal.js.map']) assert.equal((await portal('GET', c)).status, 404, c);
-  for (const c of ['/api/nada', '/api/%2e%2e/%2e%2e/api/me']) assert.ok([401, 404].includes((await portal('GET', c)).status), c);
+  for (const c of ['/api/nada', '/api/codigo', '/api/%2e%2e/%2e%2e/api/me']) assert.ok([401, 404].includes((await portal('GET', c)).status), c);
 });
 
-// ---------- 2. entrar ----------
-test('pedir código: a resposta é igual para um contacto que não existe; o código só sai para quem tem ficha ativa e fica guardado em hash', async () => {
-  A = await paciente({ nome: 'Amélia Portal' });
-  const mailA = `p${seq}@example.com`, telA = '9100002' + p2(seq);
-  const inativo = await paciente({ nome: 'Inácio Inativo', ativo: 0 });
+// ---------- 2. conta: ligação para definir a palavra-passe, entrar ----------
+let mailA;
+test('pedir a ligação: resposta igual para um e-mail sem conta; só sai para a ficha dona da conta; na base fica o resumo do token; o endereço é o configurado', async () => {
+  A = await paciente({ nome: 'Amélia Portal' }); mailA = `p${seq}@example.com`;
+  await paciente({ nome: 'Inácio Inativo', ativo: 0 }); const mailInativo = `p${seq}@example.com`;
   semLimites();
   const n = mails.length;
-  const sim = await portal('POST', '/api/codigo', { contacto: mailA.toUpperCase() }); // o e-mail não distingue maiúsculas
+  // o pedido chega com um Host forjado (atrás do proxy de confiança): a ligação do e-mail não o segue
+  const sim = await portal('POST', '/api/recuperar', { email: mailA.toUpperCase() }, { headers: { 'X-Forwarded-Host': 'atacante.example', Origin: 'https://atacante.example' } });
   await ate(() => mails.length === n + 1);
-  const nao = await portal('POST', '/api/codigo', { contacto: 'ninguem@example.com' });
-  const inat = await portal('POST', '/api/codigo', { contacto: `p${seq}@example.com` });
+  const nao = await portal('POST', '/api/recuperar', { email: 'ninguem@example.com' }), inat = await portal('POST', '/api/recuperar', { email: mailInativo });
   for (const r of [nao, inat]) { assert.equal(r.status, sim.status); assert.deepEqual(r.body, sim.body); assert.equal(r.headers.get('set-cookie'), null); }
-  assert.deepEqual(sim.body, { ok: true, canal: 'email' });
+  assert.deepEqual(sim.body, { ok: true });
   await new Promise(r => setTimeout(r, 100));
-  assert.equal(mails.length, n + 1, 'nem o contacto inexistente nem a ficha inativa recebem código');
-  const m = mails.at(-1), codigo = codigoDoMail(mailA);
-  assert.equal(m.para, mailA);
-  assert.match(textoDe(m.bruto), /Vale 10 minutos\. Não o partilhe/);
-  const linhas = D.all('SELECT * FROM portal_codigos');
+  assert.equal(mails.length, n + 1, 'nem o e-mail sem ficha nem a ficha inativa recebem ligação');
+  const l = ligacaoDoMail(mailA);
+  assert.equal(l.url, 'https://clinica.example/portal', 'o endereço configurado, nunca o do pedido');
+  assert.match(l.texto, /vale 1 hora e só serve uma vez/);
+  assert.doesNotMatch(l.texto, /atacante/);
+  const linhas = D.all("SELECT * FROM portal_codigos WHERE finalidade='pw'");
   assert.equal(linhas.length, 1);
   assert.match(linhas[0].codigo_hash, /^[0-9a-f]{64}$/);
-  assert.ok(!JSON.stringify(linhas).includes(codigo), 'o código não fica em claro');
-  // por SMS, com o telemóvel escrito de várias maneiras; outro formato é recusado sem dizer se existe
-  const s0 = sms.length;
-  assert.deepEqual((await portal('POST', '/api/codigo', { contacto: `+351 ${telA.slice(0, 3)} ${telA.slice(3, 6)} ${telA.slice(6)}` })).body, { ok: true, canal: 'sms' });
-  await ate(() => sms.length === s0 + 1);
-  assert.match(sms.at(-1).corpo.content, /^\d{6} é o seu código para entrar na Área do paciente \(Clínica de Teste\)/);
-  for (const mau of ['', 'abc', '12345', '212345678', 'a@b', { x: 1 }]) assert.equal((await portal('POST', '/api/codigo', { contacto: mau })).status, 400);
-  assert.ok(inativo);
+  assert.ok(!JSON.stringify(linhas).includes(l.token), 'o token não fica em claro');
+  for (const mau of ['', 'abc', '912345678', 'a@b', { x: 1 }]) assert.equal((await portal('POST', '/api/recuperar', { email: mau })).status, 400);
 });
 
-test('pedir código: limite por contacto (3) e por endereço (10) em 15 minutos, exista ou não a ficha; depois da janela volta a dar', async () => {
+test('definir a palavra-passe: mínimo 10 caracteres sem gastar a ligação; a ligação serve uma vez, expira numa hora e encerra as sessões antigas', async () => {
   semLimites();
-  for (let i = 0; i < 3; i++) assert.equal((await portal('POST', '/api/codigo', { contacto: 'fantasma@example.com' })).status, 200);
-  assert.equal((await portal('POST', '/api/codigo', { contacto: 'fantasma@example.com' })).status, 429, 'o 4.º pedido para o mesmo contacto');
-  assert.equal((await portal('POST', '/api/codigo', { contacto: 'outro@example.com' })).status, 200, 'outro contacto não é afetado');
-  for (let i = 0; i < 5; i++) assert.equal((await portal('POST', '/api/codigo', { contacto: `x${i}@example.com` })).status, 200); // já vão 10 deste endereço
-  assert.equal((await portal('POST', '/api/codigo', { contacto: 'mais-um@example.com' })).status, 429, 'o 11.º pedido deste endereço');
-  passar(16);
-  assert.equal((await portal('POST', '/api/codigo', { contacto: 'fantasma@example.com' })).status, 200);
-  // por dia: ao 13.º código para o mesmo contacto deixa de enviar (a resposta é a mesma), venham os pedidos de onde vierem
-  const mailA = (await ok('GET', 't/pacientes/' + A)).email;
-  D.run("DELETE FROM portal_codigos WHERE destino=?", mailA);
-  for (let i = 0; i < 12; i++) { semLimites(); const n = mails.length; assert.equal((await portal('POST', '/api/codigo', { contacto: mailA })).status, 200); await ate(() => mails.length === n + 1); }
-  semLimites(); const n13 = mails.length;
-  assert.deepEqual((await portal('POST', '/api/codigo', { contacto: mailA })).body, { ok: true, canal: 'email' });
-  await new Promise(r => setTimeout(r, 80)); assert.equal(mails.length, n13, 'o 13.º do dia não sai');
-  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: limite diário de códigos'"));
-  passar(24 * 60 + 1); semLimites();
-  await portal('POST', '/api/codigo', { contacto: mailA }); await ate(() => mails.length === n13 + 1);
-  relogio(0, '09:30'); D.run("DELETE FROM portal_codigos WHERE destino=?", mailA);
-  assert.ok(D.all("SELECT chave FROM tentativas_login WHERE chave LIKE 'portal:d:%'").every(r => !r.chave.includes('fantasma')), 'a chave do limite não guarda o contacto');
-});
-
-test('entrar: 5 códigos errados bloqueiam esse código (mesmo o certo); expira aos 10 minutos; só serve uma vez; um código novo anula o anterior', async () => {
-  const mail = (await ok('GET', 't/pacientes/' + A)).email;
-  const pedir = async () => { semLimites(); const n = mails.length; await portal('POST', '/api/codigo', { contacto: mail }); await ate(() => mails.length === n + 1); return codigoDoMail(mail); };
-  const tentar = codigo => portal('POST', '/api/entrar', { contacto: mail, codigo });
-  let certo = await pedir();
-  const errado = certo === '000000' ? '000001' : '000000';
-  for (let i = 0; i < 5; i++) { const r = await tentar(errado); assert.equal(r.status, 401); assert.equal(r.headers.get('set-cookie'), null); }
-  assert.equal((await tentar(certo)).status, 401, 'depois de 5 tentativas o código já não serve');
-  // expirado
-  certo = await pedir(); passar(11);
-  assert.equal((await tentar(certo)).status, 401);
-  // um código novo anula o anterior
-  const velho = await pedir(), novo = await pedir();
-  if (velho !== novo) assert.equal((await tentar(velho)).status, 401);
-  const r = await tentar(novo);
-  assert.equal(r.status, 200);
-  const sc = r.headers.get('set-cookie');
-  assert.match(sc, /^psid=[\w-]{43}; HttpOnly; Path=\/portal; SameSite=Lax; Max-Age=43200$/);
-  assert.deepEqual(r.body, { ok: true, pessoa: A, pessoas: [{ id: A, nome: 'Amélia Portal' }] });
-  assert.equal((await tentar(novo)).status, 401, 'uso único');
-  // o mesmo erro para um contacto sem ficha, para um código mal formado e para um certo de outro contacto
-  for (const corpo of [{ contacto: 'ninguem@example.com', codigo: novo }, { contacto: mail, codigo: '12' }, { contacto: mail }, {}]) {
-    const x = await portal('POST', '/api/entrar', corpo); assert.equal(x.status, 401); assert.match(x.body.erro, /Código incorreto ou expirado/);
+  const { token } = ligacaoDoMail(mailA), definir = (t, password) => portal('POST', '/api/definir', { token: t, ...(password !== undefined && { password }) });
+  // só conferir a ligação (a página mostra o formulário): não a gasta
+  assert.deepEqual((await definir(token)).body, { ok: true, email: 'p…@example.com' });
+  for (const [mau, porque] of [['curta', 'curta'], ['123456789', '9 caracteres'], [mailA, 'igual ao e-mail'], ['x'.repeat(201), 'longa demais'], [1234567890, 'não é texto']]) {
+    const r = await definir(token, mau); assert.equal(r.status, 400, porque); assert.equal(r.body.codigo, 'pw'); assert.equal(r.headers.get('set-cookie'), null);
   }
-  // na base de dados fica o resumo do token, não o token
-  const token = sc.split(';')[0].slice(5);
-  assert.ok(!JSON.stringify(D.all('SELECT * FROM portal_sessoes')).includes(token));
-  // muitas entradas falhadas do mesmo endereço: bloqueio temporário
+  for (const mau of ['', 'x'.repeat(43), token.slice(0, 42), token + 'A', { a: 1 }]) { const r = await definir(mau, PW); assert.equal(r.status, 401); assert.equal(r.body.codigo, 'ligacao'); }
   semLimites();
-  for (let i = 0; i < 20; i++) assert.equal((await tentar('999999')).status, 401);
-  assert.equal((await tentar('999999')).status, 429);
+  const r = await definir(token, PW);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.match(r.headers.get('set-cookie'), /^psid=[\w-]{43}; HttpOnly; Path=\/portal; SameSite=Lax; Max-Age=43200$/);
+  assert.deepEqual(r.body, { ok: true, pessoa: A, pessoas: [{ id: A, nome: 'Amélia Portal' }] });
+  const s1 = { cookie: r.headers.get('set-cookie').split(';')[0] };
+  assert.equal((await portal('GET', '/api/perfil', null, s1)).status, 200);
+  assert.equal((await definir(token, PW + '2')).status, 401, 'uso único');
+  // na base: o scrypt das contas internas, nunca a palavra-passe; e o resumo do token da sessão, não o token
+  const conta = D.get('SELECT * FROM portal_contas WHERE paciente_id=?', A);
+  assert.match(conta.pass_hash, /^[0-9a-f]{32}:[0-9a-f]{64}$/); assert.ok(D.checkPassword(PW, conta.pass_hash));
+  assert.ok(!JSON.stringify(D.all('SELECT * FROM portal_sessoes')).includes(s1.cookie.slice(5)));
+  // expira: pedida agora, usada 61 minutos depois
+  const pedir = async () => { semLimites(); D.run("DELETE FROM portal_codigos WHERE finalidade='pw'"); const n = mails.length; await portal('POST', '/api/recuperar', { email: mailA }); await ate(() => mails.length === n + 1); return ligacaoDoMail(mailA).token; };
+  let t = await pedir(); passar(61);
+  assert.equal((await definir(t, PW)).status, 401, 'expirada');
+  // definir de novo encerra a sessão que estava aberta (quem a tinha deixa de entrar) e a palavra-passe antiga deixa de servir
+  const s2 = await entrar(mailA);
+  t = await pedir();
+  assert.equal((await definir(t, 'outra palavra-passe')).status, 200);
+  assert.equal((await portal('GET', '/api/perfil', null, s2)).status, 401);
   semLimites();
+  assert.equal((await portal('POST', '/api/entrar', { email: mailA, password: PW })).status, 401);
+  // a ficha deixa de ser a dona da conta (a receção mudou-lhe o e-mail) antes de a ligação ser usada: já não serve
+  t = await pedir();
+  await ok('PUT', 't/pacientes/' + A, { email: 'mudou@example.com' });
+  assert.equal((await definir(t, PW)).status, 401);
+  await ok('PUT', 't/pacientes/' + A, { email: mailA });
+  t = await pedir();
+  assert.equal((await definir(t, PW)).status, 200);
+  relogio(0, '09:00'); semLimites();
 });
 
-test('com HTTPS à frente (proxy de confiança) o cookie leva Secure', async () => {
-  // sem TRUST_PROXY o cabeçalho do proxy não conta: é o comportamento do servidor para o cookie interno (test/vercel.test.js cobre o outro lado)
-  const s = await entrar((await ok('GET', 't/pacientes/' + A)).email);
-  assert.doesNotMatch(s.setCookie, /Secure/);
+test('entrar: e-mail e palavra-passe; a mesma resposta para palavra-passe errada, e-mail sem conta e conta sem palavra-passe; com HTTPS o cookie leva Secure', async () => {
+  semLimites();
+  const semPw = await paciente({ nome: 'Sem Palavra-Passe' }), mailSemPw = `p${seq}@example.com`;
+  const respostas = [];
+  for (const corpo of [{ email: mailA, password: 'errada errada' }, { email: 'ninguem@example.com', password: PW }, { email: mailSemPw, password: PW }, { email: mailSemPw, password: '' }, { email: mailA }, { password: PW }, {}]) {
+    semLimites();
+    const r = await portal('POST', '/api/entrar', corpo); assert.equal(r.status, 401, JSON.stringify(corpo)); assert.equal(r.headers.get('set-cookie'), null); respostas.push(r.body.erro);
+  }
+  assert.equal(new Set(respostas).size, 1, 'a mensagem não distingue os casos');
+  semLimites();
+  const r = await portal('POST', '/api/entrar', { email: ` ${mailA.toUpperCase()} `, password: PW }, { headers: { 'X-Forwarded-Proto': 'https' } }); // o e-mail não distingue maiúsculas
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('set-cookie'), /^psid=[\w-]{43}; HttpOnly; Path=\/portal; SameSite=Lax; Max-Age=43200; Secure$/);
+  assert.deepEqual(r.body, { ok: true, pessoa: A, pessoas: [{ id: A, nome: 'Amélia Portal' }] });
+  assert.deepEqual((await portal('GET', '/api/estado', null, { cookie: r.headers.get('set-cookie').split(';')[0] })).body.sessao, { pessoa: A, pessoas: [{ id: A, nome: 'Amélia Portal' }], conta: A, email: 'p…@example.com' });
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: entrada falhada'") && D.get("SELECT 1 FROM logs WHERE acao='portal: entrada' AND detalhe=?", `paciente=${A}`));
+  assert.ok(!JSON.stringify(D.all("SELECT * FROM logs WHERE acao LIKE 'portal:%'")).includes(PW), 'a palavra-passe não vai para o registo');
+  assert.ok(semPw);
+});
+
+// ---------- 3. as tentativas de terceiros não fecham a porta ao dono ----------
+test('palavra-passe errada: espera crescente no par (conta, endereço) e limite por endereço; quem entra de outro endereço não é afetado; não há bloqueio da conta', async () => {
+  semLimites();
+  const atacante = { ip: '203.0.113.7' }, dono = { ip: '198.51.100.20' }, tentar = (quem, password = 'errada errada', email = mailA) => portal('POST', '/api/entrar', { email, password }, quem);
+  // 3 falhas do atacante: a 4.ª tentativa dele tem de esperar (mesmo com a palavra-passe certa)
+  for (let i = 0; i < 3; i++) assert.equal((await tentar(atacante)).status, 401);
+  const esp = await tentar(atacante, PW);
+  assert.equal(esp.status, 429); assert.match(esp.body.erro, /Aguarde 1 s/);
+  // insiste, uma tentativa por minuto: a espera dele cresce até 5 minutos entre tentativas
+  let n429 = 0;
+  for (let i = 0; i < 40; i++) { passar(1); const r = await tentar(atacante); if (r.status === 429) n429++; else assert.equal(r.status, 401); }
+  assert.ok(n429 > 0, 'o endereço do atacante acaba por ficar à espera');
+  // de qualquer maneira, o dono entra à primeira do seu endereço
+  const r = await tentar(dono, PW);
+  assert.equal(r.status, 200, 'as falhas de um endereço não impedem a entrada correta de outro');
+  // o limite por endereço: 20 falhas em 15 minutos, seja qual for a conta
+  semLimites();
+  for (let i = 0; i < 20; i++) assert.equal((await tentar(atacante, 'errada errada', `x${i}@example.com`)).status, 401);
+  assert.equal((await tentar(atacante, PW)).status, 429, 'esse endereço espera 15 minutos');
+  assert.equal((await tentar(dono, PW)).status, 200);
+  passar(16);
+  assert.equal((await tentar(atacante, PW)).status, 200, 'e depois volta a entrar');
+  // a espera do par cresce: 1, 2, 4, 8 s…
+  semLimites();
+  for (let i = 0; i < 3; i++) await tentar(atacante);
+  passar(0.02); assert.equal((await tentar(atacante)).status, 401); // 4.ª falha, depois de 1 s
+  assert.match((await tentar(atacante, PW)).body.erro, /Aguarde 2 s/);
+  passar(0.05); assert.equal((await tentar(atacante, PW)).status, 200, 'passada a espera, a palavra-passe certa entra e limpa o par');
+  assert.equal((await tentar(atacante, PW)).status, 200);
+  assert.equal(D.all("SELECT chave FROM tentativas_login WHERE chave LIKE 'portal:c:%'").filter(x => x.chave.includes('example')).length, 0, 'a chave do limite não guarda o e-mail');
+  relogio(0, '09:00'); semLimites();
+});
+
+test('pedidos de ligação em nome de outro: limite por endereço; por conta não se envia outra se há uma recente, há um teto diário, e a ligação já recebida continua a servir', async () => {
+  semLimites(); D.run("DELETE FROM portal_codigos WHERE finalidade IN ('pw','convite')");
+  const atacante = { ip: '203.0.113.7' }, dono = { ip: '198.51.100.20' }, pedir = (quem, email = mailA) => portal('POST', '/api/recuperar', { email }, quem);
+  let n = mails.length;
+  assert.equal((await pedir(dono)).status, 200); await ate(() => mails.length === n + 1);
+  const doDono = ligacaoDoMail(mailA).token;
+  // o atacante pede 10 vezes de seguida: a resposta é sempre a mesma, e não sai mais nenhum e-mail (há uma ligação recente)
+  for (let i = 0; i < 10; i++) assert.deepEqual((await pedir(atacante)).body, { ok: true });
+  assert.equal((await pedir(atacante)).status, 429, 'o 11.º pedido desse endereço em 15 minutos');
+  assert.equal((await pedir(atacante, 'outro@example.com')).status, 429, 'seja para que e-mail for');
+  assert.equal((await pedir(dono)).status, 200, 'outro endereço não é afetado');
+  await new Promise(r => setTimeout(r, 80)); assert.equal(mails.length, n + 1);
+  // de 6 em 6 minutos sai uma ligação nova, até 5 por dia e por conta; depois, mais nenhuma (e a resposta não muda)
+  for (let i = 2; i <= 5; i++) { passar(6); semLimites(); n = mails.length; assert.equal((await pedir(atacante)).status, 200); await ate(() => mails.length === n + 1); }
+  passar(6); semLimites(); n = mails.length;
+  assert.deepEqual((await pedir(atacante)).body, { ok: true });
+  await new Promise(r => setTimeout(r, 80)); assert.equal(mails.length, n, 'o teto diário só poupa a caixa de correio');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: limite diário de ligações'"));
+  // a ligação que o dono recebeu primeiro (há 30 minutos) continua válida: ninguém lha tirou
+  const r = await portal('POST', '/api/definir', { token: doDono, password: PW }, dono);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // e, esgotado o teto, a receção envia uma ligação a partir da ficha (sem os limites do portal)
+  n = mails.length;
+  assert.equal((await ok('POST', `pacientes/${A}/portal`, { convite: true })).conta.estado, 'ativa');
+  await ate(() => mails.length === n + 1);
+  const convite = ligacaoDoMail(mailA);
+  assert.match(convite.texto, /convida-o a usar a Área do paciente/); assert.match(convite.texto, /vale 24 horas/);
+  passar(23 * 60); semLimites();
+  assert.equal((await portal('POST', '/api/definir', { token: convite.token, password: PW })).status, 200, 'o convite vale 24 horas');
+  relogio(0, '09:00'); semLimites(); D.run("DELETE FROM portal_codigos WHERE finalidade IN ('pw','convite')");
+});
+
+test('trocar a palavra-passe: pede a atual e encerra as outras sessões', async () => {
+  const s1 = await entrar(mailA), s2 = await entrar(mailA), nova = 'uma frase nova e comprida';
+  assert.equal((await portal('POST', '/api/perfil/password', { atual: 'errada errada', nova }, s1)).status, 401);
+  semLimites();
+  assert.equal((await portal('POST', '/api/perfil/password', { atual: PW, nova: 'curta' }, s1)).status, 400);
+  assert.equal((await portal('POST', '/api/perfil/password', { atual: PW, nova }, s1)).status, 200);
+  assert.equal((await portal('GET', '/api/perfil', null, s1)).status, 200, 'a sessão que trocou continua');
+  assert.equal((await portal('GET', '/api/perfil', null, s2)).status, 401, 'as outras terminam');
+  semLimites();
+  assert.equal((await portal('POST', '/api/entrar', { email: mailA, password: PW })).status, 401);
+  assert.equal((await portal('POST', '/api/entrar', { email: mailA, password: nova })).status, 200);
+  assert.equal((await portal('POST', '/api/perfil/password', { atual: nova, nova: PW }, s1)).status, 200);
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: palavra-passe alterada' AND detalhe=?", `paciente=${A}`));
 });
 
 test('sessão: 30 minutos parada termina; ativa, dura no máximo 12 horas; sair apaga-a', async () => {
-  const mail = (await ok('GET', 't/pacientes/' + A)).email;
-  let s = await entrar(mail);
+  let s = await entrar(mailA);
   passar(29); assert.equal((await portal('GET', '/api/consultas', null, s)).status, 200);
   passar(29); assert.equal((await portal('GET', '/api/consultas', null, s)).status, 200, 'cada pedido conta como atividade');
   passar(31);
   const fim = await portal('GET', '/api/consultas', null, s);
   assert.equal(fim.status, 401); assert.equal(fim.body.codigo, 'sessao');
-  s = await entrar(mail);
+  s = await entrar(mailA);
   for (let i = 0; i < 28; i++) { passar(25); assert.equal((await portal('GET', '/api/perfil', null, s)).status, 200, `aos ${(i + 1) * 25} min`); }
   passar(25); // 12 h e 5 min
   assert.equal((await portal('GET', '/api/perfil', null, s)).status, 401, 'máximo de 12 horas, mesmo sempre ativa');
-  s = await entrar(mail);
+  s = await entrar(mailA);
   const sair = await portal('POST', '/api/sair', null, s);
   assert.equal(sair.status, 200); assert.match(sair.headers.get('set-cookie'), /^psid=; .*Max-Age=0/);
   assert.equal((await portal('GET', '/api/perfil', null, s)).status, 401);
@@ -275,7 +357,7 @@ test('sessão: 30 minutos parada termina; ativa, dura no máximo 12 horas; sair 
 });
 
 test('a sessão do portal não abre /api/* e a sessão interna não abre o portal', async () => {
-  const s = await entrar((await ok('GET', 't/pacientes/' + A)).email), token = s.cookie.slice(5);
+  const s = await entrar(mailA), token = s.cookie.slice(5);
   for (const cookie of [s.cookie, `sid=${token}`, `${s.cookie}; sid=${token}`]) {
     for (const url of ['me', 'lookups', `pacientes/${A}/resumo`, `pacientes/${A}/foto`, `pacientes/${A}/portal`, 'documentos', 'agenda', 'comercial/hoje', 't/pacientes'])
       assert.equal((await fetch(`${base}/api/${url}`, { headers: { Cookie: cookie } })).status, 401, url);
@@ -288,13 +370,13 @@ test('a sessão do portal não abre /api/* e a sessão interna não abre o porta
 });
 
 test('CSRF: um POST de outra origem (Origin ou Sec-Fetch-Site) é recusado, e o corpo tem de ser JSON', async () => {
-  const s = await entrar((await ok('GET', 't/pacientes/' + A)).email);
+  const s = await entrar(mailA);
   const corpo = { morada: 'Rua do Atacante' };
   assert.equal((await portal('POST', '/api/perfil', corpo, { ...s, headers: { Origin: 'https://atacante.example' } })).status, 403);
   assert.equal((await portal('POST', '/api/perfil', corpo, { ...s, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   assert.equal((await portal('POST', '/api/perfil', corpo, { ...s, headers: { 'Sec-Fetch-Site': 'same-site' } })).status, 403, 'um subdomínio vizinho também não');
   assert.equal((await portal('DELETE', '/api/perfil/foto', null, { ...s, headers: { Origin: 'https://atacante.example' } })).status, 403);
-  assert.equal((await portal('POST', '/api/codigo', { contacto: 'a@example.com' }, { headers: { Origin: 'https://atacante.example' } })).status, 403);
+  for (const c of ['recuperar', 'entrar', 'definir']) assert.equal((await portal('POST', '/api/' + c, { email: mailA, password: PW }, { headers: { Origin: 'https://atacante.example' } })).status, 403, c);
   assert.equal((await portal('POST', '/api/perfil', 'morada=Rua+do+Atacante', { ...s, bruto: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })).status, 415);
   assert.equal((await portal('POST', '/api/perfil', 'morada=x', { ...s, bruto: true, headers: { 'Content-Type': 'text/plain' } })).status, 415);
   assert.equal((await portal('POST', '/api/perfil', '[1]', { ...s, bruto: true, headers: { 'Content-Type': 'application/json' } })).status, 400);
@@ -303,31 +385,131 @@ test('CSRF: um POST de outra origem (Origin ou Sec-Fetch-Site) é recusado, e o 
   for (const metodo of ['PUT', 'PATCH']) assert.equal((await portal(metodo, '/api/perfil', corpo, s)).status, 405);
 });
 
-// ---------- 3. várias fichas com o mesmo contacto ----------
-test('o mesmo telemóvel em várias fichas: depois de entrar escolhe-se a pessoa, só entre as fichas ativas com esse contacto exato', async () => {
-  const tel = '910000999';
-  const mae = await paciente({ nome: 'Mãe Partilha', telemovel: tel }), filho = await paciente({ nome: 'Filho Partilha', telemovel: '+351 910 000 999', email: null });
-  const inativo = await paciente({ nome: 'Irmão Inativo', telemovel: tel, ativo: 0 }), parecido = await paciente({ nome: 'Número Parecido', telemovel: '4407910000999' });
-  await marcar(filho, 5, '10:00');
-  const s = await entrar(tel);
-  assert.equal(s.pessoa, null);
-  assert.deepEqual(s.pessoas, [{ id: filho, nome: 'Filho Partilha' }, { id: mae, nome: 'Mãe Partilha' }]);
-  const antes = await portal('GET', '/api/consultas', null, s);
-  assert.equal(antes.status, 409); assert.equal(antes.body.codigo, 'escolher');
-  for (const id of [A, inativo, parecido, 0, 'x']) assert.equal((await portal('POST', '/api/pessoa', { id }, s)).status, 404, 'só as fichas deste contacto: ' + id);
-  assert.equal((await portal('POST', '/api/pessoa', { id: filho }, s)).status, 200);
-  assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas.length, 1);
-  assert.equal((await portal('GET', '/api/perfil', null, s)).body.nome, 'Filho Partilha');
-  assert.equal((await portal('POST', '/api/pessoa', { id: mae }, s)).status, 200);
+// ---------- 4. encarregado e dependentes ----------
+test('encarregado: só a receção e o administrador ligam; sem cadeias nem ciclos; a conta do encarregado vê a sua ficha e as dos dependentes, e só essas', async () => {
+  const mae = await paciente({ nome: 'Mãe Encarregada' }), mailMae = `p${seq}@example.com`;
+  const filho = await paciente({ nome: 'Filho Um', data_nasc: '2021-02-03', email: mailMae }); // o filho tem o e-mail da mãe na ficha
+  const filha = await paciente({ nome: 'Filha Dois', data_nasc: '2019-06-07', email: null });
+  const estranho = await paciente({ nome: 'Estranho Total' });
+  // o mesmo e-mail em duas fichas sem ligação: a conta é da adulta mais antiga (a mãe); o filho não entra por si
+  assert.equal(PORTAL.contaDe(mailMae).id, mae);
+  // regras da ligação
+  assert.equal((await api('PUT', 't/pacientes/' + mae, { responsavel_id: mae })).status, 400, 'de si próprio');
+  assert.equal((await api('PUT', 't/pacientes/' + filho, { responsavel_id: 999999 })).status, 400, 'inexistente');
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: mae });
+  await ok('PUT', 't/pacientes/' + filha, { responsavel_id: mae });
+  assert.equal((await api('PUT', 't/pacientes/' + estranho, { responsavel_id: filho })).status, 409, 'um dependente não é encarregado de ninguém (sem cadeias)');
+  assert.equal((await api('PUT', 't/pacientes/' + mae, { responsavel_id: estranho })).status, 409, 'quem tem dependentes não passa a dependente');
+  assert.equal((await api('PUT', 't/pacientes/' + mae, { responsavel_id: filho })).status, 409, 'nem ciclos');
+  assert.equal((await api('POST', 't/pacientes', { nome: 'Novo Dependente', data_nasc: '2020-01-01', responsavel_id: filho })).status, 409);
+  await ok('POST', 'users', { nome: 'Médica Portal', login: 'medportal', password: 'provisoria1', perfil: 'medico', medico_id: MED });
+  D.run("UPDATE users SET trocar_pw=0 WHERE login='medportal'");
+  await ok('POST', 'login', { login: 'medportal', password: 'provisoria1' }, 'medp');
+  D.run('INSERT INTO pacientes_medicos (paciente_id, medico_id) VALUES (?,?) ON CONFLICT DO NOTHING', estranho, MED);
+  assert.equal((await api('PUT', 't/pacientes/' + estranho, { responsavel_id: mae }, 'medp')).status, 403, 'o médico não liga dependentes');
+  assert.equal((await api('PUT', 't/pacientes/' + estranho, { notas: 'x', responsavel_id: null }, 'medp')).status, 200, 'gravar a ficha sem mexer na ligação não é recusado');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='encarregado do paciente' AND detalhe=?", `paciente=${filho}: — → ${mae}`));
+  // a ficha interna: o encarregado vê os dependentes; o dependente diz de quem é; a conta é do encarregado
+  const fm = await ok('GET', `pacientes/${mae}/portal`);
+  assert.deepEqual(fm.dependentes.map(d => [d.id, d.nome]), [[filha, 'Filha Dois'], [filho, 'Filho Um']]);
+  assert.equal(fm.conta.estado, 'por_definir');
+  assert.deepEqual((await ok('GET', `pacientes/${filho}/portal`)).conta, { estado: 'dependente', pw_em: null, de: { id: mae, nome: 'Mãe Encarregada' } });
+  assert.equal((await api('POST', `pacientes/${filho}/portal`, { convite: true })).status, 409, 'o convite vai da ficha do encarregado');
+  assert.equal((await api('POST', `pacientes/${filha}/portal`, { convite: true })).status, 409);
+  assert.equal((await api('POST', `pacientes/${mae}/portal`, { convite: true }, 'medp')).status, 403);
+  // o dependente não tem conta: pedir a ligação com um e-mail só dele não envia nada
+  await ok('PUT', 't/pacientes/' + filha, { email: 'filha.dois@example.com' });
+  semLimites(); let n = mails.length;
+  assert.deepEqual((await portal('POST', '/api/recuperar', { email: 'filha.dois@example.com' })).body, { ok: true });
+  await new Promise(r => setTimeout(r, 80)); assert.equal(mails.length, n);
+  // a mãe entra: vê as três fichas, começa na sua
+  await marcar(filho, 25, '10:00'); await marcar(filha, 26, '10:00'); await marcar(estranho, 27, '10:00');
+  const s = await entrar(mailMae);
+  assert.deepEqual([s.pessoa, s.pessoas], [mae, [{ id: mae, nome: 'Mãe Encarregada' }, { id: filha, nome: 'Filha Dois' }, { id: filho, nome: 'Filho Um' }]]);
+  assert.equal((await portal('GET', '/api/perfil', null, s)).body.nome, 'Mãe Encarregada');
   assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas.length, 0);
-  // a ficha escolhida é desativada pela clínica: a sessão deixa de lhe chegar
-  await ok('PUT', 't/pacientes/' + mae, { ativo: 0 });
-  assert.equal((await portal('GET', '/api/perfil', null, s)).status, 409, 'volta a ter de escolher (resta o filho)');
-  await ok('PUT', 't/pacientes/' + filho, { ativo: 0 });
-  assert.equal((await portal('GET', '/api/estado', null, s)).body.sessao, null, 'sem fichas ativas com o contacto, a sessão acaba');
+  // escolhe um filho (fica na sessão) ou diz a pessoa em cada pedido (cabeçalho X-Pessoa; em ligações, ?p=)
+  for (const id of [estranho, A, 0, 'x']) assert.equal((await portal('POST', '/api/pessoa', { id }, s)).status, 404, 'só as pessoas da conta: ' + id);
+  assert.equal((await portal('POST', '/api/pessoa', { id: filho }, s)).status, 200);
+  assert.equal((await portal('GET', '/api/perfil', null, s)).body.nome, 'Filho Um');
+  const doFilho = (await portal('GET', '/api/consultas', null, s)).body.proximas;
+  assert.equal(doFilho.length, 1);
+  const pe = id => ({ ...s, headers: { 'X-Pessoa': String(id) } });
+  assert.equal((await portal('GET', '/api/perfil', null, pe(filha))).body.nome, 'Filha Dois');
+  assert.equal((await portal('GET', '/api/perfil', null, pe(mae))).body.nome, 'Mãe Encarregada');
+  assert.equal((await portal('GET', '/api/perfil', null, s)).body.nome, 'Filho Um', 'o cabeçalho vale só para esse pedido');
+  for (const id of [estranho, A, 999999, 'x', '']) assert.equal((await portal('GET', '/api/perfil', null, pe(id))).status, 404, 'X-Pessoa alheio: ' + id);
+  assert.equal((await portal('GET', `/api/consultas/${doFilho[0].id}/ics?p=${filho}`, null, s)).status, 200);
+  assert.equal((await portal('GET', `/api/consultas/${doFilho[0].id}/ics?p=${filha}`, null, s)).status, 404, 'a consulta é do irmão');
+  assert.equal((await portal('GET', `/api/consultas/${doFilho[0].id}/ics?p=${estranho}`, null, s)).status, 404);
+  // age pelo filho: confirma a consulta dele, edita-lhe a morada, pede uma marcação para a filha
+  assert.equal((await portal('POST', `/api/consultas/${doFilho[0].id}/confirmar`, null, pe(filho))).status, 200);
+  assert.equal((await portal('POST', `/api/consultas/${doFilho[0].id}/confirmar`, null, pe(filha))).status, 404);
+  assert.equal((await portal('POST', '/api/perfil', { morada: 'Rua dos Filhos, 3' }, pe(filho))).status, 200);
+  assert.deepEqual([(await ok('GET', 't/pacientes/' + filho)).morada, (await ok('GET', 't/pacientes/' + mae)).morada, (await ok('GET', 't/pacientes/' + filha)).morada], ['Rua dos Filhos, 3', null, null]);
+  await ok('PUT', 't/servicos/' + SV, { portal: 1 });
+  assert.equal((await portal('POST', '/api/pedido', { servico_id: SV }, pe(filha))).status, 200);
+  assert.equal(D.get("SELECT paciente_id FROM contactos WHERE origem='Área do paciente' ORDER BY id DESC LIMIT 1").paciente_id, filha);
+  D.run("DELETE FROM contactos WHERE origem='Área do paciente'"); await ok('PUT', 't/servicos/' + SV, { portal: 0 });
+  // a receção desliga o filho: efeito no pedido seguinte (a sessão volta à própria ficha)
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: null, email: 'filho.um@example.com' });
+  assert.equal((await portal('GET', '/api/perfil', null, pe(filho))).status, 404);
+  assert.equal((await portal('GET', '/api/perfil', null, s)).body.nome, 'Mãe Encarregada');
+  assert.deepEqual((await portal('GET', '/api/estado', null, s)).body.sessao.pessoas.map(p => p.id), [mae, filha]);
+  // desativar um dependente também o tira; e uma conta que passa a dependente deixa de entrar (e a sessão aberta acaba)
+  await ok('PUT', 't/pacientes/' + filha, { ativo: 0 });
+  assert.deepEqual((await portal('GET', '/api/estado', null, s)).body.sessao.pessoas.map(p => p.id), [mae]);
+  const sFilho = await entrar('filho.um@example.com');
+  assert.equal(sFilho.pessoa, filho);
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: mae });
+  assert.equal((await portal('GET', '/api/perfil', null, sFilho)).status, 401, 'a ficha passou a dependente: a conta dela acabou');
+  semLimites();
+  assert.equal((await portal('POST', '/api/entrar', { email: 'filho.um@example.com', password: PW })).status, 401);
+  assert.deepEqual((await portal('GET', '/api/estado', null, s)).body.sessao.pessoas.map(p => p.id), [mae, filho]);
+  // o e-mail em várias fichas não ligadas: a que tem dependentes é a dona; a receção vê na outra ficha de quem é a conta
+  const gemea = await paciente({ nome: 'Outra Com O Mesmo Mail', data_nasc: '1950-01-01', email: mailMae });
+  assert.equal(PORTAL.contaDe(mailMae).id, mae);
+  assert.deepEqual((await ok('GET', `pacientes/${gemea}/portal`)).conta, { estado: 'outra', pw_em: null, de: { id: mae, nome: 'Mãe Encarregada' } });
+  assert.equal((await api('POST', `pacientes/${gemea}/portal`, { convite: true })).status, 409);
+  assert.equal((await portal('GET', '/api/perfil', null, pe(gemea))).status, 404, 'o mesmo e-mail não dá acesso à ficha: só a ligação feita pela receção');
+  // o médico não recebe nomes de outras fichas por esta rota
+  D.run('INSERT INTO pacientes_medicos (paciente_id, medico_id) VALUES (?,?) ON CONFLICT DO NOTHING', mae, MED);
+  const vm = await ok('GET', `pacientes/${mae}/portal`, null, 'medp');
+  assert.deepEqual([vm.dependentes, vm.conta.de], [[], null]);
+  await ok('PUT', 't/pacientes/' + gemea, { ativo: 0 });
 });
 
-// ---------- 4. consultas, faturas e isolamento ----------
+test('telemóveis: formato internacional (E.164); 9 dígitos sem indicativo são de Portugal', () => {
+  const t = PORTAL.telemovelDe;
+  assert.deepEqual(['912345678', '912 345 678', '+351 912 345 678', '00351912345678', '(+351) 912-345-678'].map(t), Array(5).fill('912345678'));
+  assert.deepEqual(['+34 612 345 678', '0034612345678', '+44 7911 123456', '+55 (11) 91234-5678', '+1 415 555 2671'].map(t), ['+34612345678', '+34612345678', '+447911123456', '+5511912345678', '+14155552671']);
+  for (const mau of ['', '212345678', '12345', '34612345678', '+351212345678', '+3519123', '+0123456789', '+1234567890123456', '912345678x', 'abc', '+', null, undefined, {}, '9'.repeat(41)]) assert.equal(t(mau), null, String(mau));
+  assert.deepEqual(PORTAL.destinoDe(' Ana@Example.COM '), { canal: 'email', destino: 'ana@example.com' });
+  assert.deepEqual(PORTAL.destinoDe('+34 612 345 678'), { canal: 'sms', destino: '+34612345678' });
+});
+
+test('data de nascimento obrigatória ao criar a ficha (API e conversão de contacto); as fichas antigas sem data continuam a poder ser editadas', async () => {
+  for (const [corpo, msg] of [[{ nome: 'Sem Data' }, /data de nascimento é obrigatória/], [{ nome: 'Sem Data', data_nasc: '' }, /obrigatória/], [{ nome: 'Data Má', data_nasc: '1990-02-30' }, /não é uma data válida/],
+    [{ nome: 'Data Má', data_nasc: '20/05/1990' }, /não é uma data válida/], [{ nome: 'Do Futuro', data_nasc: dia(1) }, /não pode ser no futuro/], [{ nome: 'Antigo', data_nasc: '1890-01-01' }, /120 anos/]]) {
+    const r = await api('POST', 't/pacientes', corpo); assert.equal(r.status, 400, JSON.stringify(corpo)); assert.match(r.body.erro, msg);
+  }
+  const id = (await ok('POST', 't/pacientes', { nome: 'Com Data', data_nasc: DIA0 })).id; // nasceu hoje
+  assert.equal((await api('PUT', 't/pacientes/' + id, { data_nasc: dia(2) })).status, 400);
+  assert.equal((await api('PUT', 't/pacientes/' + id, { data_nasc: '2030-13-01' })).status, 400);
+  // ficha antiga (importada) sem data: editar outros campos não é bloqueado
+  D.run('UPDATE pacientes SET data_nasc=NULL WHERE id=?', id);
+  assert.equal((await ok('PUT', 't/pacientes/' + id, { notas: 'ficha importada', data_nasc: '' })).data_nasc, null);
+  assert.equal((await ok('PUT', 't/pacientes/' + id, { data_nasc: '1975-03-09' })).data_nasc, '1975-03-09');
+  // contacto do Comercial → paciente: sem data não cria (o cliente pergunta-a); com data inválida, 400
+  const c = (await ok('POST', 'comercial/contactos', { nome: 'Contacto Sem Data', telemovel: '910000777' })).id;
+  assert.deepEqual(await ok('POST', `comercial/contactos/${c}/paciente`, { criar: true }), { falta: 'data_nasc' });
+  assert.equal((await api('POST', `comercial/contactos/${c}/paciente`, { criar: true, data_nasc: dia(3) })).status, 400);
+  const r = await ok('POST', `comercial/contactos/${c}/paciente`, { criar: true, data_nasc: '1991-04-05' });
+  assert.equal(r.criado, true);
+  assert.equal((await ok('GET', 't/pacientes/' + r.paciente.id)).data_nasc, '1991-04-05');
+});
+
+// ---------- 5. consultas, faturas e isolamento ----------
 let MA_FUT, MB_FUT, MA_REAL, DOC_A, DOC_B, DOC_ENT, DOC_ANUL, MA_REAL2;
 test('as minhas consultas: próximas e anteriores em linguagem de paciente, com o local; sem notas nem nada clínico', async () => {
   B = await paciente({ nome: 'Bernardo Portal' });
@@ -567,7 +749,7 @@ test('perfil: nome, morada e preferências valem logo e ficam no log com a orige
   cA = await entrar((await ok('GET', 't/pacientes/' + A)).email);
   const antes = await ok('GET', 't/pacientes/' + A);
   const p = (await portal('GET', '/api/perfil', null, cA)).body;
-  assert.deepEqual(Object.keys(p).sort(), ['cod_postal', 'data_nasc', 'email', 'nif_fixo', 'email_ok', 'entidades', 'foto', 'localidade', 'morada', 'nif', 'nome', 'seguro', 'sms_ok', 'telemovel'].sort());
+  assert.deepEqual(Object.keys(p).sort(), ['cod_postal', 'data_nasc', 'data_nasc_fixa', 'email', 'nif_fixo', 'email_ok', 'entidades', 'foto', 'localidade', 'morada', 'nif', 'nome', 'seguro', 'sms_ok', 'telemovel'].sort());
   assert.deepEqual(p.entidades, [], 'por omissão nenhuma entidade é visível');
   const r = await portal('POST', '/api/perfil', { nome: '  Amélia  da Portela ', morada: 'Rua Nova, 5', cod_postal: '4000-123', localidade: 'Porto', sms_ok: false, email_ok: true,
     // campos que o paciente não pode tocar
@@ -618,63 +800,95 @@ test('NIF: validado, recusado com mensagem neutra se já estiver noutra ficha at
   assert.equal((await ok('GET', 't/pacientes/' + S)).nif, null);
 });
 
-test('data de nascimento: data válida, não futura, até 120 anos; fica no log com o valor antigo e o novo', async () => {
-  for (const [mau, porque] of [['2031-03-05', 'amanhã'], ['2099-01-01', 'futuro'], ['1900-01-01', 'mais de 120 anos'], ['1990-02-30', 'dia que não existe'], ['1990-13-01', 'mês'], ['01/02/1990', 'formato'], ['ontem', 'texto']]) {
+test('data de nascimento: depois de preenchida só a receção a muda; numa ficha antiga sem data o paciente preenche-a uma vez', async () => {
+  const r = await portal('POST', '/api/perfil', { data_nasc: '1984-07-09', morada: 'Rua Nova, 7' }, cA);
+  assert.equal(r.status, 409); assert.equal(r.body.codigo, 'data_nasc'); assert.match(r.body.erro, /só pode ser corrigida pela receção/);
+  const p = (await portal('GET', '/api/perfil', null, cA)).body;
+  assert.deepEqual([p.data_nasc, p.data_nasc_fixa, p.morada], ['1980-05-20', true, 'Rua Nova, 6'], 'nada mudou');
+  assert.equal((await portal('POST', '/api/perfil', { data_nasc: '1980-05-20', morada: 'Rua Nova, 7' }, cA)).status, 200, 'a mesma data (o formulário reenvia-a) não é recusada');
+  assert.equal((await portal('POST', '/api/perfil', { data_nasc: '' }, cA)).status, 409, 'nem apagar');
+  // ficha antiga, sem data
+  D.run('UPDATE pacientes SET data_nasc=NULL WHERE id=?', A);
+  assert.equal((await portal('GET', '/api/perfil', null, cA)).body.data_nasc_fixa, false);
+  for (const [mau, porque] of [[dia(1), 'amanhã'], ['2099-01-01', 'futuro'], ['1900-01-01', 'mais de 120 anos'], ['1990-02-30', 'dia que não existe'], ['1990-13-01', 'mês'], ['01/02/1990', 'formato'], ['ontem', 'texto']]) {
     assert.equal((await portal('POST', '/api/perfil', { data_nasc: mau }, cA)).status, 400, porque);
   }
   assert.equal((await ok('GET', 't/pacientes/' + A)).data_nasc, null);
-  assert.equal((await portal('POST', '/api/perfil', { data_nasc: '1984-07-09' }, cA)).body.data_nasc, '1984-07-09');
-  assert.equal((await portal('POST', '/api/perfil', { data_nasc: DIA0 }, cA)).status, 200, 'hoje (um recém-nascido) é válido');
-  assert.equal((await portal('POST', '/api/perfil', { data_nasc: '1984-07-10' }, cA)).status, 200);
-  assert.equal((await ok('GET', 't/pacientes/' + A)).data_nasc, '1984-07-10');
-  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: dados alterados pelo paciente' AND detalhe LIKE ?", `paciente=${A} data_nasc: «${DIA0}» → «1984-07-10»`));
+  assert.deepEqual((({ data_nasc, data_nasc_fixa }) => [data_nasc, data_nasc_fixa])((await portal('POST', '/api/perfil', { data_nasc: '1984-07-09' }, cA)).body), ['1984-07-09', true]);
+  assert.equal((await portal('POST', '/api/perfil', { data_nasc: '1984-07-10' }, cA)).status, 409, 'só uma vez');
+  assert.equal((await ok('GET', 't/pacientes/' + A)).data_nasc, '1984-07-09');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: dados alterados pelo paciente' AND detalhe LIKE ?", `paciente=${A} data_nasc: «» → «1984-07-09»`));
 });
 
-test('mudar o e-mail: só vale depois de confirmar o NOVO com um código; o antigo é avisado; a sessão continua e o antigo deixa de entrar', async () => {
-  const antigo = (await ok('GET', 't/pacientes/' + A)).email, novo = 'amelia.nova@example.com';
+test('mudar o e-mail da conta: pede a palavra-passe atual e um código enviado ao NOVO e-mail; o antigo é avisado e deixa de entrar; um e-mail de outra ficha é recusado sem dizer que existe', async () => {
+  const antigo = (await ok('GET', 't/pacientes/' + A)).email, novo = 'amelia.nova@example.com', mailB = (await ok('GET', 't/pacientes/' + B)).email;
   semLimites();
-  for (const mau of [{ campo: 'email', valor: 'x' }, { campo: 'email', valor: '910000000' }, { campo: 'nif', valor: novo }, { campo: 'telemovel', valor: novo }]) assert.equal((await portal('POST', '/api/perfil/contacto', mau, cA)).status, 400);
-  const n = mails.length;
-  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: novo }, cA)).status, 200);
+  for (const mau of [{ campo: 'email', valor: 'x' }, { campo: 'email', valor: '910000000' }, { campo: 'nif', valor: novo }, { campo: 'telemovel', valor: novo }]) assert.equal((await portal('POST', '/api/perfil/contacto', { ...mau, atual: PW }, cA)).status, 400);
+  let n = mails.length;
+  // sem a palavra-passe atual (uma sessão esquecida aberta) não se muda o e-mail com que se entra
+  for (const atual of [undefined, '', 'errada errada']) { semLimites(); const r = await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: novo, atual }, cA); assert.equal(r.status, 401); assert.equal(r.body.codigo, 'pw'); }
+  semLimites();
+  const alheio = await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: mailB.toUpperCase(), atual: PW }, cA);
+  assert.equal(alheio.status, 409); assert.equal(alheio.body.erro, 'Não foi possível usar este e-mail. Fale com a receção.');
+  await new Promise(r2 => setTimeout(r2, 80)); assert.equal(mails.length, n, 'nenhum código saiu');
+  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: novo, atual: PW }, cA)).status, 200);
   await ate(() => mails.length === n + 1);
   assert.equal(mails.at(-1).para, novo, 'o código vai para o contacto NOVO');
   assert.match(textoDe(mails.at(-1).bruto), /código para confirmar o novo e-mail/);
   assert.equal((await ok('GET', 't/pacientes/' + A)).email, antigo, 'ainda não mudou');
   const codigo = codigoDoMail(novo);
-  // o código é da sessão e do paciente que o pediram: B não o usa, nem serve para entrar, nem para outro endereço
+  // o código é da sessão e do paciente que o pediram: B não o usa, nem serve para outro endereço
   assert.equal((await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'email', valor: novo, codigo }, cB)).status, 401);
-  assert.equal((await portal('POST', '/api/entrar', { contacto: novo, codigo })).status, 401);
   assert.equal((await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'email', valor: 'outro@example.com', codigo }, cA)).status, 401);
   assert.equal((await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'email', valor: novo, codigo: codigo === '111111' ? '222222' : '111111' }, cA)).status, 401);
   assert.equal((await ok('GET', 't/pacientes/' + A)).email, antigo);
+  // uma ligação de palavra-passe pedida para o e-mail antigo deixa de servir depois da mudança; e a outra sessão aberta termina
+  D.run("DELETE FROM portal_codigos WHERE finalidade='pw'"); n = mails.length;
+  await portal('POST', '/api/recuperar', { email: antigo }); await ate(() => mails.length === n + 1);
+  const ligAntiga = ligacaoDoMail(antigo).token, outra = await entrar(antigo);
   const r = await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'email', valor: novo, codigo }, cA);
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.email, novo);
   assert.equal((await ok('GET', 't/pacientes/' + A)).email, novo);
   await ate(() => mails.at(-1).para === antigo);
   assert.match(textoDe(mails.at(-1).bruto), /O e-mail da sua ficha na Clínica de Teste foi alterado na Área do paciente\. Se não foi você, ligue já para a clínica: 220000000/);
   assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: contacto alterado pelo paciente' AND detalhe=?", `paciente=${A} email: «${antigo}» → «${novo}»`));
-  assert.equal((await portal('GET', '/api/perfil', null, cA)).status, 200, 'a sessão (que entrou pelo e-mail antigo) continua');
+  assert.equal((await portal('GET', '/api/perfil', null, cA)).status, 200, 'a sessão que mudou continua');
+  assert.equal((await portal('GET', '/api/perfil', null, outra)).status, 401, 'as outras terminam');
   assert.equal((await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'email', valor: novo, codigo }, cA)).status, 401, 'uso único');
-  // o e-mail antigo já não recebe códigos; o novo entra
   semLimites();
-  const m = mails.length;
-  await portal('POST', '/api/codigo', { contacto: antigo }); await new Promise(r2 => setTimeout(r2, 80));
-  assert.equal(mails.length, m);
-  assert.equal((await entrar(novo)).pessoa, A);
+  assert.equal((await portal('POST', '/api/definir', { token: ligAntiga, password: 'tomada pelo antigo' })).status, 401);
+  assert.equal((await portal('POST', '/api/entrar', { email: antigo, password: PW })).status, 401, 'o e-mail antigo já não entra');
+  assert.equal((await entrar(novo)).pessoa, A, 'o novo entra, com a mesma palavra-passe');
+  mailA = novo;
 });
 
-test('mudar o telemóvel: o código vai por SMS para o número novo e o antigo recebe o aviso', async () => {
+test('mudar o telemóvel: o código vai por SMS para o número novo (também estrangeiro) e o antigo recebe o aviso', async () => {
   const antigo = (await ok('GET', 't/pacientes/' + A)).telemovel, novo = '913333444';
   semLimites();
-  const n = sms.length;
-  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'telemovel', valor: '+351 913 333 444' }, cA)).status, 200);
+  for (const mau of ['212345678', '34612345678', '+12', 'abc']) assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'telemovel', valor: mau }, cA)).status, 400, mau);
+  let n = sms.length;
+  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'telemovel', valor: '+351 913 333 444' }, cA)).status, 200, 'o telemóvel não pede a palavra-passe');
   await ate(() => sms.length === n + 1);
   assert.equal(sms.at(-1).corpo.recipient, '351' + novo);
   const r = await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'telemovel', valor: novo, codigo: codigoDoSms(novo) }, cA);
   assert.equal(r.status, 200); assert.equal(r.body.telemovel, novo);
   await ate(() => sms.at(-1).corpo.recipient === '351' + antigo);
   assert.match(sms.at(-1).corpo.content, /^O telemóvel da sua ficha na Clínica de Teste foi alterado/);
-  assert.equal((await entrar(novo)).pessoa, A);
+  // número espanhol: guardado em formato internacional e enviado ao fornecedor de SMS com o indicativo certo
+  semLimites(); n = sms.length;
+  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'telemovel', valor: '0034 612 345 678' }, cA)).status, 200);
+  await ate(() => sms.length === n + 1);
+  assert.equal(sms.at(-1).corpo.recipient, '34612345678');
+  const cod = /\b(\d{6})\b/.exec(sms.at(-1).corpo.content)[1];
+  assert.equal((await portal('POST', '/api/perfil/contacto/confirmar', { campo: 'telemovel', valor: '+34612345678', codigo: cod }, cA)).body.telemovel, '+34612345678');
+  assert.equal((await ok('GET', 't/pacientes/' + A)).telemovel, '+34612345678');
+  await ate(() => sms.at(-1).corpo.recipient === '351' + novo); // o aviso ao número anterior
+  // e as mensagens da clínica chegam-lhe: um aviso manual sai para o número estrangeiro
+  await ok('PUT', 't/pacientes/' + A, { sms_ok: 1 });
+  const modelo = (await ok('POST', 't/sms_modelos', { nome: 'Olá estrangeiro', texto: 'Olá {primeiro_nome}', ativo: 1 })).id; n = sms.length;
+  await ok('POST', 'sms/enviar', { modelo_id: modelo, canais: ['sms'], paciente_ids: [A], enviar: true });
+  await ate(() => sms.length === n + 1);
+  assert.equal(sms.at(-1).corpo.recipient, '34612345678');
 });
 
 test('seguro: só entidades visíveis; o que o paciente indica fica por validar e NÃO muda a entidade da ficha; a receção valida ou rejeita', async () => {

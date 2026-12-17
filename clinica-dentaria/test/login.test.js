@@ -213,7 +213,7 @@ test('CSRF: text/plain com JSON (mesma origem) → 415; Origin alheia → 403; O
 
 test('CSRF: pedido "simples" text/plain com JSON e Origin alheia é recusado', async () => {
     const c = sid(await entrar('maria', 'palavra-boa-1', { ip: novoIp() }));
-    const pid = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ckAdmin, corpo: { nome: 'Alvo CSRF' } })).texto).id;
+    const pid = JSON.parse((await pedido('POST', '/api/t/pacientes', { ck: ckAdmin, corpo: { data_nasc: '1980-05-20', nome: 'Alvo CSRF' } })).texto).id;
     const r = await pedido('POST', '/api/notas', { ck: c, tipo: 'text/plain', headers: { Origin: 'http://atacante.example' }, corpo: JSON.stringify({ paciente_id: pid, texto: 'csrf' }) });
     assert.ok([403, 415].includes(r.status), `${r.status} ${r.texto}`);
   });

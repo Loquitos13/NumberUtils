@@ -2,16 +2,19 @@
 // =====================================================================================================================================
 // Área do paciente (/portal): o paciente vê as suas consultas e faturas, marca (ou pede) consultas e mantém os seus dados.
 // São dados de saúde à vista da Internet, por isso as regras são poucas e estão todas aqui:
-// - Entra-se sem palavra-passe: o e-mail ou telemóvel da ficha recebe um código de 6 dígitos (10 min, uso único, 5 tentativas). A resposta ao
-//   pedido do código é sempre igual, exista ou não a ficha, e demora o mesmo (atraso mínimo comum). Limites por endereço e por contacto, na
-//   tabela tentativas_login (valem para todas as instâncias). Na base de dados ficam só o HMAC do código e o SHA-256 do token da sessão.
+// - A conta é o e-mail de UMA ficha (contaDe) e uma palavra-passe (o mesmo scrypt das contas internas, db.js hashPassword). A palavra-passe
+//   define-se por uma ligação de uso único enviada para esse e-mail (primeiro acesso, esquecimento, convite da receção); na base fica só o
+//   SHA-256 do token. As respostas de entrar e de pedir a ligação são iguais, exista ou não a conta, e demoram o mesmo.
+// - As tentativas de um estranho nunca fecham a porta ao dono: limites por endereço e por par (conta, endereço), nunca por conta; pedir
+//   ligações em nome de outro não invalida a que ele já recebeu. A receção envia a ligação a partir da ficha, sem estes limites.
 // - Sessão própria (cookie `psid`, só em /portal, HttpOnly, SameSite=Lax; 30 min parada, 12 h no máximo; tabela portal_sessoes). Não é uma
-//   sessão das contas internas: /api/* nunca a lê, e o cookie interno (`sid`) não vale aqui.
-// - A sessão é de um CONTACTO confirmado; as fichas a que chega são as ativas com esse contacto exato, lidas em cada pedido (pais e filhos
-//   com o mesmo telemóvel: escolhe-se a pessoa). Cada leitura e escrita leva o paciente da sessão no WHERE: um id alheio dá 404.
+//   sessão das contas internas: /api/* nunca a lê, e o cookie interno (`sid`) não vale aqui. Trocar a palavra-passe encerra as outras.
+// - A sessão chega à ficha da conta e às dos seus dependentes (pacientes.responsavel_id, que só a receção muda), relidas em cada pedido.
+//   Cada leitura e escrita leva o paciente da sessão no WHERE: um id alheio dá 404.
+// - Os códigos de 6 dígitos (e-mail ou SMS) servem só para confirmar um e-mail ou telemóvel novo no perfil.
 // - Só sai o que é do paciente: consultas (sem notas), documentos emitidos em que ele é o adquirente, e a sua ficha administrativa.
 //   Nada de notas clínicas, odontograma, anamnese, saldos ou documentos faturados a entidades.
-// - Desligada (config portal_ativo ≠ 1) ou sem e-mail nem SMS configurado: todas as rotas respondem 404.
+// - Desligada (config portal_ativo ≠ 1), sem e-mail configurado ou sem endereço público: todas as rotas respondem 404.
 // - Tudo o que o paciente altera fica no log com "portal:".
 // =====================================================================================================================================
 const fs = require('node:fs');
@@ -40,9 +43,10 @@ const PUB = path.join(__dirname, 'public', 'portal');
 const MIN = 60e3, JANELA = 15 * MIN; // janela dos limites (a limpeza da tabela tentativas_login apaga o que tem mais de 15 min)
 const VALIDADE_CODIGO = 10 * MIN, MAX_TENTATIVAS = 5;
 const SESSAO_PARADA = 30 * MIN, SESSAO_MAX = 12 * 60 * MIN;
-const MAX_CODIGOS_DESTINO = 3, MAX_CODIGOS_IP = 10, MAX_ENTRADAS_IP = 20, MAX_NOVOS_IP = 3;
-// por dia e por contacto: 12 códigos × 5 tentativas = 60 palpites em 1 000 000, venham de quantos endereços vierem
-const MAX_CODIGOS_DIA = 12;
+const MAX_CODIGOS_DESTINO = 3, MAX_CODIGOS_IP = 10, MAX_ENTRADAS_IP = 20, MAX_NOVOS_IP = 3, MAX_PEDIDOS_IP = 10;
+const PW_MIN = 10;
+// ligações para definir a palavra-passe: não se envia outra se há uma válida enviada há menos de 5 min; no máximo 5 por dia e por conta
+const ESPERA_LIGACAO = 5 * MIN, MAX_LIGACOES_DIA = 5;
 const FOTO_MAX = 2 * 1024 * 1024, FOTO_LADO = [16, 6000];
 const ORIGEM = 'Área do paciente', ORIGEM_NOVO = 'Site/portal';
 const PEDIDO = 'Pedido de marcação', SEGURO = 'Validar seguro';
@@ -64,20 +68,24 @@ function hmac(t) {
   return crypto.createHmac('sha256', s).update('portal|' + t).digest('hex');
 }
 const EMAIL_RE = /^[^@\s<>"',;]+@[^@\s<>"',;]+\.[^@\s<>"',;]+$/;
-// o que o paciente escreve → { canal, destino } normalizado, ou null. Telemóvel: só números portugueses (9 dígitos começados por 9)
+const emailDe = v => { const s = String(v ?? '').trim().toLowerCase(); return s && s.length <= 200 && EMAIL_RE.test(s) ? s : null; };
+// telemóvel → como se guarda na ficha, ou null. Formato internacional (E.164: + ou 00 e 8 a 15 dígitos); 9 dígitos sem indicativo são de
+// Portugal e guardam-se assim (um +351 escrito também). É a mesma normalização do envio de SMS (comunicacao.js normalizarTelefone).
+function telemovelDe(v) {
+  const s = String(v ?? '').trim();
+  if (!s || s.length > 40 || /[^\d\s().+-]/.test(s)) return null;
+  const d = s.replace(/[^\d+]/g, ''), n = COM.normalizarTelefone(d);
+  if (!/^(\+|00)/.test(d) && !/^\d{9}$/.test(d)) return null; // sem indicativo só os 9 dígitos nacionais
+  if (!/^\+[1-9]\d{7,14}$/.test(n)) return null;
+  if (n.startsWith('+351')) return /^\+3519\d{8}$/.test(n) ? n.slice(4) : null; // em Portugal, só telemóveis (recebem SMS)
+  return n;
+}
+// o que o paciente escreve → { canal, destino } normalizado, ou null
 function destinoDe(v) {
   const s = String(v ?? '').trim();
-  if (!s || s.length > 200) return null;
-  if (s.includes('@')) return EMAIL_RE.test(s) ? { canal: 'email', destino: s.toLowerCase() } : null;
-  const m = /^(?:\+351|00351)?(9\d{8})$/.exec(s.replace(/[\s().-]/g, ''));
-  return m ? { canal: 'sms', destino: m[1] } : null;
-}
-// fichas ativas com esse contacto EXATO (no telemóvel aceita-se o indicativo de Portugal escrito na ficha)
-const SQL_DIGITOS = "regexp_replace(COALESCE(p.telemovel,''), '[^0-9]', '', 'g')";
-function pessoasDe({ canal, destino }) {
-  return canal === 'email'
-    ? all('SELECT p.id, p.nome FROM pacientes p WHERE p.ativo=1 AND minusc(p.email)=minusc(?) ORDER BY p.nome, p.id LIMIT 20', destino)
-    : all(`SELECT p.id, p.nome FROM pacientes p WHERE p.ativo=1 AND ${SQL_DIGITOS} IN (?,?,?) ORDER BY p.nome, p.id LIMIT 20`, destino, '351' + destino, '00351' + destino);
+  if (s.includes('@')) { const e = emailDe(s); return e ? { canal: 'email', destino: e } : null; }
+  const t = telemovelDe(s);
+  return t ? { canal: 'sms', destino: t } : null;
 }
 // soma 1 à chave e devolve quantas vão na janela em curso (janela fixa: começa no primeiro pedido)
 function contar(chave) {
@@ -88,93 +96,162 @@ const contados = chave => { const f = get('SELECT n, t FROM tentativas_login WHE
 const DEMASIADOS = () => erro(429, 'Demasiados pedidos. Aguarde 15 minutos e volte a tentar.');
 const mascara = d => d.includes('@') ? d.replace(/^(.).*(@.*)$/, '$1…$2') : '…' + d.slice(-3);
 
-// ---------- códigos ----------
-const hashCodigo = (destino, finalidade, codigo) => hmac(`codigo|${finalidade}|${destino}|${codigo}`);
-function novoCodigo({ canal, destino }, finalidade, extra = {}) {
-  const codigo = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+// ---------- contas ----------
+// A conta é de UMA ficha: a ativa com esse e-mail que não é dependente de ninguém. Se o e-mail estiver em várias fichas assim, é a que tem
+// dependentes (o encarregado); senão a adulta (ou sem data) mais antiga. A receção corrige ligando os dependentes ao encarregado ou mudando
+// o e-mail das outras fichas. Um dependente não tem conta própria: quem entra por ele é o encarregado.
+function contaDe(email) {
+  if (!email) return null;
+  const d = new Date(); d.setFullYear(d.getFullYear() - 18);
+  return get(`SELECT p.id, p.nome, p.numero, minusc(p.email) email FROM pacientes p WHERE p.ativo=1 AND p.responsavel_id IS NULL AND minusc(p.email)=minusc(?)
+    ORDER BY CASE WHEN EXISTS (SELECT 1 FROM pacientes x WHERE x.responsavel_id=p.id AND x.ativo=1) THEN 0 ELSE 1 END,
+      CASE WHEN p.data_nasc IS NULL OR p.data_nasc <= ? THEN 0 ELSE 1 END, p.id LIMIT 1`, email, dataLocal(d)) || null;
+}
+// a ficha da conta e as dos seus dependentes ativos: é o conjunto a que a sessão chega, lido em cada pedido
+const pessoasDe = contaId => all('SELECT id, nome FROM pacientes WHERE ativo=1 AND (id=? OR responsavel_id=?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END, nome, id LIMIT 30', contaId, contaId, contaId);
+// regras mínimas da palavra-passe: comprimento, sem regras de composição
+function validarPw(pw, email) {
+  if (typeof pw !== 'string' || pw.length < PW_MIN) throw erro(400, `A palavra-passe tem de ter pelo menos ${PW_MIN} caracteres.`, 'pw');
+  if (pw.length > 200) throw erro(400, 'A palavra-passe é demasiado longa (máximo 200 caracteres).', 'pw');
+  if (email && pw.toLowerCase() === email) throw erro(400, 'A palavra-passe não pode ser o seu e-mail.', 'pw');
+  return pw;
+}
+const HASH_FALSO = D.hashPassword(crypto.randomBytes(16).toString('hex')); // o scrypt corre também para e-mails sem conta (sem enumeração por tempo)
+
+// ---------- ligação para definir a palavra-passe (primeiro acesso, esquecimento, convite da receção) ----------
+// Um token de 256 bits, de uso único; na base fica só o SHA-256. A ligação leva-o depois do # (não chega ao servidor nem aos registos de
+// acesso; quem abre a ligação só o gasta quando submete a palavra-passe nova, por isso os filtros de correio que "visitam" ligações não o gastam).
+// O endereço da ligação NUNCA vem do pedido (cabeçalho Host): é o endereço público configurado.
+const VALIDADE = { pw: 60 * MIN, convite: 24 * 60 * MIN };
+const ligacoesDe = pid => all("SELECT id, finalidade, usado, t FROM portal_codigos WHERE paciente_id=? AND finalidade IN ('pw','convite') AND t > ? ORDER BY id DESC", pid, Date.now() - 24 * 60 * MIN);
+const valida = (l, agora = Date.now()) => !l.usado && agora - Number(l.t) < VALIDADE[l.finalidade];
+// → 'enviada' | 'recente' (há uma ligação válida enviada há pouco: não se envia outra) | 'teto' (limite diário de e-mails para esta conta).
+// Em nenhum caso se anula uma ligação já enviada: quem pede em nome de outro não lha tira.
+async function enviarLigacao(c, conta, finalidade, semLimites = false) {
+  const agora = Date.now(), ls = ligacoesDe(conta.id);
+  if (!semLimites) {
+    if (ls.some(l => valida(l, agora) && agora - Number(l.t) < ESPERA_LIGACAO)) return 'recente';
+    if (ls.length >= MAX_LIGACOES_DIA) { D.log(null, 'portal: limite diário de ligações', `paciente=${conta.id}`); return 'teto'; }
+  }
+  const token = crypto.randomBytes(32).toString('base64url'), clinica = c.clinica_nome || 'Clínica';
   tx(() => {
-    const t = Date.now();
-    run('DELETE FROM portal_codigos WHERE t < ?', t - 24 * 60 * MIN);
-    run('DELETE FROM portal_sessoes WHERE criado < ?', t - SESSAO_MAX);
-    run('UPDATE portal_codigos SET usado=1 WHERE destino=? AND finalidade=? AND usado=0', destino, finalidade); // só vale o último código pedido
-    run('INSERT INTO portal_codigos (destino, canal, finalidade, codigo_hash, paciente_id, sessao, t) VALUES (?,?,?,?,?,?,?)',
-      destino, canal, finalidade, hashCodigo(destino, finalidade, codigo), extra.paciente_id ?? null, extra.sessao ?? null, t);
+    run('DELETE FROM portal_codigos WHERE t < ?', agora - 48 * 60 * MIN);
+    run('DELETE FROM portal_sessoes WHERE criado < ?', agora - SESSAO_MAX);
+    run('INSERT INTO portal_codigos (destino, canal, finalidade, codigo_hash, paciente_id, t) VALUES (?,?,?,?,?,?)', conta.email, 'email', finalidade, sha(token), conta.id, agora);
   });
-  return codigo;
+  const url = `${COM.portalBase(c)}/portal#definir=${token}`, prazo = finalidade === 'convite' ? '24 horas' : '1 hora';
+  await COM.enviarEmail(c, { para: conta.email, assunto: `${finalidade === 'convite' ? 'A sua Área do paciente' : 'Definir a palavra-passe'} — ${clinica}`, auto: true,
+    texto: `${finalidade === 'convite' ? `A ${clinica} convida-o a usar a Área do paciente: consultas, faturas, marcações e os seus dados.` : `Recebemos um pedido para definir a palavra-passe da sua Área do paciente (${clinica}).`}\n\n`
+      + `Abra esta ligação para escolher a palavra-passe (vale ${prazo} e só serve uma vez):\n${url}\n\nSe não pediu nada, ignore esta mensagem: a sua conta fica como estava.` });
+  D.log(null, 'portal: ligação de acesso enviada', `paciente=${conta.id} ${finalidade} ${mascara(conta.email)}`);
+  return 'enviada';
 }
-// uso único e 5 tentativas por código: a tentativa conta-se ANTES de comparar (dois pedidos ao mesmo tempo não ganham tentativas)
-function conferirCodigo(destino, finalidade, codigo, extra = {}) {
-  const w = ['destino=?', 'finalidade=?', 'usado=0', 't > ?'], p = [destino, finalidade, Date.now() - VALIDADE_CODIGO];
-  if (extra.paciente_id) { w.push('paciente_id=?', 'sessao=?'); p.push(extra.paciente_id, extra.sessao); }
-  const c = get(`SELECT id, codigo_hash FROM portal_codigos WHERE ${w.join(' AND ')} ORDER BY id DESC LIMIT 1`, ...p);
-  const certo = igual(c ? c.codigo_hash : hmac('nenhum'), hashCodigo(destino, finalidade, codigo));
-  if (!c || !run('UPDATE portal_codigos SET tentativas=tentativas+1 WHERE id=? AND usado=0 AND tentativas < ?', c.id, MAX_TENTATIVAS).changes) return false;
-  return certo && run('UPDATE portal_codigos SET usado=1 WHERE id=? AND usado=0', c.id).changes === 1;
-}
-async function enviarCodigo(c, { canal, destino }, codigo, para = 'entrar na Área do paciente') {
-  const clinica = c.clinica_nome || 'Clínica';
-  const frase = `${codigo} é o seu código para ${para} (${clinica}). Vale 10 minutos. Não o partilhe com ninguém.`;
-  if (canal === 'sms') return COM.enviarSMS(c, { para: destino, texto: frase });
-  return COM.enviarEmail(c, { para: destino, assunto: `Código de acesso — ${clinica}`, auto: true,
-    texto: `${frase}\n\nSe não pediu este código, ignore esta mensagem: ninguém entra sem ele.` });
-}
-// atraso mínimo comum: com ou sem ficha, a resposta demora o mesmo (o envio da mensagem cabe quase sempre dentro dele)
+// atraso mínimo comum: com ou sem conta, a resposta demora o mesmo (o envio da mensagem cabe quase sempre dentro dele)
 const atraso = () => { const f = process.env.PORTAL_ATRASO_MS; return f != null && f !== '' ? Number(f) || 0 : 1200 + crypto.randomInt(0, 800); };
 const esperar = ate => new Promise(r => setTimeout(r, Math.max(0, ate - performance.now())));
 
-async function pedirCodigo(req, body) {
-  const c = cfg(), alvo = destinoDe(body.contacto), fim = performance.now() + atraso();
-  if (!alvo) throw erro(400, 'Escreva o e-mail ou o telemóvel (9 dígitos) que deu à clínica.');
-  if (!(alvo.canal === 'email' ? COM.emailConfigurado(c) : COM.smsConfigurado(c)))
-    throw erro(400, alvo.canal === 'email' ? 'Nesta clínica o código é enviado por SMS: escreva o seu telemóvel.' : 'Nesta clínica o código é enviado por e-mail: escreva o seu e-mail.');
-  if (contar('portal:ip:' + S.ipDe(req)) > MAX_CODIGOS_IP || contar('portal:d:' + hmac('destino|' + alvo.destino).slice(0, 32)) > MAX_CODIGOS_DESTINO) throw DEMASIADOS();
-  if (pessoasDe(alvo).length && Number(get("SELECT COUNT(*) n FROM portal_codigos WHERE destino=? AND finalidade='entrar' AND t > ?", alvo.destino, Date.now() - 24 * 60 * MIN).n) >= MAX_CODIGOS_DIA) {
-    D.log(null, 'portal: limite diário de códigos', `${alvo.canal} ${mascara(alvo.destino)}`); // a resposta não muda (não se revela que a ficha existe); a receção vê no registo
-  } else if (pessoasDe(alvo).length) {
-    const codigo = novoCodigo(alvo, 'entrar');
-    try { await enviarCodigo(c, alvo, codigo); D.log(null, 'portal: código de entrada enviado', `${alvo.canal} ${mascara(alvo.destino)}`); }
-    catch (e) { console.error('portal: envio do código:', e.message); D.log(null, 'portal: envio do código falhou', `${alvo.canal} ${mascara(alvo.destino)}: ${String(e.message).slice(0, 200)}`); }
+// "Primeiro acesso" e "Esqueci-me": a resposta é sempre a mesma. Limite só por endereço de quem pede; por conta nunca se recusa nem se
+// invalida nada (não se envia outro e-mail se há um recente; o teto diário só poupa a caixa de correio).
+async function recuperar(req, body) {
+  const c = cfg(), email = emailDe(body.email), fim = performance.now() + atraso();
+  if (!email) throw erro(400, 'Escreva o e-mail que deu à clínica.');
+  if (contar('portal:ip:' + S.ipDe(req)) > MAX_PEDIDOS_IP) throw DEMASIADOS();
+  const conta = contaDe(email);
+  if (conta) {
+    try { await enviarLigacao(c, conta, 'pw'); }
+    catch (e) { console.error('portal: envio da ligação:', e.message); D.log(null, 'portal: envio da ligação falhou', `paciente=${conta.id}: ${String(e.message).slice(0, 200)}`); }
   }
   await esperar(fim);
-  return { ok: true, canal: alvo.canal }; // igual para um contacto que não existe
+  return { ok: true }; // igual para um e-mail sem conta
 }
 
 // ---------- sessão ----------
 const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(p => { const i = p.indexOf('='); return i > 0 ? [p.slice(0, i).trim(), p.slice(i + 1).trim()] : ['', '']; }));
 const cookie = (req, valor, idade) => `psid=${valor}; HttpOnly; Path=/portal; SameSite=Lax; Max-Age=${idade}${S.seguro(req) ? '; Secure' : ''}`;
 const registarAcesso = pid => run(`INSERT INTO portal_pacientes (paciente_id, acesso_em) VALUES (?, agora()) ON CONFLICT (paciente_id) DO UPDATE SET acesso_em=excluded.acesso_em`, pid);
-
-function entrar(req, res, body) {
-  const ip = 'portal:e:' + S.ipDe(req);
-  if (contados(ip) >= MAX_ENTRADAS_IP) throw DEMASIADOS();
-  const alvo = destinoDe(body.contacto), codigo = String(body.codigo ?? '').replace(/\s/g, '');
-  const falha = () => { contar(ip); return erro(401, 'Código incorreto ou expirado. Confirme os 6 dígitos ou peça um código novo.'); };
-  if (!alvo || !/^\d{6}$/.test(codigo) || !conferirCodigo(alvo.destino, 'entrar', codigo)) throw falha();
-  const pessoas = pessoasDe(alvo);
-  if (!pessoas.length) throw falha(); // a ficha foi desativada (ou o contacto mudou) entre o pedido e a entrada
-  const token = crypto.randomBytes(32).toString('base64url'), t = Date.now(), pid = pessoas.length === 1 ? pessoas[0].id : null;
-  run('INSERT INTO portal_sessoes (token_hash, destino, canal, paciente_id, criado, visto) VALUES (?,?,?,?,?,?)', sha(token), alvo.destino, alvo.canal, pid, t, t);
-  if (pid) registarAcesso(pid);
-  D.log(null, 'portal: entrada', `${alvo.canal} ${mascara(alvo.destino)}${pid ? ' paciente=' + pid : ` (${pessoas.length} fichas)`}`);
+function abrirSessao(req, res, conta) {
+  const token = crypto.randomBytes(32).toString('base64url'), t = Date.now();
+  run('INSERT INTO portal_sessoes (token_hash, destino, canal, paciente_id, conta_id, criado, visto) VALUES (?,?,?,?,?,?,?)', sha(token), '', 'conta', conta.id, conta.id, t, t);
+  registarAcesso(conta.id);
   res.setHeader('Set-Cookie', cookie(req, token, SESSAO_MAX / 1000));
-  return { ok: true, pessoa: pid, pessoas };
+  return { ok: true, pessoa: conta.id, pessoas: pessoasDe(conta.id) };
 }
-// → a sessão válida deste pedido (com as fichas a que chega) ou null
+// Falhas de palavra-passe: por endereço (20 em 15 min → esse endereço espera) e por par (conta, endereço), com espera que cresce a partir da
+// 3.ª falha (1, 2, 4… s, no máximo 5 min). NUNCA há bloqueio da conta inteira: as falhas de um endereço não tocam em quem entra de outro.
+const esperaDoPar = f => f && Number(f.n) >= 3 && Date.now() - Number(f.t) < JANELA ? Math.min(2 ** (Number(f.n) - 3), 300) * 1000 - (Date.now() - Number(f.t)) : 0;
+const falhaNoPar = chave => run(`INSERT INTO tentativas_login AS f (chave, n, t) VALUES (?,1,?) ON CONFLICT (chave) DO UPDATE SET n = CASE WHEN excluded.t - f.t < ${JANELA} THEN f.n ELSE 0 END + 1, t = excluded.t`, chave, Date.now());
+const SEGUNDOS = ms => { const s = Math.ceil(ms / 1000); return s >= 90 ? `${Math.ceil(s / 60)} minutos` : `${s} s`; };
+function conferirPw(req, email, pw, conta) {
+  const ip = S.ipDe(req), kIp = 'portal:e:' + ip, kPar = `portal:c:${hmac('conta|' + (email || '')).slice(0, 32)}|${ip}`;
+  if (contados(kIp) >= MAX_ENTRADAS_IP) throw DEMASIADOS();
+  const espera = esperaDoPar(get('SELECT n, t FROM tentativas_login WHERE chave=?', kPar));
+  if (espera > 0) throw erro(429, `Demasiadas tentativas falhadas. Aguarde ${SEGUNDOS(espera)} e volte a tentar.`);
+  const h = conta && get('SELECT pass_hash FROM portal_contas WHERE paciente_id=?', conta.id)?.pass_hash;
+  const certo = D.checkPassword(String(pw ?? '').slice(0, 200), h || HASH_FALSO) && !!h;
+  if (!certo) { contar(kIp); falhaNoPar(kPar); return false; }
+  run('DELETE FROM tentativas_login WHERE chave=?', kPar);
+  return true;
+}
+function entrar(req, res, body) {
+  const email = emailDe(body.email), conta = contaDe(email);
+  if (!conferirPw(req, email, body.password, conta)) {
+    D.log(null, 'portal: entrada falhada', email ? mascara(email) : '');
+    throw erro(401, 'E-mail ou palavra-passe incorretos. Se é a primeira vez ou se esqueceu, peça uma ligação para definir a palavra-passe.');
+  }
+  D.log(null, 'portal: entrada', `paciente=${conta.id}`);
+  return abrirSessao(req, res, conta);
+}
+// Definir a palavra-passe com a ligação recebida por e-mail: gasta a ligação, anula as outras, encerra todas as sessões da conta e entra.
+function definir(req, res, body) {
+  const kIp = 'portal:e:' + S.ipDe(req), token = String(body.token ?? '');
+  if (contados(kIp) >= MAX_ENTRADAS_IP) throw DEMASIADOS();
+  const l = /^[\w-]{43}$/.test(token) ? get("SELECT id, finalidade, usado, t, paciente_id, destino FROM portal_codigos WHERE codigo_hash=? AND finalidade IN ('pw','convite')", sha(token)) : null;
+  const conta = l && valida(l) ? contaDe(l.destino) : null; // a ficha tem de continuar a ser a dona da conta desse e-mail
+  const invalida = () => { contar(kIp); return erro(401, 'Esta ligação já não é válida. Peça outra em «Primeiro acesso ou esqueci-me da palavra-passe».', 'ligacao'); };
+  if (!conta || conta.id !== l.paciente_id) throw invalida();
+  if (body.password === undefined) return { ok: true, email: mascara(conta.email) }; // só confirmar que a ligação serve (a página mostra o formulário)
+  const pw = validarPw(body.password, conta.email); // antes de gastar a ligação: uma palavra-passe recusada não a perde
+  const hash = D.hashPassword(pw);
+  tx(() => {
+    if (run('UPDATE portal_codigos SET usado=1 WHERE id=? AND usado=0', l.id).changes !== 1) throw invalida();
+    run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND finalidade IN ('pw','convite')", conta.id);
+    run(`INSERT INTO portal_contas (paciente_id, pass_hash, pw_em) VALUES (?,?,agora()) ON CONFLICT (paciente_id) DO UPDATE SET pass_hash=excluded.pass_hash, pw_em=excluded.pw_em`, conta.id, hash);
+    run('DELETE FROM portal_sessoes WHERE conta_id=?', conta.id);
+    D.log(null, 'portal: palavra-passe definida', `paciente=${conta.id} (${l.finalidade === 'convite' ? 'convite da clínica' : 'ligação pedida'})`);
+  });
+  return abrirSessao(req, res, conta);
+}
+// Trocar a palavra-passe dentro da sessão: pede a atual e encerra as outras sessões da conta.
+function trocarPw(req, s, body) {
+  if (!conferirPw(req, s.conta.email, body.atual, s.conta)) throw erro(401, 'A palavra-passe atual não está certa.');
+  const hash = D.hashPassword(validarPw(body.nova, s.conta.email));
+  tx(() => {
+    run('UPDATE portal_contas SET pass_hash=?, pw_em=agora() WHERE paciente_id=?', hash, s.conta.id);
+    run('DELETE FROM portal_sessoes WHERE conta_id=? AND token_hash<>?', s.conta.id, s.token_hash);
+    run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND finalidade IN ('pw','convite')", s.conta.id);
+    D.log(null, 'portal: palavra-passe alterada', `paciente=${s.conta.id}`);
+  });
+  return { ok: true };
+}
+// → a sessão válida deste pedido, com a conta e as pessoas a que chega (ela e os dependentes), ou null. Tudo relido em cada pedido:
+// desativar a ficha, mudar-lhe o e-mail, torná-la dependente ou desligar um dependente tem efeito no pedido seguinte.
 function lerSessao(req) {
   const t = cookies(req).psid;
   if (!t || !/^[\w-]{43}$/.test(t)) return null;
   const h = sha(t), s = get('SELECT * FROM portal_sessoes WHERE token_hash=?', h), agora = Date.now();
   if (!s) return null;
-  if (agora - Number(s.criado) > SESSAO_MAX || agora - Number(s.visto) > SESSAO_PARADA) { run('DELETE FROM portal_sessoes WHERE token_hash=?', h); return null; }
-  s.pessoas = pessoasDe(s);
-  if (!s.pessoas.length) { run('DELETE FROM portal_sessoes WHERE token_hash=?', h); return null; } // já nenhuma ficha ativa tem este contacto
-  if (!s.pessoas.some(p => p.id === s.paciente_id)) s.paciente_id = null;
-  if (agora - Number(s.visto) > MIN) { run('UPDATE portal_sessoes SET visto=?, paciente_id=? WHERE token_hash=?', agora, s.paciente_id, h); if (s.paciente_id) registarAcesso(s.paciente_id); }
+  const fora = () => { run('DELETE FROM portal_sessoes WHERE token_hash=?', h); return null; };
+  if (!s.conta_id || agora - Number(s.criado) > SESSAO_MAX || agora - Number(s.visto) > SESSAO_PARADA) return fora();
+  const ficha = get('SELECT minusc(email) email FROM pacientes WHERE id=? AND ativo=1', s.conta_id), conta = ficha && contaDe(emailDe(ficha.email));
+  if (!conta || conta.id !== s.conta_id || !get('SELECT 1 FROM portal_contas WHERE paciente_id=? AND pass_hash IS NOT NULL', conta.id)) return fora();
+  s.conta = conta; s.pessoas = pessoasDe(conta.id);
+  if (!s.pessoas.some(p => p.id === s.paciente_id)) s.paciente_id = conta.id; // a pessoa escolhida deixou de ser dependente: volta à própria
+  if (agora - Number(s.visto) > MIN) { run('UPDATE portal_sessoes SET visto=?, paciente_id=? WHERE token_hash=?', agora, s.paciente_id, h); registarAcesso(s.paciente_id); }
   return s;
 }
-function exigirSessao(req) { const s = lerSessao(req); if (!s) throw erro(401, 'A sessão terminou. Entre de novo com um código.', 'sessao'); return s; }
-// o paciente em nome de quem o pedido é feito: SEMPRE o da sessão, nunca um id do pedido
-function eu(s) { if (!s.paciente_id) throw erro(409, 'Escolha a pessoa.', 'escolher'); return s.paciente_id; }
+function exigirSessao(req) { const s = lerSessao(req); if (!s) throw erro(401, 'A sessão terminou. Entre de novo.', 'sessao'); return s; }
+// o paciente em nome de quem o pedido é feito: SEMPRE o da sessão (a conta ou um dependente dela), nunca um id do pedido
+const eu = s => s.paciente_id;
 function escolherPessoa(s, body) {
   const pid = Number(body.id);
   if (!s.pessoas.some(p => p.id === pid)) throw erro(404, 'Não encontrado');
@@ -184,8 +261,7 @@ function escolherPessoa(s, body) {
 function estado(req) {
   const c = cfg(), s = lerSessao(req), r = regras(c);
   return { clinica: { nome: c.clinica_nome || 'Clínica', morada: [c.clinica_morada, c.clinica_cp].filter(Boolean).join(', '), telefone: c.clinica_telefone || '', email: c.clinica_email || '' },
-    canais: { email: COM.emailConfigurado(c), sms: COM.smsConfigurado(c) }, modo: r.modo,
-    sessao: s ? { pessoa: s.paciente_id, pessoas: s.pessoas, contacto: mascara(s.destino) } : null };
+    modo: r.modo, pw_min: PW_MIN, sms: COM.smsConfigurado(c), sessao: s ? { pessoa: s.paciente_id, pessoas: s.pessoas, conta: s.conta.id, email: mascara(s.conta.email) } : null };
 }
 
 // ---------- consultas e faturas ----------
@@ -360,19 +436,20 @@ function pedir(pid, body) {
     return { ok: true };
   });
 }
+const TEL_MSG = 'Escreva um telemóvel: 9 dígitos, ou com o indicativo do país (por exemplo +34 612 345 678).';
 // Quem ainda não é paciente não se regista aqui: deixa o contacto, que entra no funil do Comercial. A resposta é sempre a mesma.
 function querSerPaciente(req, body) {
   if (contar('portal:n:' + S.ipDe(req)) > MAX_NOVOS_IP) throw DEMASIADOS();
-  const nome = texto(body.nome, 120), tel = destinoDe(body.telemovel), email = String(body.email ?? '').trim().slice(0, 200) || null;
+  const nome = texto(body.nome, 120), tel = telemovelDe(body.telemovel), email = String(body.email ?? '').trim().slice(0, 200) || null;
   if (!nome || nome.length < 3) throw erro(400, 'Escreva o seu nome.');
-  if (!tel || tel.canal !== 'sms') throw erro(400, 'Escreva um telemóvel com 9 dígitos.');
+  if (!tel) throw erro(400, TEL_MSG);
   if (email && !EMAIL_RE.test(email)) throw erro(400, 'O e-mail não parece válido.');
   if (body.consentimento !== true) throw erro(400, 'Para a clínica o poder contactar, tem de dar o seu consentimento.');
   tx(() => {
     // o mesmo telemóvel já deixou um pedido em aberto: não se repete (nem se diz)
-    if (get(`SELECT 1 FROM contactos WHERE origem=? AND estado IN ('novo','contactado') AND regexp_replace(COALESCE(telemovel,''), '[^0-9]', '', 'g')=?`, ORIGEM_NOVO, tel.destino)) return;
+    if (get(`SELECT 1 FROM contactos WHERE origem=? AND estado IN ('novo','contactado') AND regexp_replace(COALESCE(telemovel,''), '[^0-9]', '', 'g')=?`, ORIGEM_NOVO, tel.replace(/\D/g, ''))) return;
     const id = Number(run("INSERT INTO contactos (nome, telemovel, email, origem, interesse, consent_data, consent_texto, estado) VALUES (?,?,?,?,?,?,?,'novo')",
-      nome, tel.destino, email, ORIGEM_NOVO, 'Quero ser paciente', dataLocal(), CONSENTIMENTO).lastInsertRowid);
+      nome, tel, email, ORIGEM_NOVO, 'Quero ser paciente', dataLocal(), CONSENTIMENTO).lastInsertRowid);
     D.log(null, 'portal: novo contacto', `contacto=${id}`);
   });
   return { ok: true };
@@ -385,7 +462,7 @@ function perfil(pid) {
   const p = get(`SELECT p.nome, p.email, p.telemovel, p.morada, p.cod_postal, p.localidade, p.nif, p.data_nasc, p.sms_ok, p.email_ok, p.foto, p.num_beneficiario, e.nome entidade_nome,
       pp.entidade_id pend_id, pp.beneficiario pend_benef, pe.nome pend_nome
     FROM pacientes p LEFT JOIN entidades e ON e.id=p.entidade_id LEFT JOIN portal_pacientes pp ON pp.paciente_id=p.id LEFT JOIN entidades pe ON pe.id=pp.entidade_id WHERE p.id=?`, pid);
-  return { nome: p.nome, email: p.email || '', telemovel: p.telemovel || '', morada: p.morada || '', cod_postal: p.cod_postal || '', localidade: p.localidade || '', nif: p.nif || '', nif_fixo: nifFixo(pid), data_nasc: p.data_nasc || '',
+  return { nome: p.nome, email: p.email || '', telemovel: p.telemovel || '', morada: p.morada || '', cod_postal: p.cod_postal || '', localidade: p.localidade || '', nif: p.nif || '', nif_fixo: nifFixo(pid), data_nasc: p.data_nasc || '', data_nasc_fixa: !!p.data_nasc,
     sms_ok: !!p.sms_ok, email_ok: !!p.email_ok, foto: !!p.foto,
     seguro: { atual: p.entidade_nome || '', beneficiario: p.num_beneficiario || '', pendente: p.pend_id ? { entidade_id: p.pend_id, nome: p.pend_nome || '', beneficiario: p.pend_benef || '' } : null },
     entidades: all('SELECT id, nome FROM entidades WHERE ativo=1 AND portal=1 ORDER BY nome, id') };
@@ -410,12 +487,16 @@ function guardarPerfil(pid, body) {
   if (tem('localidade')) o.localidade = texto(body.localidade, 80);
   if (tem('cod_postal')) { o.cod_postal = texto(body.cod_postal, 8); if (o.cod_postal && !/^\d{4}-\d{3}$/.test(o.cod_postal)) throw erro(400, 'Código postal no formato 0000-000.'); }
   for (const k of ['sms_ok', 'email_ok']) if (tem(k)) o[k] = body[k] === true || body[k] === 1 ? 1 : 0;
-  if (tem('data_nasc')) o.data_nasc = dataNascimento(body.data_nasc);
+  if (tem('data_nasc')) {
+    o.data_nasc = dataNascimento(body.data_nasc);
+    // depois de preenchida só a receção a muda (a idade decide o cheque-dentista); numa ficha antiga sem data, o paciente preenche-a uma vez
+    if (atual.data_nasc && o.data_nasc !== atual.data_nasc) throw erro(409, 'A data de nascimento só pode ser corrigida pela receção. Ligue para a clínica.', 'data_nasc');
+  }
   if (tem('nif')) {
     o.nif = String(body.nif ?? '').replace(/\s/g, '') || null;
     try { D.validarNif(o.nif); } catch { throw erro(400, 'O NIF não é válido: confirme os 9 dígitos.'); }
     // regra do programa de faturação certificado (fiscal.js dadosMestres): um NIF que já consta de documentos emitidos não se altera
-    if (String(o.nif ?? '') !== String(atual.nif ?? '') && nifFixo(pid)) throw erro(409, 'O NIF já consta de faturas emitidas e não pode ser alterado aqui. Fale com a receção.', 'nif');
+    if (String(o.nif ?? '') !== String(atual.nif ?? '') && nifFixo(pid)) throw erro(409, 'O NIF já consta de faturas emitidas e não pode ser alterado aqui. A fatura já emitida não muda; se o NIF estiver errado, fale com a receção, que a anula e emite outra.', 'nif');
     // já está noutra ficha ativa: não se diz que existe
     if (o.nif && o.nif !== atual.nif && get("SELECT 1 FROM pacientes WHERE id<>? AND ativo=1 AND regexp_replace(COALESCE(nif,''), '[^0-9]', '', 'g')=?", pid, o.nif)) {
       D.log(null, 'portal: NIF recusado', `paciente=${pid}: já existe noutra ficha ativa`);
@@ -432,12 +513,42 @@ function guardarPerfil(pid, body) {
   });
   return perfil(pid);
 }
+// códigos de 6 dígitos (10 min, uso único, 5 tentativas; na base só o HMAC): servem apenas para confirmar um e-mail ou telemóvel novo
+const hashCodigo = (destino, finalidade, codigo) => hmac(`codigo|${finalidade}|${destino}|${codigo}`);
+function novoCodigo({ canal, destino }, finalidade, extra) {
+  const codigo = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+  tx(() => {
+    run('UPDATE portal_codigos SET usado=1 WHERE destino=? AND finalidade=? AND paciente_id=? AND usado=0', destino, finalidade, extra.paciente_id); // só vale o último código pedido
+    run('INSERT INTO portal_codigos (destino, canal, finalidade, codigo_hash, paciente_id, sessao, t) VALUES (?,?,?,?,?,?,?)', destino, canal, finalidade, hashCodigo(destino, finalidade, codigo), extra.paciente_id, extra.sessao, Date.now());
+  });
+  return codigo;
+}
+// a tentativa conta-se ANTES de comparar (dois pedidos ao mesmo tempo não ganham tentativas)
+function conferirCodigo(destino, finalidade, codigo, extra) {
+  const c = get('SELECT id, codigo_hash FROM portal_codigos WHERE destino=? AND finalidade=? AND usado=0 AND t > ? AND paciente_id=? AND sessao=? ORDER BY id DESC LIMIT 1',
+    destino, finalidade, Date.now() - VALIDADE_CODIGO, extra.paciente_id, extra.sessao);
+  const certo = igual(c ? c.codigo_hash : hmac('nenhum'), hashCodigo(destino, finalidade, codigo));
+  if (!c || !run('UPDATE portal_codigos SET tentativas=tentativas+1 WHERE id=? AND usado=0 AND tentativas < ?', c.id, MAX_TENTATIVAS).changes) return false;
+  return certo && run('UPDATE portal_codigos SET usado=1 WHERE id=? AND usado=0', c.id).changes === 1;
+}
+async function enviarCodigo(c, { canal, destino }, codigo, para) {
+  const clinica = c.clinica_nome || 'Clínica';
+  const frase = `${codigo} é o seu código para ${para} (${clinica}). Vale 10 minutos. Não o partilhe com ninguém.`;
+  if (canal === 'sms') return COM.enviarSMS(c, { para: destino, texto: frase });
+  return COM.enviarEmail(c, { para: destino, assunto: `Código de confirmação — ${clinica}`, auto: true, texto: `${frase}\n\nSe não pediu este código, ignore esta mensagem.` });
+}
+// o e-mail é a conta: um e-mail que já está noutra ficha ativa fora das desta conta não se aceita (podia tirar a conta a outra pessoa, ou
+// passar esta para outra ficha); a mensagem não diz que existe
+const emailAlheio = (s, email) => !!get(`SELECT 1 FROM pacientes WHERE ativo=1 AND minusc(email)=minusc(?) AND id NOT IN (${s.pessoas.map(() => '?').join(',')})`, email, ...s.pessoas.map(p => p.id));
 // Mudar o e-mail ou o telemóvel: o NOVO contacto tem de provar que é de quem está na sessão (código), senão quem apanhasse uma sessão aberta
 // ficava com a conta. O contacto antigo é avisado.
 const CAMPOS = { email: 'email', telemovel: 'sms' };
 async function pedirMudanca(req, s, pid, body) {
   const campo = Object.hasOwn(CAMPOS, body.campo) ? body.campo : null, alvo = destinoDe(body.valor), c = cfg(), fim = performance.now() + atraso();
-  if (!campo || !alvo || alvo.canal !== CAMPOS[campo]) throw erro(400, campo === 'telemovel' ? 'Escreva um telemóvel com 9 dígitos.' : 'O e-mail não parece válido.');
+  if (!campo || !alvo || alvo.canal !== CAMPOS[campo]) throw erro(400, campo === 'telemovel' ? TEL_MSG : 'O e-mail não parece válido.');
+  // o e-mail da própria conta é com o que se entra e se recupera a palavra-passe: mudá-lo pede a palavra-passe atual (uma sessão esquecida aberta não chega)
+  if (campo === 'email' && pid === s.conta.id && !conferirPw(req, s.conta.email, body.atual, s.conta)) throw erro(401, 'A palavra-passe atual não está certa.', 'pw');
+  if (campo === 'email' && emailAlheio(s, alvo.destino)) { D.log(null, 'portal: e-mail recusado', `paciente=${pid}: já está noutra ficha`); throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.'); }
   if (!(alvo.canal === 'email' ? COM.emailConfigurado(c) : COM.smsConfigurado(c))) throw erro(409, `Nesta clínica não é possível confirmar ${campo === 'email' ? 'um e-mail' : 'um telemóvel'} novo por aqui. Fale com a receção.`);
   if (contar('portal:ip:' + S.ipDe(req)) > MAX_CODIGOS_IP || contar('portal:d:' + hmac('destino|' + alvo.destino).slice(0, 32)) > MAX_CODIGOS_DESTINO) throw DEMASIADOS();
   const codigo = novoCodigo(alvo, campo, { paciente_id: pid, sessao: s.token_hash });
@@ -455,8 +566,12 @@ async function confirmarMudanca(req, s, pid, body) {
   const antigo = get(`SELECT ${campo} v FROM pacientes WHERE id=?`, pid).v, c = cfg();
   tx(() => {
     run(`UPDATE pacientes SET ${campo}=?, alterado_por=NULL, alterado_em=substr(agora(),1,16) WHERE id=?`, alvo.destino, pid);
-    // a sessão entrou pelo contacto que mudou: passa a ser a do novo (as outras sessões desse contacto deixam de chegar a esta ficha)
-    if (s.canal === alvo.canal) run('UPDATE portal_sessoes SET destino=?, paciente_id=? WHERE token_hash=?', alvo.destino, pid, s.token_hash);
+    if (campo === 'email' && emailAlheio(s, alvo.destino)) throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.');
+    // mudou o e-mail da conta: as ligações de definir a palavra-passe enviadas para o antigo deixam de servir e as outras sessões terminam
+    if (campo === 'email' && pid === s.conta.id) {
+      run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND finalidade IN ('pw','convite')", pid);
+      run('DELETE FROM portal_sessoes WHERE conta_id=? AND token_hash<>?', pid, s.token_hash);
+    }
     D.log(null, 'portal: contacto alterado pelo paciente', `paciente=${pid} ${campo}: «${antigo ?? ''}» → «${alvo.destino}»`);
   });
   const velho = destinoDe(antigo);
@@ -565,16 +680,43 @@ function servirFoto(res, pid, extra = {}) {
 }
 
 // ---------- lado da clínica: /api/pacientes/:id/foto e /api/pacientes/:id/portal (sessão interna; o server.js já aplicou a regra do médico) ----------
-function daFicha(m, r2, pid, body, user, res) {
+// estado da conta de uma ficha, para a receção: 'sem_email' | 'dependente' (a conta é do encarregado) | 'outra' (o e-mail é a conta de outra
+// ficha) | 'por_definir' (ainda não definiu a palavra-passe) | 'ativa'
+function contaDaFicha(pid) {
+  const p = get('SELECT p.email, p.responsavel_id, r.nome responsavel_nome FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id WHERE p.id=?', pid), email = emailDe(p.email);
+  if (p.responsavel_id) return { estado: 'dependente', de: { id: p.responsavel_id, nome: p.responsavel_nome } };
+  if (!email) return { estado: 'sem_email' };
+  const conta = contaDe(email);
+  if (!conta) return { estado: 'sem_email' }; // ficha inativa
+  if (conta.id !== pid) return { estado: 'outra', de: { id: conta.id, nome: conta.nome } };
+  const c = get('SELECT pw_em FROM portal_contas WHERE paciente_id=? AND pass_hash IS NOT NULL', pid);
+  return { estado: c ? 'ativa' : 'por_definir', conta, pw_em: c?.pw_em || null };
+}
+async function daFicha(m, r2, pid, body, user, res) {
+  const gere = ['admin', 'rececao'].includes(user.perfil);
+  if (r2 === 'portal' && m === 'POST' && !gere) throw erro(403, 'Só a receção e o administrador gerem a Área do paciente na ficha');
   if (!get('SELECT 1 FROM pacientes WHERE id=?', pid)) throw erro(404, 'Paciente não encontrado');
   if (r2 === 'foto') { if (m !== 'GET') throw erro(405, 'Método não suportado'); servirFoto(res, pid); return undefined; }
   const ler = () => {
     const r = get(`SELECT pp.acesso_em, pp.entidade_id, pp.beneficiario, pp.seguro_em, e.nome entidade_nome FROM portal_pacientes pp LEFT JOIN entidades e ON e.id=pp.entidade_id WHERE pp.paciente_id=?`, pid) || {};
-    return { ligado: ligado(cfg()), acesso_em: r.acesso_em || null, seguro: r.entidade_id ? { entidade_id: r.entidade_id, nome: r.entidade_nome || '', beneficiario: r.beneficiario || '', em: r.seguro_em } : null };
+    const ct = contaDaFicha(pid);
+    return { ligado: ligado(cfg()), acesso_em: r.acesso_em || null, seguro: r.entidade_id ? { entidade_id: r.entidade_id, nome: r.entidade_nome || '', beneficiario: r.beneficiario || '', em: r.seguro_em } : null,
+      // nomes de outras fichas (encarregado, dependentes, dono da conta): só para quem gere a ligação — o médico pode não ter esses pacientes atribuídos
+      conta: { estado: ct.estado, pw_em: ct.pw_em || null, de: gere ? ct.de || null : null },
+      dependentes: gere ? all('SELECT id, nome, numero, data_nasc, ativo FROM pacientes WHERE responsavel_id=? ORDER BY nome, id', pid) : [] };
   };
   if (m === 'GET') return ler();
   if (m !== 'POST') throw erro(405, 'Método não suportado');
-  if (!['admin', 'rececao'].includes(user.perfil)) throw erro(403, 'Só a receção e o administrador validam o seguro indicado pelo paciente');
+  if (body.convite) { // enviar a ligação para definir a palavra-passe (primeiro acesso, ou quem não consegue entrar): sem os limites do portal
+    const c = cfg(), ct = contaDaFicha(pid);
+    if (!ligado(c)) throw erro(409, 'A Área do paciente está desligada ou falta configurar o e-mail (Configuração › Área do paciente)');
+    if (ct.estado === 'sem_email') throw erro(409, 'A ficha não tem e-mail (ou está inativa): a conta da Área do paciente é o e-mail');
+    if (ct.estado === 'dependente') throw erro(409, `Esta ficha é dependente de ${ct.de.nome}: quem entra é o encarregado. Envie o convite a partir da ficha dele.`);
+    if (ct.estado === 'outra') throw erro(409, `O e-mail desta ficha é a conta de ${ct.de.nome}. Ligue esta ficha ao encarregado ou dê-lhe um e-mail próprio.`);
+    try { await enviarLigacao(c, ct.conta, 'convite', true); } catch (e) { throw erro(502, 'Não foi possível enviar o e-mail: ' + String(e.message).slice(0, 200)); }
+    D.log(user.id, 'convite para a Área do paciente', `paciente=${pid}`);
+    return ler();
+  }
   const pend = ler().seguro;
   if (!pend) throw erro(409, 'Não há nenhum seguro por validar');
   if (!['aceitar', 'rejeitar'].includes(body.seguro)) throw erro(400, 'Indique aceitar ou rejeitar');
@@ -585,6 +727,23 @@ function daFicha(m, r2, pid, body, user, res) {
     D.log(user.id, `seguro indicado pelo paciente: ${body.seguro === 'aceitar' ? 'validado' : 'rejeitado'}`, `paciente=${pid} entidade=${pend.entidade_id}`);
   });
   return ler();
+}
+// Encarregado (pacientes.responsavel_id), no CRUD da ficha interna: só a receção e o administrador o mudam; o encarregado tem de existir, não
+// pode ser o próprio, nem ser dependente de alguém, e quem tem dependentes não pode passar a dependente (sem cadeias nem ciclos).
+function validarResponsavel(id, o, user) {
+  if (!('responsavel_id' in o)) return;
+  const novo = Number(o.responsavel_id) || null, atual = id ? get('SELECT responsavel_id r FROM pacientes WHERE id=?', id)?.r ?? null : null;
+  o.responsavel_id = novo;
+  if (novo === atual) return;
+  if (!['admin', 'rececao'].includes(user.perfil)) throw erro(403, 'Só a receção e o administrador ligam um paciente ao encarregado');
+  if (novo) {
+    if (novo === Number(id)) throw erro(400, 'Um paciente não pode ser encarregado de si próprio');
+    const r = get('SELECT responsavel_id FROM pacientes WHERE id=?', novo);
+    if (!r) throw erro(400, 'Encarregado não encontrado');
+    if (r.responsavel_id) throw erro(409, 'O encarregado escolhido é, ele próprio, dependente de outra pessoa');
+    if (id && get('SELECT 1 FROM pacientes WHERE responsavel_id=?', id)) throw erro(409, 'Este paciente é encarregado de outros: não pode passar a dependente');
+  }
+  D.log(user.id, 'encarregado do paciente', `paciente=${id ?? 'novo'}: ${atual ?? '—'} → ${novo ?? '—'}`);
 }
 
 // ---------- HTTP ----------
@@ -617,8 +776,9 @@ async function rotas(req, res, url) {
 
   // sem sessão
   if (r0 === 'estado' && G(!r1)) return estado(req);
-  if (r0 === 'codigo' && P(!r1)) return pedirCodigo(req, body);
   if (r0 === 'entrar' && P(!r1)) return entrar(req, res, body);
+  if (r0 === 'recuperar' && P(!r1)) return recuperar(req, body);
+  if (r0 === 'definir' && P(!r1)) return definir(req, res, body);
   if (r0 === 'novo' && P(!r1)) return querSerPaciente(req, body);
   if (r0 === 'sair' && P(!r1)) {
     const t = cookies(req).psid;
@@ -628,6 +788,10 @@ async function rotas(req, res, url) {
   // com sessão
   const s = exigirSessao(req);
   if (r0 === 'pessoa' && P(!r1)) return escolherPessoa(s, body);
+  // a pessoa do pedido: a que a página diz (cabeçalho X-Pessoa; em ligações e imagens, ?p=), desde que seja da conta; senão a escolhida na sessão.
+  // Assim, duas janelas abertas em pessoas diferentes não trocam os dados uma da outra.
+  const pedida = req.headers['x-pessoa'] ?? q.get('p');
+  if (pedida != null) { if (!s.pessoas.some(p => String(p.id) === String(pedida))) throw erro(404, 'Não encontrado'); s.paciente_id = Number(pedida); }
   const pid = eu(s);
   switch (r0) {
     case 'consultas':
@@ -645,6 +809,7 @@ async function rotas(req, res, url) {
       if (r1 === 'contacto' && P(!r2)) return pedirMudanca(req, s, pid, body);
       if (r1 === 'contacto' && r2 === 'confirmar' && P()) return confirmarMudanca(req, s, pid, body);
       if (r1 === 'seguro' && P(!r2)) return indicarSeguro(pid, body);
+      if (r1 === 'password' && P(!r2)) return trocarPw(req, s, body);
       if (foto && !r2) {
         if (leitura) return servirFoto(res, pid, { 'X-Robots-Tag': 'noindex, nofollow' });
         if (m === 'POST') return carregarFoto(req, res, pid);
@@ -673,4 +838,4 @@ function ligar(s) {
   return module.exports;
 }
 
-module.exports = { ligar, tratar, daFicha, destinoDe, dimensoes, vagas, regras };
+module.exports = { ligar, tratar, daFicha, validarResponsavel, destinoDe, telemovelDe, contaDe, dimensoes, vagas, regras };

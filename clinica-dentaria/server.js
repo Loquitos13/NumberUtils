@@ -163,7 +163,7 @@ const TABLES = {
   produtos: { cols: ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor', 'ativo'], admin: false, order: 'nome' },
   sms_modelos: { cols: ['nome', 'assunto', 'texto', 'ativo'], admin: true, order: 'nome' },
   pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo', 'origem',
-    'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id'], order: 'nome' },
+    'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id', 'responsavel_id'], order: 'nome' },
   tratamentos: { cols: ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'iva', 'iva_id', 'notas', 'orcamento_id', 'marcacao_id'], order: 'data DESC, id DESC' },
   dentes_condicoes: { cols: ['paciente_id', 'dente', 'condicao', 'faces', 'notas', 'data'], order: 'dente' },
   notas_clinicas: { cols: ['paciente_id', 'medico_id', 'data', 'texto'], order: 'data DESC, id DESC' },
@@ -237,6 +237,8 @@ function crud(method, table, id, query, body, user) {
     const o = pick(body, def.cols);
     if (table === 'pacientes') {
       if (!o.nome) throw new HttpError(400, 'O nome é obrigatório');
+      // obrigatória ao criar (a idade decide o cheque-dentista e quem é encarregado de quem); as fichas antigas e importadas podem não a ter
+      o.data_nasc = D.validarDataNasc(o.data_nasc, true); PORTAL.validarResponsavel(null, o, user);
       if (!o.numero) o.numero = (get('SELECT MAX(numero) m FROM pacientes').m || 0) + 1;
       o.alterado_por = user.id; o.alterado_em = agora();
       validarNif(o.nif);
@@ -265,6 +267,8 @@ function crud(method, table, id, query, body, user) {
     if (table === 'pacientes') {
       if ('nif' in o) validarNif(o.nif);
       if (o.agregado_id && Number(o.agregado_id) === Number(id)) o.agregado_id = null;
+      if ('data_nasc' in o) o.data_nasc = D.validarDataNasc(o.data_nasc);
+      PORTAL.validarResponsavel(id, o, user);
       o.alterado_por = user.id; o.alterado_em = agora();
       // só quando o médico assistente muda: gravar a ficha não desfaz uma atribuição retirada
       if (o.medico_id && Number(o.medico_id) !== get('SELECT medico_id FROM pacientes WHERE id=?', id).medico_id) medicoNoPaciente(id, o.medico_id, 'Médico assistente', user, 'o atribuir');

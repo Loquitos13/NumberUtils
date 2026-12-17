@@ -304,7 +304,15 @@ async function cmMarcarContacto(c) {
         onOpen: ctx => $$('[data-usar]', ctx.body).forEach(b => b.onclick = () => { res({ paciente_id: Number(b.dataset.usar) }); ctx.close(); }),
         buttons: [{ label: 'Cancelar', onClick: () => res(null) }, { label: 'É outra pessoa: criar ficha nova', cls: 'primary', onClick: () => res({ criar: true }) }] }));
       if (!escolha) return;
-      r = await POST(`comercial/contactos/${c.id}/paciente`, { ...extra, ...escolha });
+      Object.assign(extra, escolha);
+      r = await POST(`comercial/contactos/${c.id}/paciente`, extra);
+    }
+    if (r.falta === 'data_nasc') { // ficha nova: a data de nascimento é obrigatória
+      const nasc = await new Promise(res => modal({ title: 'Data de nascimento', size: 'sm', semCtrlS: true, onClose: () => res(null),
+        body: `<form class="form-grid" onsubmit="return false">${fld(`Data de nascimento de ${esc(c.nome)} *`, inp('data_nasc', '', `type="date" required max="${isoDate()}"`), 's4')}</form><p class="small muted">É obrigatória ao criar a ficha de paciente.</p>`,
+        buttons: [{ label: 'Cancelar', onClick: () => res(null) }, { label: 'Criar ficha', cls: 'primary', onClick: ctx => { const v = $('[name=data_nasc]', ctx.body).value; if (!v) throw new Error('Indique a data de nascimento'); res(v); } }] }));
+      if (!nasc) return;
+      r = await POST(`comercial/contactos/${c.id}/paciente`, { ...extra, data_nasc: nasc });
     }
     if (r.criado) toast(`Ficha de paciente criada para ${r.paciente.nome}`);
     await openMarcacao({ paciente: r.paciente, notas: c.interesse || '', onSaved: async m => {

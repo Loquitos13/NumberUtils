@@ -20,7 +20,7 @@ async function api(metodo, url, corpo) {
 }
 const ok = async (...a) => { const r = await api(...a); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 const medico = async nome => (await ok('POST', 't/medicos', { nome })).id;
-const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { nome, ...extra })).id;
+const paciente = async (nome, extra = {}) => (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome, ...extra })).id;
 const marcar = (corpo) => api('POST', 'marcacoes', corpo);
 const vagas = async qs => (await ok('GET', 'pesquisa-vagas?' + qs)).map(v => v.inicio);
 

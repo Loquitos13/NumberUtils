@@ -31,8 +31,8 @@ before(async () => {
   await ok('POST', 'users', { nome: 'Receção', login: 'rec', password: 'provisoria1', perfil: 'rececao' });
   ckRec = (await api('POST', 'login', { login: 'rec', password: 'provisoria1' })).cookie;
   await ok('POST', 'password', { atual: 'provisoria1', nova: 'uma-nova-boa' }, ckRec);
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente Um' })).id;
-  pid2 = (await ok('POST', 't/pacientes', { nome: 'Paciente Dois' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Um' })).id;
+  pid2 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Dois' })).id;
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 

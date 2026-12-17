@@ -266,7 +266,15 @@ function baseUrl(doPedido) {
 const AVISO_SEM_URL = 'Falta o endereço público da aplicação (Configuração › E-mail e SMS): as mensagens saíram sem a ligação para o paciente responder.';
 const usaLinks = t => /\{link(_confirmar|_desmarcar|_cancelar|_area)?\}/.test(t || '');
 // Área do paciente (portal.js): só existe ligada pelo administrador e com um canal para enviar o código de entrada
-const portalLigado = c => c.portal_ativo === '1' && (emailConfigurado(c) || smsConfigurado(c));
+// endereço da Área do paciente para as ligações de definir a palavra-passe: só o que está configurado (url_publica; senão o que o
+// administrador tinha no navegador quando guardou a secção, portal_url; na Vercel, o domínio de produção) — nunca o cabeçalho Host de um pedido
+function portalBase(c) {
+  for (const v of [c.url_publica, c.portal_url]) { const u = String(v || '').trim().replace(/\/+$/, ''); if (/^https?:\/\/[\w.-]+(:\d+)?$/.test(u)) return u; }
+  const v = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  return v && /^[\w.-]+$/.test(v) ? 'https://' + v : '';
+}
+// a conta do paciente é o e-mail: sem e-mail configurado (ou sem endereço público) não há como definir a palavra-passe e a área fica fechada
+const portalLigado = c => c.portal_ativo === '1' && emailConfigurado(c) && !!portalBase(c);
 // uma linha do modelo com uma ligação que não existe (sem endereço público, consulta já passada, destinatário sem ficha) não se envia
 const semLinksVazios = (texto, links) => String(texto || '').split('\n').filter(l => (l.match(/\{link\w*\}/g) || []).every(v => links[v.slice(1, -1)])).join('\n');
 
@@ -332,7 +340,7 @@ async function enviarA(o) {
   const out = [], tarefas = [];
   for (const { p, extra, marcacao_id, links } of alvos) {
     if (!p) continue;
-    if (base && p.id && portalLigado(cfg)) links.link_area = `${base}/portal`; // {link_area}: a entrada da Área do paciente (pede sempre o código)
+    if (base && p.id && portalLigado(cfg)) links.link_area = `${base}/portal`; // {link_area}: a entrada da Área do paciente (pede sempre a palavra-passe)
     if (base && (p.id || p.contacto_id != null)) links.link_cancelar = `${base}/c/${p.id ? token('p', p.id) : token('c', p.contacto_id)}`;
     const ctx = { nome: p.nome, primeiro_nome: (p.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone,
       email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...extra, ...links };
@@ -509,7 +517,7 @@ form{margin:0 0 12px}label{display:block;font-size:14px;color:#374151;margin:14p
 .ok{border-left:4px solid #1c44a0;padding:10px 12px;background:#e7ecf8;border-radius:4px}.al{border-left:4px solid #dc2626;padding:10px 12px;background:#fef2f2;border-radius:4px}
 .sep{border-top:1px solid #e5e7eb;margin:20px 0 6px}footer{font-size:13px;color:#6b7280;padding:14px 6px 0}a{color:#1c44a0}
 </style></head><body><main><div class="c"><img src="/c/logo" alt="${nome}">${corpo}</div>
-${portalLigado(cfg) && status < 400 ? '<p style="margin:14px 6px 0;font-size:14px"><a href="/portal">Abrir a minha área</a> — consultas, faturas e dados pessoais (pede um código de acesso).</p>' : ''}
+${portalLigado(cfg) && status < 400 ? '<p style="margin:14px 6px 0;font-size:14px"><a href="/portal">Abrir a minha área</a> — consultas, faturas e dados pessoais (entra com o seu e-mail e palavra-passe).</p>' : ''}
 <footer>${[nome, escHtml([cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', ')), cfg.clinica_telefone && `<a href="tel:${escHtml(String(cfg.clinica_telefone).replace(/[^\d+]/g, ''))}">${escHtml(cfg.clinica_telefone)}</a>`].filter(Boolean).join(' · ')}</footer></main></body></html>`;
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
@@ -596,5 +604,5 @@ async function paginaPublica(req, res, url, ip) {
   return pagina(res, 200, cfg, corpo);
 }
 
-module.exports = { enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado };
+module.exports = { enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
 

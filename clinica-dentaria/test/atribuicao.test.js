@@ -63,7 +63,7 @@ before(async () => {
   ISE = D.get("SELECT id FROM ivas WHERE codigo='ISE'").id;
   MODELO = D.get('SELECT id FROM sms_modelos LIMIT 1').id;
   // P1 é da Dra. Alfa (médico assistente na ficha); P2 só tem o Dr. Beta (via marcação da receção)
-  P1 = (await ok('POST', 't/pacientes', { nome: 'Paciente Visível', medico_id: MA })).id;
+  P1 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Visível', medico_id: MA })).id;
   P2 = (await ok('POST', 't/pacientes', { nome: 'Paciente Segredo', data_nasc: '1980-' + HOJE.slice(5), ativo: 1 })).id;
   const [i, f] = proxHorario();
   await ok('POST', 'marcacoes', { paciente_id: P2, medico_id: MB, inicio: i, fim: f, forcar: true }, 'rececao');
@@ -74,7 +74,7 @@ before(async () => {
   for (const [k, e] of [[3, 'Marcada'], [4, 'Faltou'], [5, 'Desmarcada']])
     D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', P2, MB, `${DIA(-k)}T09:00`, `${DIA(-k)}T09:30`, est(e));
   // revisão em atraso: outro paciente não atribuído, só com uma consulta realizada há anos
-  const P6 = (await ok('POST', 't/pacientes', { nome: 'Outro Segredo' })).id;
+  const P6 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Outro Segredo' })).id;
   D.run('INSERT INTO marcacoes (paciente_id, medico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?)', P6, MB, '2020-01-10T09:00', '2020-01-10T09:30', est('Concluída'));
   await ok('POST', 't/lista_espera', { paciente_id: P2, medico_id: MB });
   await ok('POST', 't/proteses', { paciente_id: P2, medico_id: MB, descricao: 'Coroa', fase: 'pedido' });
@@ -110,6 +110,7 @@ const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-str
 const ROTAS = [
   ...['resumo', 'marcacoes', 'em-aberto', 'tratamentos', 'notas', 'anamnese-extra', 'contacorrente', 'perio'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
   p => ['PUT', `pacientes/${p}/anamnese-extra`, {}],
+  p => ['GET', `pacientes/${p}/portal`], p => ['GET', `pacientes/${p}/foto`], // Área do paciente na ficha (estado da conta, dependentes) e a fotografia
   p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
   p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
   p => ['PUT', `anamnese/${p}`, { alergias: 'nenhuma' }],
@@ -166,7 +167,7 @@ const ROTAS = [
   async p => ['POST', 't/tratamentos', { paciente_id: P1, descricao: 'x', marcacao_id: await novo.marcacao(p) }],
   async p => ['POST', 'notas', { paciente_id: P1, texto: 'x', marcacao_id: await novo.marcacao(p) }],
   // agregado familiar: ligar uma ficha nova à família de outro paciente
-  p => ['POST', 't/pacientes', { nome: 'Familiar', agregado_id: p }],
+  p => ['POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Familiar', agregado_id: p }],
 ];
 
 async function executar(rota, p, quem) {
@@ -283,7 +284,7 @@ test('atribuir e retirar: receção e admin sim (com log); médico e assistente 
 });
 
 test('marcação da receção com outro médico atribui-o (motivo = serviço); o médico não marca para pacientes que não são seus', async () => {
-  const P3 = (await ok('POST', 't/pacientes', { nome: 'Paciente Três' })).id;
+  const P3 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Três' })).id;
   assert.equal((await pedido('GET', `pacientes/${P3}/resumo`, { ck: ck.medB })).status, 403);
   const serv = await ok('POST', 't/servicos', { nome: 'Ortodontia — controlo', preco: 0, duracao_min: 30, ativo: 1 });
   const [i, f] = proxHorario();
@@ -295,16 +296,16 @@ test('marcação da receção com outro médico atribui-o (motivo = serviço); o
 });
 
 test('o médico assistente na ficha cria a atribuição', async () => {
-  const P4 = (await ok('POST', 't/pacientes', { nome: 'Paciente Quatro' }, 'rececao')).id;
+  const P4 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Quatro' }, 'rececao')).id;
   assert.equal((await pedido('GET', `pacientes/${P4}/resumo`, { ck: ck.medB })).status, 403);
   await ok('PUT', `t/pacientes/${P4}`, { medico_id: MB }, 'rececao');
   assert.equal((await pedido('GET', `pacientes/${P4}/resumo`, { ck: ck.medB })).status, 200);
-  const P5 = (await ok('POST', 't/pacientes', { nome: 'Paciente Cinco', medico_id: MB }, 'rececao')).id;
+  const P5 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Cinco', medico_id: MB }, 'rececao')).id;
   assert.equal((await pedido('GET', `pacientes/${P5}/resumo`, { ck: ck.medB })).status, 200);
 });
 
 test('só a receção/admin atribuem: um médico que grava a ficha com outro médico não o atribui; o médico que cria um paciente fica com acesso', async () => {
-  const P6 = (await ok('POST', 't/pacientes', { nome: 'Paciente Seis' }, 'medA')).id;
+  const P6 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Seis' }, 'medA')).id;
   assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medA })).status, 200, 'quem cria fica com acesso');
   assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403);
   const r = await pedido('PUT', `t/pacientes/${P6}`, { ck: ck.medA, corpo: { medico_id: MB } });
@@ -312,10 +313,10 @@ test('só a receção/admin atribuem: um médico que grava a ficha com outro mé
   assert.equal(r.json.erro, 'O Dr. Beta não tem este paciente atribuído. Peça à receção para o atribuir.');
   assert.equal(D.get('SELECT medico_id FROM pacientes WHERE id=?', P6).medico_id, null, 'não gravou');
   assert.equal((await pedido('GET', `pacientes/${P6}/resumo`, { ck: ck.medB })).status, 403);
-  assert.equal((await pedido('POST', 't/pacientes', { ck: ck.medA, corpo: { nome: 'Paciente Sete', medico_id: MB } })).status, 409, 'nem ao criar');
+  assert.equal((await pedido('POST', 't/pacientes', { ck: ck.medA, corpo: { data_nasc: '1980-05-20', nome: 'Paciente Sete', medico_id: MB } })).status, 409, 'nem ao criar');
   assert.ok(!D.get("SELECT 1 FROM pacientes WHERE nome='Paciente Sete'"), 'a ficha não ficou criada');
   await ok('PUT', `t/pacientes/${P6}`, { medico_id: MA }, 'medA'); // a si próprio (já atribuído) pode
-  assert.equal((await ok('POST', 't/pacientes', { nome: 'Paciente Oito', medico_id: MA }, 'medA')).medico_id, MA);
+  assert.equal((await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Oito', medico_id: MA }, 'medA')).medico_id, MA);
 });
 
 test('médico ou assistente que marcam com um médico sem o paciente atribuído recebem 409 (só a receção atribui)', async () => {
@@ -333,7 +334,7 @@ test('médico ou assistente que marcam com um médico sem o paciente atribuído 
 });
 
 test('retirar uma atribuição não é desfeito ao gravar uma marcação antiga ou a ficha', async () => {
-  const P9 = (await ok('POST', 't/pacientes', { nome: 'Paciente Nove', medico_id: MB }, 'rececao')).id;
+  const P9 = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Nove', medico_id: MB }, 'rececao')).id;
   const mk = await novo.marcacao(P9); // admin, com o Dr. Beta
   await ok('DELETE', `pacientes/${P9}/medicos/${MB}`, undefined, 'rececao');
   await ok('PUT', `marcacoes/${mk}`, { notas: 'nota editada' }, 'rececao');

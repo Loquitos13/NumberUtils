@@ -24,7 +24,7 @@ before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' });
-  pid = (await ok('POST', 't/pacientes', { nome: 'Paciente Anamnese' })).id;
+  pid = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Paciente Anamnese' })).id;
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
