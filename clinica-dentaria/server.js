@@ -85,8 +85,10 @@ function currentUser(req) {
   if (req.utilizador !== undefined) return req.utilizador; // já se leu neste pedido (cada leitura é uma ida à base de dados)
   return (req.utilizador = lerUtilizador(req));
 }
+// na tabela sessions fica só o resumo SHA-256 do token do cookie: quem ler a base de dados (ou uma cópia) não fica com sessões utilizáveis
+const sidDe = req => { const t = parseCookies(req).sid; return t ? crypto.createHash('sha256').update(String(t)).digest('hex') : ''; };
 function lerUtilizador(req) {
-  const t = parseCookies(req).sid;
+  const t = sidDe(req);
   if (!t) return null;
   // formacao: modo de formação desta sessão (só o admin liga); vive na linha da sessão, igual para todas as instâncias, e acaba com ela
   const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw, COALESCE(s.formacao, 0) formacao FROM sessions s JOIN users u ON u.id = s.user_id
@@ -185,6 +187,13 @@ function validarFoto(o, id) {
   if (typeof o.foto !== 'string' || o.foto.length > 500e3 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(o.foto)) throw new HttpError(400, 'Fotografia inválida: escolha uma imagem (JPEG, PNG ou WebP)');
 }
 
+// colunas que só o administrador lê: a comissão e o NIF de cada médico (os ecrãs dos outros perfis só precisam do nome, cor e especialidade)
+const RESERVADAS = { medicos: ['comissao_pct', 'nif'] };
+function semReservados(table, row, user) {
+  if (row && RESERVADAS[table] && !isAdmin(user)) for (const c of RESERVADAS[table]) delete row[c];
+  return row;
+}
+
 function pick(body, cols) {
   const o = {};
   for (const c of cols) if (Object.prototype.hasOwnProperty.call(body, c)) {
@@ -215,7 +224,7 @@ function crud(method, table, id, query, body, user) {
     if (id) {
       const row = get(`SELECT * FROM ${table} WHERE id=?`, id);
       if (!row || (table === 'bloqueios' && restrito(user) && row.medico_id != null && row.medico_id !== user.medico_id)) throw new HttpError(404, 'Não encontrado');
-      return row;
+      return semReservados(table, row, user);
     }
     const where = []; const params = [];
     for (const c of [...def.cols, ...(def.filtros || []), 'id']) if (query.has(c)) { where.push(`${c} = ?`); params.push(query.get(c)); }
@@ -225,7 +234,7 @@ function crud(method, table, id, query, body, user) {
     // pacientes: as fotos (base64) de milhares de fichas davam dezenas de MB; a lista vem sem elas e limitada
     const pac = table === 'pacientes';
     return all(`SELECT ${pac ? ['id', 'criado_em', 'alterado_por', 'alterado_em', ...def.cols.filter(c => c !== 'foto')].join(',') : '*'} FROM ${table}
-      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${def.order}${pac ? ' LIMIT 1000' : ''}`, ...params);
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${def.order}${pac ? ' LIMIT 1000' : ''}`, ...params).map(r => semReservados(table, r, user));
   }
   if (def.admin) requireAdmin(user);
   // as notas clínicas só se escrevem por /api/notas (quem criou fica registado; apagar só o admin)
@@ -273,6 +282,7 @@ function crud(method, table, id, query, body, user) {
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
     const newId = tx(() => {
+      if (table === 'pacientes') PORTAL.conferirCadeia(null, o.responsavel_id);
       const nid = insert(table, o);
       if (table === 'pacientes') {
         if (restrito(user) && user.medico_id) atribuir(nid, user.medico_id, 'Criado pelo médico', user); // senão ficava sem acesso ao paciente que criou
@@ -299,7 +309,7 @@ function crud(method, table, id, query, body, user) {
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     FISCAL.dadosMestres(table, id, o);
-    tx(() => { update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); });
+    tx(() => { if (table === 'pacientes' && 'responsavel_id' in o) PORTAL.conferirCadeia(id, o.responsavel_id); update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); });
     D.log(user.id, `editar ${table}`, `id=${id}`);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
@@ -595,6 +605,7 @@ function reciboLegado(body, linhas, pagamentos, user) {
 
 function anularDocumento(id, user, motivo) {
   naoMedico(user, 'anular documentos');
+  if (!['admin', 'rececao'].includes(user.perfil)) throw new HttpError(403, 'Só a receção e os administradores podem anular documentos.');
   tx(() => {
     FISCAL.anular(id, motivo, user);
     run("UPDATE tratamentos SET documento_id=NULL WHERE documento_id=? AND (SELECT tipo FROM documentos WHERE id=?) <> 'NC'", id, id);
@@ -801,7 +812,7 @@ function estatisticas(q, user) {
 }
 
 // ---------- SMS ----------
-const SEGREDOS = ['smtp_password', 'sms_token'];
+const SEGREDOS = D.SEGREDOS_CFG; // smtp_password, sms_token: cifrados em repouso (db.js) e nunca devolvidos por nenhuma rota (só a máscara)
 const MASCARA = '••••••••';
 // quem não é administrador não recebe a configuração dos fornecedores de e-mail e SMS (utilizador, conta, URL da API — que pode trazer uma
 // chave); ficam o servidor e o remetente do e-mail, com que os ecrãs sabem se há envio por e-mail
@@ -1166,16 +1177,20 @@ function listagem(tipo, q, user) {
 }
 
 // tentativas de login falhadas: 'ip:<endereço>' (5 em 10 min → 10 min de bloqueio), '<conta>|<ip>' (10 → 15 min de bloqueio nesse posto)
-// e 'conta:<login>' (de qualquer posto: só atraso progressivo a partir de 3, no máximo 5 s, para um colega não bloquear a conta de outro PC)
+// e 'conta:<login>' (de qualquer endereço): um teto contra a adivinhação repartida por muitos endereços — TETO_CONTA falhas em 15 min e a
+// entrada por palavra-passe nessa conta fica reservada aos endereços onde ela já entrou com sucesso nos últimos 30 dias (os computadores
+// da clínica), até a janela passar. Já não há atraso por conta: bastava a um estranho falhar de 5 em 5 s, de endereços diferentes, para
+// o dono da conta (o `admin`, por exemplo) estar sempre «à espera». O endereço conhecido fica em 'ok:<conta>|<ip>' com t = fim da validade.
 // Vivem na base de dados (tentativas_login: chave, n, t em ms), não na memória do processo: valem para todas as instâncias e sobrevivem a um reinício.
-const JANELA_IP = 10 * 60e3, JANELA_CONTA = 15 * 60e3;
+const JANELA_IP = 10 * 60e3, JANELA_CONTA = 15 * 60e3, TETO_CONTA = 30, CONHECIDO = 30 * 864e5;
 const HASH_FALSO = D.hashPassword(crypto.randomBytes(16).toString('hex')); // o scrypt corre também para logins inexistentes (sem enumeração por tempo)
 function bloqueioLogin(ip, conta) {
-  const agoraMs = Date.now(), f = new Map(all('SELECT chave, n, t FROM tentativas_login WHERE chave IN (?,?,?)', ip, conta, conta + '|' + ip).map(r => [r.chave, r]));
+  const agoraMs = Date.now(), f = new Map(all('SELECT chave, n, t FROM tentativas_login WHERE chave IN (?,?,?,?)', ip, conta, conta + '|' + ip, `ok:${conta}|${ip}`).map(r => [r.chave, r]));
   const fi = f.get(ip), fp = f.get(conta + '|' + ip), fc = f.get(conta);
   if (fi && fi.n >= 5 && agoraMs - fi.t < JANELA_IP) return 'Demasiadas tentativas falhadas. Aguarde 10 minutos.';
   if (fp && fp.n >= 10 && agoraMs - fp.t < JANELA_CONTA) return 'Conta bloqueada temporariamente neste posto por tentativas falhadas. Aguarde 15 minutos.';
-  if (fc && fc.n >= 3) { const espera = Math.min(2 ** (fc.n - 3), 5) * 1000 - (agoraMs - fc.t); if (espera > 0) return `Demasiadas tentativas falhadas. Aguarde ${Math.ceil(espera / 1000)} s.`; }
+  if (fc && fc.n >= TETO_CONTA && agoraMs - fc.t < JANELA_CONTA && !(f.get(`ok:${conta}|${ip}`)?.t > agoraMs))
+    return 'Demasiadas tentativas falhadas nesta conta. Entre a partir de um computador onde já a usou, ou aguarde 15 minutos.';
   return null;
 }
 // Uma instrução para as três chaves: soma 1 (ou recomeça em 1 se a última falha já saiu da janela — 10 min por IP, 15 min nas outras) e,
@@ -1212,12 +1227,15 @@ async function api(req, res, url) {
     const okPw = D.checkPassword(String(body.password || ''), u ? u.pass_hash : HASH_FALSO);
     if (!u || !okPw) {
       registarFalhas(ip, conta);
-      D.log(null, 'login falhado', login.slice(0, 100)); throw new HttpError(401, 'Utilizador ou palavra-passe incorretos');
+      // só o nome de um utilizador que existe: o que se escreve por engano neste campo (uma palavra-passe, por exemplo) não fica no registo
+      D.log(null, 'login falhado', u || get('SELECT 1 FROM users WHERE login=?', login) ? login.slice(0, 100) : 'desconhecido'); throw new HttpError(401, 'Utilizador ou palavra-passe incorretos');
     }
-    run('DELETE FROM tentativas_login WHERE chave IN (?,?,?)', ip, conta, conta + '|' + ip);
+    // entrou: limpam-se as falhas deste endereço e deste posto (não as da conta vindas de outros: o teto continua a valer para quem a ataca)
+    run('DELETE FROM tentativas_login WHERE chave IN (?,?)', ip, conta + '|' + ip);
+    run('INSERT INTO tentativas_login (chave, n, t) VALUES (?,0,?) ON CONFLICT (chave) DO UPDATE SET t=excluded.t', `ok:${conta}|${ip}`, Date.now() + CONHECIDO);
     run("DELETE FROM sessions WHERE criado_em <= agora('-12 hours')");
     const token = crypto.randomBytes(24).toString('hex');
-    run("INSERT INTO sessions (token, user_id, criado_em) VALUES (?,?,agora())", token, u.id);
+    run("INSERT INTO sessions (token, user_id, criado_em) VALUES (?,?,agora())", crypto.createHash('sha256').update(token).digest('hex'), u.id);
     D.log(u.id, 'login', '');
     return send(res, 200, { id: u.id, nome: u.nome, perfil: u.perfil, medico_id: u.medico_id, trocar_pw: u.trocar_pw },
       { 'Set-Cookie': `sid=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${60 * 60 * 12}${HTTPS || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : ''}` });
@@ -1235,7 +1253,7 @@ async function api(req, res, url) {
   if (restrito(user)) for (const pid of pacientesDoPedido(parts, id, q, body)) exigirPaciente(user, pid);
 
   switch (r0) {
-    case 'logout': run('DELETE FROM sessions WHERE token=?', parseCookies(req).sid); return { ok: true };
+    case 'logout': run('DELETE FROM sessions WHERE token=?', sidDe(req)); return { ok: true };
     case 'me': return user;
     case 'password': {
       const u = get('SELECT * FROM users WHERE id=?', user.id);
@@ -1244,7 +1262,7 @@ async function api(req, res, url) {
       if (nova.length < 8) throw new HttpError(400, 'A nova palavra-passe deve ter pelo menos 8 caracteres');
       if (nova === u.login || D.checkPassword(nova, u.pass_hash)) throw new HttpError(400, 'Escolha uma palavra-passe diferente da atual e do nome de utilizador');
       run('UPDATE users SET pass_hash=?, trocar_pw=0 WHERE id=?', D.hashPassword(nova), user.id);
-      run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, parseCookies(req).sid);
+      run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, sidDe(req));
       if (u.login === 'admin' && !D.remoto) fs.rm(path.join(D.DATA_DIR, 'PRIMEIRO-ACESSO.txt'), { force: true }, () => {});
       return { ok: true };
     }
@@ -1259,7 +1277,7 @@ async function api(req, res, url) {
       if ('clinica_nif' in body && String(body.clinica_nif ?? '').replace(/\s/g, '') !== String(D.getConfig().clinica_nif ?? '').replace(/\s/g, '') && get('SELECT 1 FROM documentos WHERE legado IS DISTINCT FROM 1 LIMIT 1')) {
         throw new HttpError(409, 'O NIF da clínica não se altera depois de haver documentos emitidos com ele. Outra entidade (outro NIF) precisa de uma instalação nova.');
       }
-      for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v == null ? '' : String(v));
+      for (const [k, v] of Object.entries(body)) if (!(SEGREDOS.includes(k) && v === MASCARA)) D.gravarConfig(k, v); // smtp_password e sms_token vão cifrados (db.js)
       D.log(user.id, 'alterar configuração', Object.keys(body).join(','));
       return cfgPublica(user);
     case 'servicos-frequentes': {
@@ -1270,7 +1288,7 @@ async function api(req, res, url) {
     }
     case 'lookups': // dados de referência para a interface
       return {
-        medicos: all('SELECT * FROM medicos ORDER BY nome'), gabinetes: all('SELECT * FROM gabinetes ORDER BY nome'),
+        medicos: all('SELECT * FROM medicos ORDER BY nome').map(md => semReservados('medicos', md, user)), gabinetes: all('SELECT * FROM gabinetes ORDER BY nome'),
         estados: all('SELECT * FROM estados ORDER BY ordem, id'), servicos: all('SELECT * FROM servicos ORDER BY codigo, nome'),
         especialidades: all('SELECT * FROM especialidades ORDER BY nome'), razoes: all('SELECT * FROM razoes_visita ORDER BY abreviatura'),
         entidades: all('SELECT * FROM entidades ORDER BY nome'), laboratorios: all('SELECT * FROM laboratorios ORDER BY nome'),
@@ -1615,6 +1633,8 @@ async function api(req, res, url) {
       if ((r1 === 'preparar' || r1 === 'enviar') && m === 'POST') return enviarMensagens({ ...body, enviar: r1 === 'enviar' }, user, baseDe(req));
       if (r1 === 'historico') {
         const params = [], where = soMeus(user, 'h.paciente_id', [], params);
+        // campanhas e mensagens a contactos comerciais são do Comercial (admin e receção): os outros perfis não as veem
+        if (!['admin', 'rececao'].includes(user.perfil)) where.push("COALESCE(h.origem,'manual') <> 'campanha' AND h.contacto_id IS NULL");
         // filtros: origem (manual, confirmacao, lembrete, falta, aniversario, revisao, posconsulta, campanha…) e resultado
         const RES = { enviado: ['enviado'], falhou: ['erro'], 'sem-consentimento': ['sem consentimento'], 'sem-contacto': ['sem número', 'sem e-mail'], preparado: ['preparado'] }[q.get('resultado')];
         if (q.get('origem')) { where.push("COALESCE(h.origem,'manual') = ?"); params.push(q.get('origem')); }
@@ -1669,6 +1689,7 @@ async function api(req, res, url) {
           falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
         copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
         cheques: CHEQUE.painel(),
+        segredos: D.estadoSegredos(), // palavra-passe do SMTP e token de SMS: cifrados? (nunca os valores)
         saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
         mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, automaticos: COM.AUTOMATISMOS.filter(k => c[k + '_auto'] === '1').length, url_publica: !!COM.baseUrl(baseDe(req)), cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
         utilizadores: { ativos: n('SELECT COUNT(*) n FROM users WHERE ativo=1'), por_mudar_pw: n('SELECT COUNT(*) n FROM users WHERE ativo=1 AND trocar_pw=1'),
@@ -1690,7 +1711,7 @@ async function api(req, res, url) {
     case 'fiscal': // faturação certificada: só administradores
       requireAdmin(user);
       if (m === 'POST' && r1 === 'formacao') { // modo de formação: só nesta sessão
-        run('UPDATE sessions SET formacao=? WHERE token=?', body.ativo ? 1 : 0, parseCookies(req).sid);
+        run('UPDATE sessions SET formacao=? WHERE token=?', body.ativo ? 1 : 0, sidDe(req));
         D.log(user.id, 'modo de formação', body.ativo ? 'ligado' : 'desligado');
         return { formacao: !!body.ativo };
       }

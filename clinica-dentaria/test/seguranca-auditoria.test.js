@@ -15,6 +15,10 @@ process.env.TRUST_PROXY = '1'; // o endereço de quem pede vem do proxy (X-Forwa
 process.env.PORTAL_ATRASO_MS = '150'; // o atraso mínimo comum de «recuperar» (em produção 1,2 a 2 s)
 const { server } = require('../server');
 const D = require('../db');
+const PORTAL = require('../portal');
+const COM = require('../comunicacao');
+const http = require('node:http');
+const crypto = require('node:crypto');
 
 let base, smtp, smtpAtraso = 0, seq = 0;
 const mails = [], sess = {};
@@ -79,7 +83,7 @@ before(async () => {
   MED2 = (await ok('POST', 't/medicos', { nome: 'Dr. Segundo', especialidade_id: esp })).id;
   await utilizador('med1', 'medico', MED1); await utilizador('rec1', 'rececao'); await utilizador('ass1', 'assistente');
 });
-after(() => { mock.timers.reset(); server.close(); smtp.close(); try { D.db.close(); } catch { /* já fechada */ } fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => { mock.timers.reset(); server.close(); smtp.close(); smsFalso?.close(); try { D.db.close(); } catch { /* já fechada */ } fs.rmSync(dir, { recursive: true, force: true }); });
 
 // ---------- Área do paciente: enumeração de contas ----------
 test('recuperar: com um servidor de e-mail lento a resposta demora o mesmo com e sem conta (e a ligação chega na mesma)', async () => {
@@ -243,4 +247,155 @@ test('cabeçalhos de base em todas as respostas da aplicação interna', async (
   }
   const p = await portal('GET', ''); // a Área do paciente mantém os seus, mais apertados
   assert.equal(p.headers.get('x-frame-options'), 'DENY'); assert.equal(p.headers.get('referrer-policy'), 'no-referrer');
+});
+
+// =====================================================================================================================================
+// Segunda ronda
+// =====================================================================================================================================
+// servidor HTTP falso para a API de SMS: guarda o que recebe e responde o que `smsResposta` disser
+const smsRecebidos = [];
+let smsFalso, smsResposta = { status: 201, corpo: '{"messageId":1}' };
+const comSms = async () => {
+  if (!smsFalso) {
+    smsFalso = http.createServer((req, res) => { let b = ''; req.on('data', c => { b += c; }); req.on('end', () => { smsRecebidos.push({ headers: req.headers, corpo: b }); res.writeHead(smsResposta.status, { 'Content-Type': 'application/json', ...smsResposta.headers }).end(smsResposta.corpo); }); });
+    await new Promise(r => smsFalso.listen(0, '127.0.0.1', r));
+  }
+  await ok('PUT', 'config', { sms_fornecedor: 'http', sms_url: `http://127.0.0.1:${smsFalso.address().port}/sms`, sms_metodo: 'POST', sms_auth_header: 'api-key', sms_token: 'chave-de-teste-123', sms_remetente: 'Clinica',
+    sms_corpo: '{"sender":"{remetente}","recipient":"{numero}","content":"{texto}"}' });
+};
+
+test('sessões internas: na base de dados e na cópia de segurança não fica nenhum token utilizável', async () => {
+  const token = sess.admin.split('=')[1];
+  assert.equal(D.get('SELECT COUNT(*) n FROM sessions WHERE token=?', token).n, 0, 'o token do cookie não está na tabela');
+  assert.equal(D.get('SELECT COUNT(*) n FROM sessions WHERE token=?', crypto.createHash('sha256').update(token).digest('hex')).n, 1, 'está o resumo SHA-256');
+  const r = await fetch(base + '/api/backup', { headers: { Cookie: sess.admin } }), zip = Buffer.from(await r.arrayBuffer());
+  assert.equal(r.status, 200);
+  assert.ok(!zip.includes(token)); assert.ok(!zip.includes('INSERT INTO sessions'), 'as sessões não vão na cópia');
+  assert.ok(zip.includes('INSERT INTO users'), 'o resto vai');
+  // e continua a funcionar: sair, mudar o modo de formação
+  await ok('POST', 'login', { login: 'admin', password: 'segredo-de-teste' }, 'outro');
+  await ok('POST', 'logout', {}, 'outro'); assert.equal((await api('GET', 'me', null, 'outro')).status, 401);
+  assert.equal((await ok('GET', 'me')).login, 'admin');
+});
+
+test('palavra-passe do SMTP e token de SMS: cifrados na base de dados e na cópia, nunca devolvidos, e o envio continua a usá-los', async () => {
+  await comSms(); await ok('PUT', 'config', { smtp_password: 'palavra-passe-smtp-de-teste' });
+  try {
+    const gravado = k => D.get('SELECT valor FROM config WHERE chave=?', k).valor;
+    for (const k of ['sms_token', 'smtp_password']) assert.match(gravado(k), /^cif1:[\w-]{40,}$/, k);
+    assert.notEqual(gravado('sms_token'), gravado('smtp_password'));
+    for (const quem of ['admin', 'rec1']) assert.doesNotMatch(JSON.stringify([await ok('GET', 'config', null, quem), await ok('GET', 'lookups', null, quem)]), /chave-de-teste-123|palavra-passe-smtp-de-teste|cif1:/, quem);
+    assert.equal((await ok('GET', 'config')).sms_token, '••••••••');
+    const zip = Buffer.from(await (await fetch(base + '/api/backup', { headers: { Cookie: sess.admin } })).arrayBuffer());
+    assert.ok(!zip.includes('chave-de-teste-123') && !zip.includes('palavra-passe-smtp-de-teste'), 'a cópia leva-os cifrados');
+    assert.ok(zip.includes('cif1:'));
+    // o envio decifra: o fornecedor recebe o token verdadeiro
+    const n = smsRecebidos.length;
+    await ok('POST', 'sms/teste', { canal: 'sms', para: '912345678' });
+    assert.equal(smsRecebidos.length, n + 1); assert.equal(smsRecebidos.at(-1).headers['api-key'], 'chave-de-teste-123');
+    // gravar o ecrã com a máscara não estraga o valor; o painel diz que estão cifrados (com a chave do ficheiro local, só legível pelo dono)
+    await ok('PUT', 'config', { sms_token: '••••••••', clinica_nome: 'Clínica de Teste' });
+    assert.equal(D.getConfig().sms_token, 'chave-de-teste-123');
+    assert.deepEqual((await ok('GET', 'admin')).segredos, { cifrados: true, origem: 'ficheiro', em_claro: [], ilegiveis: [] });
+    const f = path.join(dir, 'segredo-app.key'); assert.match(fs.readFileSync(f, 'utf8').trim(), /^[0-9a-f]{64}$/);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+    // um valor cifrado com outra chave (cópia reposta noutra máquina): lê-se vazio, nada rebenta, e o painel pede para o voltar a escrever
+    const outro = gravado('smtp_password');
+    D.run("UPDATE config SET valor=? WHERE chave='sms_token'", outro); // cifrado para outra chave de config: a etiqueta não confere
+    assert.equal(D.getConfig().sms_token, '');
+    assert.deepEqual((await ok('GET', 'admin')).segredos.ilegiveis, ['sms_token']);
+    assert.equal((await api('GET', 'lookups')).status, 200);
+    // um valor antigo, em claro, continua a ler-se (e cifra-se ao gravar)
+    D.run("UPDATE config SET valor='token-antigo-em-claro' WHERE chave='sms_token'");
+    assert.equal(D.getConfig().sms_token, 'token-antigo-em-claro'); assert.deepEqual((await ok('GET', 'admin')).segredos.em_claro, ['sms_token']);
+  } finally { await ok('PUT', 'config', { smtp_password: '', sms_fornecedor: '', sms_token: '' }); }
+});
+
+test('convite para a Área do paciente a partir da ficha: 3 por hora e 10 por dia por ficha; não fecha as sessões abertas', async () => {
+  const A = await paciente(), B = await paciente(), email = D.get('SELECT email FROM pacientes WHERE id=?', A).email; darPw(A);
+  semLimites(); const s = await entrar(email);
+  const n = mails.length;
+  for (let i = 0; i < 3; i++) assert.equal((await api('POST', `pacientes/${A}/portal`, { convite: 1 }, 'rec1')).status, 200, String(i));
+  const r = await api('POST', `pacientes/${A}/portal`, { convite: 1 }, 'rec1');
+  assert.equal(r.status, 429); assert.match(r.body.erro, /3 convites.*última hora/);
+  assert.equal(mails.length, n + 3);
+  assert.equal((await api('POST', `pacientes/${B}/portal`, { convite: 1 }, 'rec1')).status, 200, 'o limite é por ficha');
+  assert.equal((await portal('GET', '/api/perfil', null, { cookie: s })).status, 200, 'a sessão aberta continua');
+  // passada a hora volta a poder; ao 10.º do dia pára
+  D.run("UPDATE portal_codigos SET t = t - ? WHERE paciente_id=? AND finalidade='convite'", 61 * 60e3, A);
+  assert.equal((await api('POST', `pacientes/${A}/portal`, { convite: 1 }, 'rec1')).status, 200);
+  for (let i = 0; i < 6; i++) D.run("INSERT INTO portal_codigos (destino, canal, finalidade, codigo_hash, paciente_id, usado, t) VALUES (?,?,?,?,?,1,?)", email, 'email', 'convite', 'x' + i, A, Date.now() - 2 * 3600e3);
+  const d = await api('POST', `pacientes/${A}/portal`, { convite: 1 }, 'rec1');
+  assert.equal(d.status, 429); assert.match(d.body.erro, /10 convites.*24 horas/);
+});
+
+test('assistente: não anula documentos nem vê mensagens de campanhas; comissão e NIF dos médicos só para o administrador', async () => {
+  const ISE = D.get("SELECT id FROM ivas WHERE codigo='ISE'").id, P = await paciente();
+  await ok('PUT', 't/medicos/' + MED1, { comissao_pct: 35, nif: '503504564', cedula: 'C-1' });
+  const doc = async () => (await ok('POST', 'documentos', { tipo: 'FT', paciente_id: P, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id;
+  const d1 = await doc();
+  const r = await api('POST', `documentos/${d1}/anular`, { motivo: 'engano de teste' }, 'ass1');
+  assert.equal(r.status, 403, JSON.stringify(r.body));
+  assert.equal(D.get('SELECT estado FROM documentos WHERE id=?', d1).estado, 'emitido');
+  assert.equal((await api('POST', `documentos/${d1}/anular`, { motivo: 'engano de teste' }, 'rec1')).status, 200);
+  // histórico de mensagens
+  for (const [origem, texto] of [['campanha', 'Promoção de branqueamento'], [null, 'Mensagem manual'], ['lembrete', 'Lembrete da consulta']])
+    D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, canal, origem) VALUES (?,?,?,agora(),'enviado','sms',?)", P, '910000000', texto, origem);
+  const textos = async quem => (await ok('GET', 'sms/historico', null, quem)).map(h => h.texto);
+  assert.ok((await textos('rec1')).includes('Promoção de branqueamento'));
+  const daAss = await textos('ass1');
+  assert.ok(!daAss.includes('Promoção de branqueamento')); assert.ok(daAss.includes('Mensagem manual') && daAss.includes('Lembrete da consulta'));
+  assert.deepEqual(await ok('GET', 'sms/historico?origem=campanha', null, 'ass1'), []);
+  // médicos nos lookups e no CRUD
+  for (const quem of ['rec1', 'ass1', 'med1']) {
+    for (const md of [(await ok('GET', 'lookups', null, quem)).medicos.find(x => x.id === MED1), await ok('GET', 't/medicos/' + MED1, null, quem), (await ok('GET', 't/medicos', null, quem)).find(x => x.id === MED1)]) {
+      assert.ok(!('comissao_pct' in md) && !('nif' in md), quem); assert.equal(md.nome, 'Dra. Primeira'); assert.equal(md.cedula, 'C-1');
+    }
+  }
+  const adm = (await ok('GET', 'lookups')).medicos.find(x => x.id === MED1);
+  assert.equal(adm.comissao_pct, 35); assert.equal(adm.nif, '503504564');
+});
+
+test('API de SMS e servidor SMTP: num alojamento recusam-se destinos de rede interna; a resposta do destino nunca volta para o ecrã', async () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '[::1]', 'nao-e-ip'])
+    assert.equal(COM.ipInterno(ip), true, ip);
+  for (const ip of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '169.253.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) assert.equal(COM.ipInterno(ip), false, ip);
+  await comSms();
+  try {
+    // local: envia, mas o corpo da resposta do destino (aqui um erro com conteúdo interno) não é devolvido
+    smsResposta = { status: 500, corpo: 'conteudo-interno-do-destino' };
+    let r = await api('POST', 'sms/teste', { canal: 'sms', para: '912345678' });
+    assert.equal(r.status, 502); assert.match(r.body.erro, /HTTP 500/); assert.doesNotMatch(JSON.stringify(r.body), /conteudo-interno/);
+    smsResposta = { status: 302, corpo: '', headers: { Location: `http://127.0.0.1:${smsFalso.address().port}/outro` } };
+    const n0 = smsRecebidos.length; r = await api('POST', 'sms/teste', { canal: 'sms', para: '912345678' });
+    assert.equal(r.status, 502); assert.equal(smsRecebidos.length, n0 + 1, 'o redirecionamento não é seguido');
+    smsResposta = { status: 201, corpo: '{"messageId":1}' };
+    // alojado: nem chega a ligar
+    process.env.VERCEL = '1';
+    for (const host of ['127.0.0.1', 'localhost', '[::1]', '169.254.169.254', '0x7f.0.0.1']) {
+      await ok('PUT', 'config', { sms_url: `http://${host}:${smsFalso.address().port}/sms` });
+      const n = smsRecebidos.length; r = await api('POST', 'sms/teste', { canal: 'sms', para: '912345678' });
+      assert.equal(r.status, 502, host); assert.equal(smsRecebidos.length, n, host + ': o pedido não saiu');
+    }
+    const n = mails.length; r = await api('POST', 'sms/teste', { canal: 'email', para: 'teste@example.com' }); // o SMTP dos testes está em 127.0.0.1
+    assert.equal(r.status, 502); assert.match(r.body.erro, /rede interna/); assert.equal(mails.length, n);
+    await ok('PUT', 'config', { smtp_host: 'localhost' });
+    r = await api('POST', 'sms/teste', { canal: 'email', para: 'teste@example.com' });
+    assert.equal(r.status, 502); assert.match(r.body.erro, /rede interna/);
+    delete process.env.VERCEL;
+    await ok('PUT', 'config', { smtp_host: '127.0.0.1' });
+    assert.equal((await api('POST', 'sms/teste', { canal: 'email', para: 'teste@example.com' })).status, 200, 'numa instalação local o SMTP pode estar na rede da clínica');
+  } finally { delete process.env.VERCEL; await ok('PUT', 'config', { smtp_host: '127.0.0.1', sms_fornecedor: '', sms_token: '' }); }
+});
+
+test('encarregados: a estrutura confere-se dentro da transação que grava (dois pedidos ao mesmo tempo não deixam cadeia nem ciclo)', async () => {
+  const A = await paciente(), B = await paciente(), C = await paciente();
+  // o estado que o outro pedido gravou entre a validação e a escrita deste: B já é dependente de C
+  D.run('UPDATE pacientes SET responsavel_id=? WHERE id=?', C, B);
+  assert.throws(() => PORTAL.conferirCadeia(A, B), /dependente de outra pessoa/); // A → B → C seria uma cadeia
+  assert.throws(() => PORTAL.conferirCadeia(C, A), /encarregado de outros/); // C já é encarregado: não passa a dependente
+  assert.doesNotThrow(() => PORTAL.conferirCadeia(A, C)); assert.doesNotThrow(() => PORTAL.conferirCadeia(A, null));
+  assert.equal((await api('PUT', 't/pacientes/' + A, { responsavel_id: B })).status, 409);
+  assert.equal((await api('POST', 't/pacientes', { nome: 'Novo Dependente', data_nasc: '2016-01-01', responsavel_id: B })).status, 409);
+  await ok('PUT', 't/pacientes/' + A, { responsavel_id: C });
 });

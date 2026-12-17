@@ -27,6 +27,7 @@ function pedido(metodo, caminho, { corpo, ck, ip = '127.0.0.1', tipo = 'applicat
   });
 }
 const entrar = (login, password, opt = {}) => pedido('POST', '/api/login', { corpo: { login, password }, ...opt });
+const sha = t => require('node:crypto').createHash('sha256').update(t).digest('hex'); // a tabela sessions guarda só o resumo do token
 const sid = r => (r.headers['set-cookie'] || [''])[0].split(';')[0];
 let ipN = 10; const novoIp = () => `127.0.${Math.floor(ipN / 250)}.${(ipN++ % 250) + 2}`;
 
@@ -72,15 +73,16 @@ test('variantes do login não autenticam nem contam como outra conta', async () 
 
 test('as falhas ficam na base de dados (valem para todas as instâncias); o sucesso apaga-as e as que expiraram saem com a falha seguinte', async t => {
   mock.timers.enable({ apis: ['Date'], now: Date.now() }); t.after(() => mock.timers.reset());
-  const ip = novoIp(), linhas = () => D.all("SELECT chave, n FROM tentativas_login WHERE chave LIKE '%conta:t8%' OR chave = ? ORDER BY chave", 'ip:' + ip);
+  const ip = novoIp(), linhas = () => D.all("SELECT chave, n FROM tentativas_login WHERE (chave LIKE '%conta:t8%' AND chave NOT LIKE '%|ip:127.0.0.1') OR chave = ? ORDER BY chave", 'ip:' + ip);
   for (let i = 0; i < 2; i++) assert.equal((await entrar('T8', 'errada', { ip })).status, 401);
   assert.deepEqual(linhas(), [{ chave: 'conta:t8', n: 2 }, { chave: `conta:t8|ip:${ip}`, n: 2 }, { chave: 'ip:' + ip, n: 2 }]);
   assert.equal((await entrar('t8', 'palavra-boa-1', { ip })).status, 200);
-  assert.deepEqual(linhas(), []);
+  // o sucesso limpa as falhas deste endereço e deste posto e regista o endereço como conhecido; as da conta (de qualquer endereço) ficam até expirarem
+  assert.deepEqual(linhas(), [{ chave: 'conta:t8', n: 2 }, { chave: `ok:conta:t8|ip:${ip}`, n: 0 }]);
   assert.equal((await entrar('t8', 'errada', { ip })).status, 401);
   mock.timers.tick(16 * 60e3); // passou a janela: a falha de outro posto limpa estas
   assert.equal((await entrar('ninguem', 'errada', { ip: novoIp() })).status, 401);
-  assert.deepEqual(linhas(), []);
+  assert.deepEqual(linhas(), [{ chave: `ok:conta:t8|ip:${ip}`, n: 0 }], 'o endereço conhecido vale 30 dias');
 });
 
 test('ataque distribuído: muitas falhas na mesma conta a partir de IPs diferentes atrasam a conta', async () => {
@@ -88,13 +90,16 @@ test('ataque distribuído: muitas falhas na mesma conta a partir de IPs diferent
   assert.equal((await entrar('alvo', 'tentativa-41', { ip: novoIp() })).status, 429);
 });
 
-test('por conta: atraso progressivo depois de 3 falhas (maiúsculas/unicode contam como a mesma conta); o sucesso limpa', async t => {
+test('por conta: teto de 30 falhas em 15 min (maiúsculas/unicode contam como a mesma conta); um endereço onde a conta já entrou continua a entrar', async t => {
   mock.timers.enable({ apis: ['Date'], now: Date.now() }); t.after(() => mock.timers.reset());
-  for (const l of ['alvo2', 'ALVO2', ' ａｌｖｏ２ ']) assert.equal((await entrar(l, 'errada', { ip: novoIp() })).status, 401, l);
-  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: novoIp() })).status, 429); // 3 falhas → aguardar 1 s
-  mock.timers.tick(1100);
-  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: novoIp() })).status, 200);
-  for (let i = 0; i < 3; i++) assert.equal((await entrar('alvo2', 'errada', { ip: novoIp() })).status, 401, 'contador recomeça');
+  const conhecido = novoIp();
+  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: conhecido })).status, 200);
+  for (let i = 0; i < 30; i++) { const l = ['alvo2', 'ALVO2', ' ａｌｖｏ２ '][i % 3]; assert.equal((await entrar(l, 'errada', { ip: novoIp() })).status, 401, `${i} ${l}`); }
+  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: novoIp() })).status, 429, 'de um endereço novo, a conta está em pausa');
+  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: conhecido })).status, 200, 'do computador onde já entrou, o dono entra');
+  assert.equal((await entrar('maria', 'palavra-boa-1', { ip: novoIp() })).status, 200, 'as outras contas não são afetadas');
+  mock.timers.tick(15 * 60e3 + 1000);
+  assert.equal((await entrar('alvo2', 'palavra-boa-1', { ip: novoIp() })).status, 200, 'passados 15 min sem mais falhas contadas, levanta');
 });
 
 test('conta+IP: 10 falhas espaçadas no mesmo posto → esse posto fica 15 min bloqueado; outro posto entra com a palavra-passe certa', async t => {
@@ -109,12 +114,16 @@ test('conta+IP: 10 falhas espaçadas no mesmo posto → esse posto fica 15 min b
   assert.equal((await entrar('alvo3', 'palavra-boa-1', { ip: a })).status, 200);
 });
 
-test('por conta (qualquer IP): o atraso progressivo não passa de 5 s', async t => {
-  mock.timers.enable({ apis: ['Date'], now: Date.now() }); t.after(() => mock.timers.reset());
-  for (let i = 0; i < 12; i++) { assert.equal((await entrar('alvo4', 'errada', { ip: novoIp() })).status, 401, String(i)); mock.timers.tick(i < 11 ? 31e3 : 0); }
-  assert.equal((await entrar('alvo4', 'palavra-boa-1', { ip: novoIp() })).status, 429);
-  mock.timers.tick(5100);
-  assert.equal((await entrar('alvo4', 'palavra-boa-1', { ip: novoIp() })).status, 200);
+test('por conta (qualquer IP): já não há atraso — um estranho a falhar de vários endereços não deixa o dono à espera', async () => {
+  for (let i = 0; i < 12; i++) assert.equal((await entrar('alvo4', 'errada', { ip: novoIp() })).status, 401, String(i));
+  assert.equal((await entrar('alvo4', 'palavra-boa-1', { ip: novoIp() })).status, 200); // antes: 429 «Aguarde 5 s», enquanto o estranho continuasse
+});
+
+test('registo de falhas: o texto do campo utilizador só fica no registo se for um utilizador que existe', async () => {
+  await entrar('A-minha-palavra-passe-escrita-no-campo-errado', 'x', { ip: novoIp() }); await entrar('maria', 'errada', { ip: novoIp() });
+  const d = D.all("SELECT detalhe FROM logs WHERE acao='login falhado' ORDER BY id DESC LIMIT 2").map(l => l.detalhe);
+  assert.deepEqual(d, ['maria', 'desconhecido']);
+  assert.equal(D.get("SELECT COUNT(*) n FROM logs WHERE detalhe LIKE '%campo-errado%'").n, 0);
 });
 
 test('mensagens de erro idênticas: utilizador inexistente, palavra-passe errada e utilizador inativo', async () => {
@@ -161,12 +170,12 @@ test('logout invalida a sessão no servidor', async () => {
   const c = sid(await entrar('maria', 'palavra-boa-1', { ip: novoIp() }));
   assert.equal((await pedido('POST', '/api/logout', { ck: c, corpo: {} })).status, 200);
   assert.equal((await pedido('GET', '/api/me', { ck: c })).status, 401);
-  assert.equal(D.get('SELECT COUNT(*) n FROM sessions WHERE token=?', c.slice(4)).n, 0);
+  assert.equal(D.get('SELECT COUNT(*) n FROM sessions WHERE token=?', sha(c.slice(4))).n, 0);
 });
 
 test('a sessão expira ao fim de 12 h (no servidor, não só no cookie)', async () => {
   const c = sid(await entrar('maria', 'palavra-boa-1', { ip: novoIp() }));
-  D.run("UPDATE sessions SET criado_em=agora('-12 hours -1 minute') WHERE token=?", c.slice(4));
+  D.run("UPDATE sessions SET criado_em=agora('-12 hours -1 minute') WHERE token=?", sha(c.slice(4)));
   assert.equal((await pedido('GET', '/api/me', { ck: c })).status, 401);
 });
 

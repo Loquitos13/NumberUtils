@@ -26,7 +26,57 @@ const net = require('node:net');
 const tls = require('node:tls');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const dns = require('node:dns');
+const http = require('node:http');
+const https = require('node:https');
 const D = require('./db');
+
+// ---------- destinos de saída (servidor SMTP e API de SMS, que o administrador escreve na configuração) ----------
+// Num alojamento (VERCEL ou DATABASE_URL) a aplicação corre dentro da rede do fornecedor: um destino interno (loopback, redes privadas,
+// link-local — onde vive o serviço de metadados 169.254.169.254 —, CGNAT, multicast) dava a quem tivesse a conta de administrador um
+// pé nessa rede. O nome resolve-se aqui e é o endereço resolvido que se confere e a que se liga (o `lookup` é o da própria ligação:
+// não há segunda resolução entre conferir e ligar). Numa instalação local não se aplica (o SMTP da clínica pode estar na rede dela).
+const alojado = () => !!(process.env.VERCEL || process.env.DATABASE_URL);
+function ipInterno(ip) {
+  ip = String(ip).toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const m4 = /^(?:::ffff:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (m4) ip = m4[1];
+  if (net.isIPv4(ip)) {
+    const [a, b, c] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 192 && b === 0 && c === 0) || (a === 198 && (b === 18 || b === 19));
+  }
+  if (!net.isIPv6(ip)) return true; // não é um endereço: não se liga
+  const h = parseInt(ip.split(':')[0] || '0', 16);
+  return /^[0:]*[01]?$/.test(ip) /* :: e ::1 */ || /^(::ffff:|64:ff9b::)/.test(ip) /* IPv4 embutido em hexadecimal */ || (h & 0xfe00) === 0xfc00 || (h & 0xffc0) === 0xfe80 || (h & 0xff00) === 0xff00;
+}
+const erroDestino = host => Object.assign(new Error(`Destino não permitido: "${host}" é um endereço de rede interna.`), { code: 'EDESTINO' });
+// para net.connect / tls.connect / http(s).request: resolve e recusa endereços internos
+function lookupPublico(host, opts, cb) {
+  if (typeof opts === 'function') { cb = opts; opts = {}; }
+  dns.lookup(host, { ...opts, all: true }, (e, lista) => {
+    if (e) return cb(e);
+    if (alojado() && lista.some(x => ipInterno(x.address))) return cb(erroDestino(host));
+    return opts.all ? cb(null, lista) : cb(null, lista[0].address, lista[0].family);
+  });
+}
+// um endereço escrito diretamente (sem nome) não passa pelo lookup: confere-se antes de ligar
+function conferirDestino(host) { if (alojado() && net.isIP(String(host).replace(/^\[|\]$/g, '')) && ipInterno(host)) throw erroDestino(host); }
+// pedido HTTP(S) simples para a API de SMS: sem seguir redirecionamentos (um 302 para um endereço interno não é seguido) e só com o estado
+function pedirHttp(url, { method, headers, body }) {
+  let u; try { u = new URL(url); } catch { throw new Error('O URL da API de SMS não é válido'); }
+  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('O URL da API de SMS tem de começar por https://');
+  conferirDestino(u.hostname);
+  return new Promise((res, rej) => {
+    const dados = body == null ? null : Buffer.from(String(body));
+    const r = (u.protocol === 'https:' ? https : http).request(u, { method, headers: { ...headers, ...(dados && { 'Content-Length': dados.length }) }, lookup: lookupPublico, timeout: 20000 }, resp => {
+      resp.resume(); resp.on('end', () => res({ status: resp.statusCode, ok: resp.statusCode >= 200 && resp.statusCode < 300 })); resp.on('error', rej);
+    });
+    r.on('timeout', () => r.destroy(new Error('SMS: tempo de espera esgotado')));
+    r.on('error', rej);
+    r.end(dados || undefined);
+  });
+}
 
 // ---------- SMTP ----------
 function smtpSessao(sock) {
@@ -78,6 +128,7 @@ const EMAIL_RE = /^[^@\s<>"',;]+@[^@\s<>"',;]+\.[^@\s<>"',;]+$/;
 // o erro tal como o administrador o percebe (o texto original do servidor vai sempre no fim)
 function erroSmtp(e, host, port) {
   const c = e.code || '', t = e.message || String(e);
+  if (c === 'EDESTINO') return e;
   const dica = /ENOTFOUND|EAI_AGAIN/.test(c) ? `Servidor "${host}" não encontrado: confirme o nome do servidor SMTP.`
     : c === 'ECONNREFUSED' ? `O servidor ${host} recusou a ligação na porta ${port}: confirme a porta (587 com STARTTLS, 465 com SSL/TLS).`
     : c === 'ETIMEDOUT' || /tempo de espera/.test(t) ? `Sem resposta de ${host}:${port}: a porta pode estar errada ou bloqueada pela rede ou pelo alojamento.`
@@ -100,13 +151,14 @@ async function enviarEmail(cfg, { para, assunto, html, texto, anexos = [], inlin
   const host = String(cfg.smtp_host).trim();
   let sock;
   try {
+    conferirDestino(host);
     sock = await new Promise((res, rej) => {
-      const s = seg === 'ssl' ? tls.connect({ host, port, servername: host }, () => res(s)) : net.connect({ host, port }, () => res(s));
+      const s = seg === 'ssl' ? tls.connect({ host, port, servername: host, lookup: lookupPublico }, () => res(s)) : net.connect({ host, port, lookup: lookupPublico }, () => res(s));
       s.setTimeout(20000, () => { s.destroy(new Error('SMTP: tempo de espera esgotado')); });
       s.once('error', rej);
     });
     let ses = smtpSessao(sock);
-    let r = await ses.ler(); if (r.code !== 220) throw new Error('SMTP: ' + r.text);
+    let r = await ses.ler(); if (r.code !== 220) throw new Error(`SMTP: o servidor não respondeu como um servidor de e-mail (${r.code || 'sem código'})`); // nunca o texto: podia ser outro serviço
     const ehlo = 'EHLO ' + (os.hostname().replace(/[^a-zA-Z0-9.-]/g, '') || 'clinica');
     r = await ses.cmd(ehlo, [250]);
     if (seg === 'starttls') {
@@ -208,11 +260,12 @@ async function enviarSMS(cfg, { para, texto }) {
       body = sub(cfg.sms_corpo, 'json');
       try { JSON.parse(body); headers['Content-Type'] = 'application/json'; } catch { body = sub(cfg.sms_corpo); headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
     }
-    r = await fetch(sub(cfg.sms_url), { method: metodo, headers, body });
+    r = await pedirHttp(sub(cfg.sms_url), { method: metodo, headers, body });
   } else throw new Error('Fornecedor de SMS desconhecido');
-  const txt = await r.text();
-  if (!r.ok) throw new Error(`SMS recusado (${r.status}): ${txt.slice(0, 200)}`);
-  return txt.slice(0, 200);
+  // só o estado: o corpo da resposta (de um URL que o administrador escreve) não volta para o ecrã nem para o histórico
+  if (r.body) await r.body.cancel().catch(() => {});
+  if (!r.ok) throw new Error(`SMS recusado pelo fornecedor (HTTP ${r.status})${r.status === 401 || r.status === 403 ? ': confirme a chave/token' : r.status >= 300 && r.status < 400 ? ': o URL redireciona para outro endereço' : ''}`);
+  return `HTTP ${r.status}`;
 }
 
 function renderModelo(texto, ctx) {
@@ -604,5 +657,5 @@ async function paginaPublica(req, res, url, ip) {
   return pagina(res, 200, cfg, corpo);
 }
 
-module.exports = { enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
+module.exports = { ipInterno, enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
 
