@@ -116,7 +116,7 @@ async function passo(nome, f) {
     return `lookups ${l.headers['x-db-queries']} queries, agenda ${a.headers['x-db-queries']}`;
   });
   await passo('criar paciente numa instância, ler e pesquisar (com acentos) na outra', async () => {
-    const r = await pedir(A, 'POST', '/api/t/pacientes', { nome: 'Zélia Ângelo da Simulação', telemovel: '912345678' }, { origin: 'https://' + HOST });
+    const r = await pedir(A, 'POST', '/api/t/pacientes', { nome: 'Zélia Ângelo da Simulação', telemovel: '912345678', data_nasc: '1980-05-17' }, { origin: 'https://' + HOST });
     assert.equal(r.status, 200, r.txt);
     assert.match((await pedir(B, 'GET', `/api/pacientes/${r.json.id}/resumo`)).txt, /Zélia Ângelo da Simulação/);
     assert.equal((await pedir(B, 'GET', '/api/pacientes?q=' + encodeURIComponent('zélia ÂNGELO'))).json.length, 1);
