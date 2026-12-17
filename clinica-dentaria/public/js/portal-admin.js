@@ -38,23 +38,22 @@ async function portalSection(body, admin) {
   const c = L().config, lk = L(), canal = !!(c.smtp_host && c.smtp_de);
   const base = (c.url_publica || location.origin).replace(/\/+$/, '');
   const marcas = (lista, rotulo) => lista.filter(x => x.ativo).map(x => `<label class="check" style="display:flex"><input type="checkbox" data-id="${x.id}" ${x.portal ? 'checked' : ''} ${admin ? '' : 'disabled'}> ${esc(rotulo(x))}</label>`).join('') || '<div class="muted">Nenhum registo ativo</div>';
-  body.innerHTML = `<form class="form-grid" id="cf-portal" onsubmit="return false">
+  body.innerHTML = `<form class="form-grid" id="cf-portal">
     <div class="s4"><h2 class="h-card">Área do paciente</h2>
-      <p class="small muted" style="margin:0 0 6px">Página própria onde o paciente entra com o e-mail da ficha e uma palavra-passe que ele escolhe (recebe por e-mail a ligação para a definir; a receção também a envia a partir da ficha). Vê as suas consultas e faturas, marca consultas e mantém os seus dados; o encarregado vê também os dependentes ligados a ele na ficha.
-      Endereço: <a href="${esc(base)}/portal" target="_blank" rel="noopener">${esc(base)}/portal</a> · variável dos modelos de mensagem: <code>{link_area}</code>.</p>
-      ${canal ? '' : '<div class="alert danger">Falta configurar o e-mail (Configuração › E-mail e SMS): sem ele não há como enviar a ligação para definir a palavra-passe e a Área do paciente fica fechada.</div>'}</div>
+      <p class="small muted" style="margin:0 0 6px">O paciente entra com o e-mail da ficha e uma palavra-passe que ele escolhe; vê consultas e faturas, marca consultas e mantém os seus dados. O encarregado vê também os dependentes.
+      Endereço: <a href="${esc(base)}/portal" target="_blank" rel="noopener">${esc(base)}/portal</a> <span class="nowrap">· nos modelos de mensagem: <code>{link_area}</code></span></p>
+      ${canal ? '' : '<div class="alert danger">Falta configurar o e-mail: sem ele não se envia a ligação para o paciente escolher a palavra-passe, e a Área do paciente fica fechada. <a href="#/config/mensagens">Configurar o e-mail</a></div>'}</div>
     <div class="s4">${chk('portal_ativo', c.portal_ativo === '1', 'Área do paciente ligada')}</div>
     ${fld('Marcação de consultas', sel('portal_modo', optsArr([['pedido', 'Por pedido: o paciente diz quando prefere e a receção marca'], ['direta', 'Direta: o paciente escolhe o dia e a hora entre as vagas livres']], c.portal_modo === 'direta' ? 'direta' : 'pedido')), 's4')}
     ${fld('Antecedência mínima (horas)', inp('portal_antecedencia_h', c.portal_antecedencia_h || 24, 'type="number" min="0" max="720"'))}
     ${fld('Marcar até (dias)', inp('portal_max_dias', c.portal_max_dias || 60, 'type="number" min="1" max="365"'))}
     ${fld('Máx. de marcações futuras por paciente', inp('portal_max_futuras', c.portal_max_futuras || 2, 'type="number" min="1" max="10"'), 's2')}
-    <div class="s4 small muted">A marcação direta respeita o horário da clínica, os feriados, os bloqueios, os gabinetes e as marcações existentes; na agenda fica com a indicação «Pelo paciente».
-      Os pedidos aparecem no Comercial › Hoje.</div>
+    <div class="s4 small muted">A marcação direta só oferece vagas livres (horário, feriados, bloqueios e gabinetes) e fica na agenda como «Pelo paciente». Os pedidos aparecem em <a href="#/comercial">Comercial › Hoje</a>.</div>
     <div class="s4 row"><div class="spacer"></div><button class="primary" id="cf-portal-g" ${admin ? '' : 'disabled'}>Guardar</button></div>
   </form>
   <div class="grid g2" style="margin-top:14px">
-    <div id="cf-portal-s"><h2 class="h-card">Tratamentos que o paciente pode marcar</h2><div class="small muted" style="margin-bottom:6px">Por omissão, nenhum.</div>${marcas(lk.servicos, s => `${s.nome} (${s.duracao_min || 30} min)`)}</div>
-    <div id="cf-portal-e"><h2 class="h-card">Seguros que o paciente pode indicar</h2><div class="small muted" style="margin-bottom:6px">O que o paciente indicar fica por validar na ficha; não altera descontos nem comparticipações.</div>${marcas(lk.entidades, e => e.nome)}</div>
+    <div id="cf-portal-s"><h2 class="h-card">Tratamentos que o paciente pode marcar <span class="badge ${lk.servicos.some(s => s.ativo && s.portal) ? '' : 'danger'}">${lk.servicos.filter(s => s.ativo && s.portal).length} de ${lk.servicos.filter(s => s.ativo).length}</span></h2><div class="small muted" style="margin-bottom:6px">Fica guardado ao marcar. Sem nenhum, o paciente não consegue marcar.</div><div class="cf-marcas">${marcas(lk.servicos, s => `${s.nome} (${s.duracao_min || 30} min)`)}</div></div>
+    <div id="cf-portal-e"><h2 class="h-card">Seguros que o paciente pode indicar</h2><div class="small muted" style="margin-bottom:6px">Fica guardado ao marcar. O que o paciente indicar fica por validar na ficha; não mexe em descontos.</div><div class="cf-marcas">${marcas(lk.entidades, e => e.nome)}</div></div>
   </div>`;
   $('#cf-portal-g').onclick = () => act(async () => {
     const f = readForm($('#cf-portal'));

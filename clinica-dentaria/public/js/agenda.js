@@ -49,6 +49,9 @@ route('agenda', async (view, params) => {
         <button id="ag-vagas">Procurar vaga</button>
         <button id="ag-sms">Lembretes</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
+          <button role="menuitem" class="ag-tel" data-clica="ag-vagas">Procurar vaga</button>
+          <button role="menuitem" class="ag-tel" data-clica="ag-sms" id="ag-sms-m">Lembretes</button>
+          <button role="menuitem" class="ag-tel" data-clica="ag-compacto">Linhas compactas</button>
           <button role="menuitem" id="ag-bloq" title="Férias, congressos, ausências">Bloquear agenda…</button>
           <button role="menuitem" id="ag-print">Imprimir agenda</button></div></details>
       </div>
@@ -71,6 +74,8 @@ route('agenda', async (view, params) => {
   GET('espera').then(l => { const b = $('#ag-esp-n'); if (b) b.textContent = l.length; });
   $('#ag-sms', view).onclick = lembretesDia;
   $('#ag-print', view).onclick = imprimirAgenda;
+  // telemóvel: as ações secundárias da barra estão no "Mais" (os botões de origem ficam escondidos por CSS)
+  $$('[data-clica]', view).forEach(b => b.onclick = () => $('#' + b.dataset.clica, view).click());
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
 
   // filtros
@@ -126,14 +131,17 @@ async function drawAgenda() {
   const diasAbertos = (cfg.agenda_dias || '1,2,3,4,5').split(',').map(Number);
   const meds = ativos(L().medicos);
   let cols = [], de = AG.date, ate = AG.date;
-  const sms = $('#ag-sms'); if (sms) sms.textContent = 'Lembretes para ' + fmtDate(diaLembretes()).slice(0, 5);
+  const sms = $('#ag-sms'); if (sms) { sms.textContent = 'Lembretes para ' + fmtDate(diaLembretes()).slice(0, 5); const m = $('#ag-sms-m'); if (m) m.textContent = sms.textContent; }
   $('#ag-title').title = '';
+  // telemóvel: a data cabe ao lado das setas em forma curta (o texto completo continua a ser o do título, para leitores de ecrã)
+  $('#ag-title').dataset.curto = `${DIAS_C[new Date(AG.date + 'T12:00:00').getDay()]}, ${fmtDate(AG.date).slice(0, 5)}`;
 
   if (AG.mode === 'semana') {
     de = weekStart(AG.date); ate = addDays(de, 6);
     const dm = d => fmtDate(d).slice(0, 5);
     $('#ag-title').textContent = `${de.slice(5, 7) === ate.slice(5, 7) ? de.slice(8) : dm(de)}–${dm(ate)} · ${byId(meds, AG.medicoSemana)?.nome || ''}`;
     $('#ag-title').title = `Semana de ${fmtDate(de)} a ${fmtDate(ate)}`;
+    $('#ag-title').dataset.curto = `${dm(de)}–${dm(ate)}`;
     for (let i = 0; i < 7; i++) {
       const iso = addDays(de, i); const dow = new Date(iso + 'T12:00:00').getDay();
       if (!diasAbertos.includes(dow) && i >= 5) continue;
@@ -441,7 +449,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (hol && !await confirmDlg(`${fmtDate(ini)} é feriado (${hol}). Marcar mesmo assim?`, 'Marcar mesmo assim')) return;
   }
   const rapido = m ? estadoRapido(m, { consulta: false }) : '';
-  const body = `<form class="form-grid" onsubmit="return false">
+  const body = `<form class="form-grid">
     ${rapido.includes('data-est') ? `<div class="s4 row" id="mk-rapido" style="margin-bottom:4px"><span class="muted small">Chegada:</span> ${rapido}</div>` : ''}
     ${m && cobrancaChip(m) ? `<div class="s4" style="margin-bottom:4px"><span class="muted small">Cobrança:</span>${cobrancaChip(m)}</div>` : ''}
     ${m ? `<div class="s4">${pacField('paciente_id', m.paciente_id, m.paciente_nome, 'Paciente', true)}</div>` : `<div class="s3">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
@@ -523,7 +531,7 @@ function refreshCurrent() { if (['agenda', 'inicio', 'paciente', 'listagens'].in
 function procurarVaga(preset = {}) {
   const lk = L(); const meds = ativos(lk.medicos); const cfg = lk.config;
   const diasAb = (cfg.agenda_dias || '1,2,3,4,5').split(',');
-  modal({ title: 'Pesquisa de vagas', size: 'lg', semAlteracoes: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Pesquisa de vagas', size: 'lg', semAlteracoes: true, body: `<form class="form-grid">
       ${fld('Médico', sel('medico_id', opts(meds, preset.medico_id || (AG.medicos && [...AG.medicos][0]))), 's2')}
       ${fld('2.º médico (opcional — ambos livres)', sel('medico2_id', opts(meds, null, { empty: '—' })), 's2')}
       ${fld('Duração (min)', inp('duracao', preset.duracao || 30, 'type="number" step="5" min="5"'))}${fld('A partir de', inp('de', isoDate(), 'type="date"'))}
@@ -570,7 +578,7 @@ function editBloqueio(b, { date, medico_id } = {}) {
     toast('Agenda bloqueada'); refreshCurrent();
   } });
   const diaTodo = fmtTime(b.inicio) === '00:00' && fmtTime(b.fim) === '23:59';
-  modal({ title: isNew ? 'Bloquear agenda' : 'Bloqueio da agenda', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: isNew ? 'Bloquear agenda' : 'Bloqueio da agenda', body: `<form class="form-grid">
     ${fld('Médico', sel('medico_id', opts(lk.medicos, b.medico_id, { empty: 'Todos (clínica fechada)', only: x => x.ativo })), 's2')}
     ${fld('Tipo', sel('tipo', optsArr(tipos, b.tipo)), 's2')}
     ${fld('De', inp('d1', b.inicio.slice(0, 10), 'type="date"'))}${fld('Hora', inp('h1', diaTodo ? '09:00' : fmtTime(b.inicio), 'type="time"'))}
@@ -614,7 +622,7 @@ function editEspera(r, paciente) {
     isNew ? await POST('t/lista_espera', f) : await PUT('t/lista_espera/' + r.id, f);
     toast('Lista de espera atualizada'); refreshCurrent();
   } });
-  modal({ title: isNew ? 'Adicionar à lista de espera' : 'Lista de espera', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: isNew ? 'Adicionar à lista de espera' : 'Lista de espera', body: `<form class="form-grid">
     <div class="s4">${pacField('paciente_id', r.paciente_id, r.paciente_nome, 'Paciente', true)}</div>
     ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: 'Qualquer', only: x => x.ativo })), 's2')}
     ${fld('Serviço', sel('servico_id', opts(lk.servicos, r.servico_id, { empty: '—', only: x => x.ativo })), 's2')}
@@ -636,7 +644,7 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
   const modelos = ativos(L().sms_modelos);
   const est = await GET('sms/estado').catch(() => ({ email: false, sms: false }));
   const mdef = modelos.find(m => m.nome === modeloNome) || modelos[0];
-  modal({ title: titulo, size: 'lg', semAlteracoes: true, semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: titulo, size: 'lg', semAlteracoes: true, semCtrlS: true, body: `<form class="form-grid">
       ${fld('Modelo', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')}${chk('c_email', 0, 'E-mail')}</div></div>
       <div class="s4 small muted">${est.sms ? 'SMS: envio automático ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas para copiar ou abrir no telemóvel.'}

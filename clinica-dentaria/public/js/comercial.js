@@ -123,7 +123,7 @@ async function cmAcao(i, acao) {
 
 function cmAdiar(i) {
   const quando = [[1, 'Amanhã'], [3, '3 dias'], [7, '1 semana'], [30, '1 mês']];
-  modal({ title: `Adiar — ${i.nome}`, size: 'sm', semCtrlS: true, body: `<form onsubmit="return false"><p class="muted">${esc(i.motivo)}. Volta a aparecer na lista no dia escolhido.</p>
+  modal({ title: `Adiar — ${i.nome}`, size: 'sm', semCtrlS: true, body: `<form><p class="muted">${esc(i.motivo)}. Volta a aparecer na lista no dia escolhido.</p>
     <div class="row" style="margin-bottom:8px">${quando.map(([n, l]) => `<button type="button" class="sm" data-d="${n}">${l}</button>`).join('')}</div>
     ${fld('Adiar para', inp('ate', addDays(isoDate(), 1), `type="date" min="${addDays(isoDate(), 1)}" required`))}${fld('Nota (opcional)', inp('nota', ''))}</form>`,
   onOpen: c => $$('[data-d]', c.body).forEach(b => b.onclick = () => { $('[name=ate]', c.body).value = addDays(isoDate(), Number(b.dataset.d)); }),
@@ -136,7 +136,7 @@ function cmAdiar(i) {
 
 // ---------- registar um contacto com a pessoa (chamada, SMS, e-mail, presencial, nota) ----------
 function cmRegistar({ contacto_id, paciente_id, nome, chave, titulo, tipo = 'chamada' }, onDone = cmRefresh) {
-  modal({ title: `${tipo === 'nota' ? 'Nota' : 'Registar contacto'} — ${nome}`, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: `${tipo === 'nota' ? 'Nota' : 'Registar contacto'} — ${nome}`, body: `<form class="form-grid">
       ${fld('Tipo', sel('tipo', optsArr(Object.entries(CM_TIPOS), tipo)), 's2')}
       <div class="s2" data-so="contacto">${fld('Quem contactou', sel('direcao', optsArr([['saida', 'Nós'], ['entrada', 'A pessoa']], 'saida')))}</div>
       <div class="s4" data-so="chamada"><label class="f">Resultado</label><div class="cm-seg" role="radiogroup" aria-label="Resultado">${CM_RESULTADOS.map((x, n) => `<label><input type="radio" name="resultado" value="${x}" ${n ? '' : 'checked'}><span>${x}</span></label>`).join('')}</div></div>
@@ -238,7 +238,7 @@ async function cmContacto(id, prefill = {}) {
   const c = id ? await GET('comercial/contactos/' + id) : { origens: await GET('comercial/origens'), estado: 'novo', responsavel_id: App.user.id, ...prefill };
   const origens = [...new Set([...(c.origens || []), c.origem].filter(Boolean))];
   const aberto = ['novo', 'contactado', 'agendado'].includes(c.estado);
-  const body = `<form class="form-grid" onsubmit="return false">
+  const body = `<form class="form-grid">
     ${fld('Nome *', inp('nome', c.nome, 'required autocomplete="off"'), 's2')}${fld('Telemóvel', inp('telemovel', c.telemovel, 'type="tel" autocomplete="off"'))}${fld('E-mail', inp('email', c.email, 'type="email" autocomplete="off"'))}
     ${fld('Interesse', inp('interesse', c.interesse, 'list="cm-dl-int" placeholder="ex.: implantes, aparelho, branqueamento"'), 's2')}
     ${fld('Como chegou', sel('origem', `<option value="">—</option>${optsArr(origens, c.origem)}`))}
@@ -309,7 +309,7 @@ async function cmMarcarContacto(c) {
     }
     if (r.falta === 'data_nasc') { // ficha nova: a data de nascimento é obrigatória
       const nasc = await new Promise(res => modal({ title: 'Data de nascimento', size: 'sm', semCtrlS: true, onClose: () => res(null),
-        body: `<form class="form-grid" onsubmit="return false">${fld(`Data de nascimento de ${esc(c.nome)} *`, inp('data_nasc', '', `type="date" required max="${isoDate()}"`), 's4')}</form><p class="small muted">É obrigatória ao criar a ficha de paciente.</p>`,
+        body: `<form class="form-grid">${fld(`Data de nascimento de ${esc(c.nome)} *`, inp('data_nasc', '', `type="date" required max="${isoDate()}"`), 's4')}</form><p class="small muted">É obrigatória ao criar a ficha de paciente.</p>`,
         buttons: [{ label: 'Cancelar', onClick: () => res(null) }, { label: 'Criar ficha', cls: 'primary', onClick: ctx => { const v = $('[name=data_nasc]', ctx.body).value; if (!v) throw new Error('Indique a data de nascimento'); res(v); } }] }));
       if (!nasc) return;
       r = await POST(`comercial/contactos/${c.id}/paciente`, { ...extra, data_nasc: nasc });
@@ -369,7 +369,7 @@ async function cmNovaCampanha(preset) {
   const mdef = modelos.find(m => m.nome === (p?.[3] || 'Revisão anual')) || modelos[0];
   const hoje = new Date(), fora = new Set(); // fora: pessoas desmarcadas à mão na lista ("p12", "c3")
   let prev = null;
-  modal({ title: 'Nova campanha', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Nova campanha', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
       <div class="s4"><label class="f">1. A quem</label><div class="cm-seg" role="radiogroup" aria-label="Público">
         <label><input type="radio" name="publico" value="pacientes" ${s0.publico === 'contactos' ? '' : 'checked'}><span>Pacientes</span></label>
         <label><input type="radio" name="publico" value="contactos" ${s0.publico === 'contactos' ? 'checked' : ''}><span>Contactos do funil</span></label></div></div>

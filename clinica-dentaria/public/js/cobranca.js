@@ -85,7 +85,7 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       <select id="cb-mot-${g}${i}" data-mot="${g}${i}" style="width:auto">${optsArr(COB_MOTIVOS, l._mot)}</select>
       <span class="field grow" style="margin:0"><input data-txt="${g}${i}" value="${esc(l._txt)}" maxlength="60" placeholder="Nota curta (obrigatória em «Outro»)" aria-label="Nota da oferta: ${esc(l.descricao)}"></span></div></td></tr>`;
   const vOutros = r2(c.outros.reduce((a, l) => a + l.total, 0));
-  const body = `<form id="cb" onsubmit="return false" novalidate>
+  const body = `<form id="cb" novalidate>
     <p class="muted small" style="margin:0 0 8px">${mid ? fmtDT(c.marcacao.inicio) : `${fmtDate(c.marcacao.inicio)} · atos registados na ficha`}${c.marcacao.medico_nome ? ' · ' + esc(c.marcacao.medico_nome) : ''}${c.marcacao.servico_nome ? ' · ' + esc(c.marcacao.servico_nome) : ''}${p.entidade_nome ? ` · ${esc(p.entidade_nome)}${p.entidade_desconto || p.entidade_comparticipacao ? ` (${[p.entidade_desconto && `desconto ${num(p.entidade_desconto)} %`, p.entidade_comparticipacao && `comparticipação ${num(p.entidade_comparticipacao)} %`].filter(Boolean).join(' · ')})` : ''}` : ''}</p>
     ${c.linhas.length || c.outros.length ? `<div class="tbl-wrap"><table class="t"><caption class="sr-only">Atos a cobrar</caption>
       <thead><tr><th>Ato</th><th>Dente</th><th class="right">Preço de tabela</th><th class="right">Desc.</th><th class="right">Total</th><th>Oferta</th></tr></thead>
@@ -258,7 +258,7 @@ function cobResultado(r, p, onDone) {
 
 // ---------- adiantamento: dinheiro recebido sem ato feito → fatura-recibo de adiantamento (substitui o "recibo por conta") ----------
 function receberAdiantamento({ paciente, onDone = refreshCurrent } = {}) {
-  modal({ title: 'Receber adiantamento', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Receber adiantamento', semCtrlS: true, body: `<form class="form-grid">
       <div class="s4">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
       ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0.01" ${paciente ? 'autofocus' : ''}`), 's2')}
       ${fld('Meio de pagamento', sel('metodo', optsArr(cobMeios().flat())), 's2')}

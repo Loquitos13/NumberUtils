@@ -29,7 +29,7 @@ route('inicio', async (view) => {
           ...(medico ? [] : [{ h: 'Médico', cls: 'f-sub', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]),
           { h: 'Estado', cls: 'f-est', f: estadoBadge },
           { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: medico ? 'Hoje não tem consultas marcadas.' : 'Hoje não há consultas marcadas.', caption: 'Consultas de hoje' })}</div>
-        ${meus.length ? '' : '<div class="row" style="justify-content:center;margin-top:8px"><button onclick="novaMarcacao()">Nova marcação</button></div>'}</div>
+        ${meus.length ? '' : '<div class="row" style="justify-content:center;margin-top:8px"><button data-acao="nova-marcacao">Nova marcação</button></div>'}</div>
       <div>
         ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger">${d.pedidos_desmarcacao.length}</span></h3><a class="lnk" href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
           <ul class="od-hist">${d.pedidos_desmarcacao.slice(0, 5).map(x => `<li><span class="grow"><a href="#" data-marc="${x.id}">${esc(x.paciente_nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span><br>
@@ -43,10 +43,10 @@ route('inicio', async (view) => {
         ${d.aniversarios.length ? `<div class="card" id="in-aniv"><div class="row between"><h3>Fazem anos hoje</h3><a class="lnk" href="${anivHref}">Dar os parabéns</a></div>
           ${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('')}</div>` : ''}
         <div class="card" id="in-atalhos"><h3>Balcão</h3><div class="row">
-          <button onclick="emitirRecibo({onDone: () => render()})">Receber pagamento</button><button onclick="emitirDocumento({onDone: () => render()})">Novo documento</button>
+          <button data-acao="receber-pagamento">Receber pagamento</button><button data-acao="novo-documento">Novo documento</button>
           <details class="mais"><summary class="btn" aria-label="Mais atalhos">Mais ⋯</summary><div class="mais-menu" role="menu">
-            <button role="menuitem" onclick="receberAdiantamento()">Receber adiantamento</button><button role="menuitem" onclick="editOrcamento(null, {})">Novo orçamento</button>
-            ${podeComercial() ? '<button role="menuitem" onclick="cmContacto(null)">Novo contacto</button>' : ''}</div></details></div></div>
+            <button role="menuitem" data-acao="receber-adiantamento">Receber adiantamento</button><button role="menuitem" data-acao="novo-orcamento">Novo orçamento</button>
+            ${podeComercial() ? '<button role="menuitem" data-acao="novo-contacto">Novo contacto</button>' : ''}</div></details></div></div>
       </div></div>`;
   bindEstadoRapido(view, render);
   $$('[data-marc]', view).forEach(a => a.onclick = e => { e.preventDefault(); openMarcacao({ id: Number(a.dataset.marc) }); });
@@ -93,7 +93,7 @@ function editProtese(r, paciente) {
   };
   if (r.id && next) buttons.push({ label: '' + next[1], onClick: c => save(c, { fase: next[0], [next[2]]: isoDate() }) });
   buttons.push({ label: 'Guardar', cls: 'primary', onClick: c => save(c) });
-  modal({ title: r.id ? 'Trabalho de prótese' : 'Novo trabalho de prótese', size: 'lg', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: r.id ? 'Trabalho de prótese' : 'Novo trabalho de prótese', size: 'lg', body: `<form class="form-grid">
     <div class="s2">${pacField('paciente_id', r.paciente_id, r.paciente_nome, 'Paciente', true)}</div>
     ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: '—', only: x => x.ativo })))}${fld('Laboratório', sel('laboratorio_id', opts(lk.laboratorios, r.laboratorio_id, { empty: '—', only: x => x.ativo })))}
     ${fld('Tipo', sel('tipo', optsArr(TIPOS_PROT, r.tipo)))}${fld('Dentes', inp('dentes', r.dentes))}${fld('Cor', inp('cor', r.cor, 'placeholder="ex.: A2"'))}${fld('Referência lab.', inp('referencia', r.referencia))}
@@ -169,7 +169,7 @@ async function verLotes(p) {
 }
 async function movimentoStock(tipo, produto) {
   const lk = L(); const prods = await GET('t/produtos?ativo=1');
-  modal({ title: tipo === 'entrada' ? 'Entrada de stock' : 'Saída / consumo de stock', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: tipo === 'entrada' ? 'Entrada de stock' : 'Saída / consumo de stock', body: `<form class="form-grid">
     ${fld('Produto', sel('produto_id', opts(prods, produto?.id, { label: p => `${p.nome}${p.codigo ? ' (' + p.codigo + ')' : ''}` })), 's4')}
     ${fld('Tipo', sel('tipo', optsArr(tipo === 'entrada' ? [['entrada', 'Entrada (compra)'], ['ajuste+', 'Ajuste de inventário (+)']] : [['saida', 'Saída / consumo'], ['ajuste-', 'Ajuste de inventário (−)']])))}
     ${fld('Armazém', sel('armazem_id', opts(ativos(lk.armazens), lk.armazens[0]?.id)))}${fld('Quantidade *', inp('qtd', 1, 'type="number" step="any" min="0" required'))}${fld('Data', inp('data', isoDate(), 'type="date"'))}
@@ -181,7 +181,7 @@ async function movimentoStock(tipo, produto) {
 }
 async function transferirStock() {
   const lk = L(); const prods = await GET('t/produtos?ativo=1'); const arms = ativos(lk.armazens);
-  modal({ title: 'Transferência entre armazéns', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Transferência entre armazéns', body: `<form class="form-grid">
     ${fld('Produto', sel('produto_id', opts(prods)), 's4')}${fld('De', sel('de', opts(arms, arms[0]?.id)), 's2')}${fld('Para', sel('para', opts(arms, arms[1]?.id)), 's2')}
     ${fld('Quantidade *', inp('qtd', 1, 'type="number" step="any" required'))}${fld('Lote', inp('lote', ''))}${fld('Validade', inp('validade', '', 'type="date"'))}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Transferir', cls: 'primary', onClick: async c => {
@@ -191,7 +191,7 @@ async function transferirStock() {
 }
 function editProduto(p) {
   p = p || { unidade: 'un', ativo: 1 };
-  modal({ title: p.id ? 'Editar produto' : 'Novo produto', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: p.id ? 'Editar produto' : 'Novo produto', body: `<form class="form-grid">
     ${fld('Código', inp('codigo', p.codigo))}${fld('Nome', inp('nome', p.nome), 's3')}${fld('Família', inp('familia', p.familia, 'list="fam-list"'))}${fld('Unidade', inp('unidade', p.unidade))}
     ${fld('Stock mínimo', inp('stock_min', p.stock_min ?? 0, 'type="number" step="any"'))}${fld('Stock ideal', inp('stock_ideal', p.stock_ideal ?? 0, 'type="number" step="any"'))}
     ${fld('Preço de custo', inp('preco_custo', p.preco_custo ?? 0, 'type="number" step="0.01"'))}${fld('Fornecedor', inp('fornecedor', p.fornecedor), 's3')}

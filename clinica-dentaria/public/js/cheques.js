@@ -67,7 +67,7 @@ async function chequeFaturar(c, redo, extra = {}) {
   verDocumento(r.documento.id);
 }
 function chequePago(c, redo) {
-  modal({ title: `Recebido do SNS — cheque n.º ${c.numero}`, size: 'sm', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: `Recebido do SNS — cheque n.º ${c.numero}`, size: 'sm', semCtrlS: true, body: `<form class="form-grid">
       <div class="s4 small muted">${esc(c.documento_numero || '')} · ${eur(c.valor)} · ${esc(c.paciente_nome || '')}</div>
       ${fld('Data do recebimento', inp('data', isoDate(), `type="date" max="${isoDate()}" required autofocus`), 's2')}${fld('Meio', sel('metodo', optsArr(meiosPagamento(), 'Transferência')), 's2')}
       <div class="s4 small muted">Fica registada a data; não é emitido recibo.</div></form>`,
@@ -81,7 +81,7 @@ async function chequeForm(c, p, onSaved) {
   const cfg = (await GET('cheques/config')).config; // tipos ativos e valores por omissão
   const novo = !c; c = c || { tipo: cfg.tipos[0][0], medico_id: p?.medico_id };
   const omissao = ordem => cfg.inicial_desde && String(ordem) === '1' && isoDate() >= cfg.inicial_desde ? cfg.valor_inicial : cfg.valor;
-  modal({ title: novo ? 'Registar cheque-dentista' : `Cheque-dentista n.º ${c.numero}`, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: novo ? 'Registar cheque-dentista' : `Cheque-dentista n.º ${c.numero}`, body: `<form class="form-grid">
       ${p ? '' : `<div class="s4">${pacField('paciente_id', '', '', 'Paciente', true)}</div>`}
       ${fld('Número do cheque *', inp('numero', c.numero, `required maxlength="40" autocomplete="off" placeholder="como vem no cheque" ${p ? 'autofocus' : ''}`), 's2')}
       ${fld('Válido até *', inp('validade', c.validade, `type="date" required ${novo ? `min="${isoDate()}"` : ''}`), 's2')}
@@ -179,7 +179,7 @@ route('cheques', async view => {
 async function chequeConfig(body, admin) {
   const r = await GET('cheques/config'), e = r.entidade, cf = r.config, TODOS = r.tipos;
   const ativos = cf.tipos.map(t => t[0]);
-  body.innerHTML = `<form class="form-grid" onsubmit="return false">
+  body.innerHTML = `<form class="form-grid">
       <div class="s4"><h2 class="h-card">Entidade que paga os cheques ${e.configurada ? '<span class="badge ok">Feito</span>' : '<span class="badge danger">Por preencher</span>'}</h2>
         <p class="muted small" style="margin:0">A fatura de cada cheque sai em nome desta entidade. Pela Portaria n.º 123/2026/1 (art. 23.º) é a ULS da área da clínica: confirme com a ULS ou com o contabilista o nome, o NIF e a morada exatos.</p></div>
       ${fld('Nome', inp('ent_nome', e.nome, 'required'), 's2')}${fld('NIF *', inp('ent_nif', e.nif, 'maxlength="9" inputmode="numeric" placeholder="por preencher"'))}<div></div>

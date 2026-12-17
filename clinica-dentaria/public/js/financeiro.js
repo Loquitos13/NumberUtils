@@ -112,7 +112,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
   let total = 0, pg;
   const medDefault = tratamentos[0]?.medico_id || paciente?.medico_id || App.user.medico_id;
   const nc = tipo === 'NC';
-  modal({ title: nc ? `Nota de crédito — ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: nc ? `Nota de crédito — ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
     <div class="s2">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     ${fld('Tipo de documento', sel('tipo', nc ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
     ${fld('Data *', inp('data', isoDate(), `type="date" required max="${isoDate()}"`))}
@@ -154,7 +154,7 @@ const AJUDA_ADIANT = 'Para receber dinheiro sem fatura, ou a mais do que está e
 async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } = {}) {
   const sel0 = new Set((preSel || (documento ? [documento.id] : null) || []).map(Number));
   let max = 0; // em dívida nas faturas escolhidas
-  modal({ title: 'Receber pagamento', size: 'lg', semCtrlS: true, body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: 'Receber pagamento', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
     <div class="s4">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     <div class="s4" id="rc-docs"></div>
     ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0.01" ${paciente ? 'autofocus' : ''}`))}
@@ -240,9 +240,11 @@ function docSituacao(d) {
   return pago >= d.total - 0.005 ? '<span class="st st-pago">Pago</span>' : `<span class="st st-fat">Por pagar</span> <span class="small danger num">${eur(d.total - pago)}</span>`;
 }
 const docMarcas = d => (d.formacao ? ' <span class="badge">Formação</span>' : '') + (d.legado ? ' <span class="badge" title="Documento anterior à faturação certificada">Anterior</span>' : '');
+// anular documentos e orçamentos: só administrador e receção (o servidor responde 403 aos outros perfis)
+const podeAnular = () => ['admin', 'rececao'].includes(App.user.perfil);
 // pede o motivo da anulação e anula (url: documentos/:id/anular ou orcamentos/:id/anular)
 function anularDlg(numero, url, onDone) {
-  modal({ title: `Anular ${numero}`, size: 'sm', semCtrlS: true, body: `<form onsubmit="return false">
+  modal({ title: `Anular ${numero}`, size: 'sm', semCtrlS: true, body: `<form>
     ${fld('Motivo da anulação *', inp('motivo', '', 'required maxlength="200" autofocus'))}
     <p class="small muted" style="margin:8px 0 0">O documento não é apagado: fica marcado como anulado, com o motivo. Use “Anular” para erros nos dados (NIF, nome, descrição) e emita um documento novo; para devolver valor, use a nota de crédito.</p></form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Anular documento', cls: 'danger', onClick: async c => {
@@ -270,7 +272,7 @@ async function verDocumento(id) {
   body.appendChild(docMoldura(html, `Pré-visualização de ${titulo}`));
   const reabrir = () => { render(); verDocumento(id); };
   const buttons = [], corrige = App.user.perfil !== 'medico'; // o médico não anula nem emite notas de crédito (o servidor responde 403)
-  if (corrige && emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
+  if (podeAnular() && emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
   if (corrige && emitido && DEBITO.includes(d.tipo) && !d.legado) buttons.push({ label: 'Nota de crédito', onClick: async () => {
     const p = await GET('t/pacientes/' + d.paciente_id);
     emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
@@ -297,12 +299,12 @@ async function tabContaCorrente(el, p) {
     <div class="fact"><div class="l">Saldo</div><div class="v ${cc.saldo > 0 ? 'danger' : ''}">${eur(cc.saldo)}</div></div></div>
     <div class="card"><div class="row" style="margin-bottom:10px"><button class="primary" id="cc-fr">Novo documento</button><button id="cc-rc">Receber pagamento</button>
       <div class="spacer"></div><button id="cc-print">Extrato</button></div>
-    ${table(cc.movimentos, [
-      { h: 'Data', f: m => fmtDate(m.data) }, { h: 'Documento', f: m => `<a href="#" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
-      { h: 'Descrição', f: m => esc(m.descricao) + (m.anulado ? ' <span class="badge danger">anulado</span>' : '') },
-      { h: 'Débito', cls: 'right', f: m => m.debito ? eur(m.debito) : '' }, { h: 'Crédito', cls: 'right', f: m => m.credito ? eur(m.credito) : '' },
-      { h: 'Saldo', cls: 'right bold', f: m => eur(m.saldo) },
-    ], { rowCls: m => m.anulado ? 'off' : '', empty: 'Sem movimentos' })}</div>`;
+    <div class="fichas-sm fichas-linhas">${table(cc.movimentos, [
+      { h: 'Data', cls: 'f-meta f-data', f: m => fmtDate(m.data) }, { h: 'Documento', cls: 'f-quem', f: m => `<a href="#" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
+      { h: 'Descrição', cls: 'f-linha', f: m => esc(m.descricao) + (m.anulado ? ' <span class="badge danger">anulado</span>' : '') },
+      { h: 'Débito', cls: 'right f-meta', f: m => m.debito ? '<span class="f-rot">Débito </span>' + eur(m.debito) : '' }, { h: 'Crédito', cls: 'right f-meta', f: m => m.credito ? '<span class="f-rot">Crédito </span>' + eur(m.credito) : '' },
+      { h: 'Saldo', cls: 'right bold f-val', f: m => '<span class="f-rot">Saldo </span>' + eur(m.saldo) },
+    ], { rowCls: m => m.anulado ? 'off' : '', empty: 'Sem movimentos' })}</div></div>`;
   $$('[data-doc]', el).forEach(a => a.onclick = e => { e.preventDefault(); verDocumento(Number(a.dataset.doc)); });
   $('#cc-fr').onclick = () => emitirDocumento({ paciente: p, onDone: () => render() });
   $('#cc-rc').onclick = () => emitirRecibo({ paciente: p, onDone: () => render() });
@@ -411,7 +413,7 @@ async function editOrcamento(id, { paciente, linhas } = {}) {
   const o = id ? await GET('orcamentos/' + id) : { data: isoDate(), medico_id: paciente?.medico_id || App.user.medico_id, linhas: linhas || [] };
   const ls = o.linhas.map(l => ({ ...l }));
   if (!ls.length) ls.push(ivaFix({ qtd: 1, preco: 0, desconto_pct: byId(lk.entidades, paciente?.entidade_id)?.desconto_pct || 0 }));
-  modal({ title: id ? `Orçamento ${o.numero}` : 'Novo orçamento', size: 'lg', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: id ? `Orçamento ${o.numero}` : 'Novo orçamento', size: 'lg', body: `<form class="form-grid">
     <div class="s2">${pacField('paciente_id', o.paciente_id ?? paciente?.id, o.paciente_nome ?? paciente?.nome, 'Paciente', true)}</div>
     ${fld('Médico', sel('medico_id', opts(lk.medicos, o.medico_id, { empty: '—', only: x => x.ativo })))}${fld('Data', inp('data', o.data, 'type="date"'))}
     <div class="s4" id="oe-linhas"></div>${fld('Observações / condições', txt('notas', o.notas), 's4')}</form>`,
@@ -459,7 +461,7 @@ async function verOrcamento(id) {
       const d = await GET('documentos/' + o.documento_id);
       body = document.createElement('div');
       body.appendChild(docMoldura(await docHtml(`orcamentos/${id}/html`), `Pré-visualização do orçamento ${o.numero}`));
-      if (o.estado !== 'anulado') buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(o.numero, `orcamentos/${id}/anular`, reabrir); } });
+      if (o.estado !== 'anulado' && podeAnular()) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(o.numero, `orcamentos/${id}/anular`, reabrir); } });
       buttons.push({ label: d.impressoes ? '2.ª via' : 'Imprimir', cls: o.estado === 'aberto' ? '' : 'primary', onClick: async () => { await imprimirDoc(`orcamentos/${id}/html`); reabrir(); } });
     } else buttons.push({ label: 'Eliminar', cls: 'danger', left: true, onClick: async () => { // orçamentos antigos, aceites ou recusados sem nunca terem sido emitidos
       if (!await confirmDlg('Eliminar este orçamento?', 'Eliminar', true)) return false;

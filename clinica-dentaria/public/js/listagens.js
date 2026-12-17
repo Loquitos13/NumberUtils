@@ -54,7 +54,7 @@ route('listagens', async (view, [key = 'agenda-medico']) => {
     <div class="grid rel-grid" style="grid-template-columns:220px minmax(0,1fr)">
       <div class="card" style="padding:10px">${LISTAGENS.map(([g, l]) => `<div class="muted small bold" style="margin:8px 6px 4px">${esc(g)}</div>
         ${l.filter(([, , d]) => !d.perfis || d.perfis.includes(App.user.perfil)).map(([k, t]) => `<a href="#/listagens/${k}" class="btn ghost" style="display:flex;width:100%;${k === key ? 'background:var(--brand-soft);color:var(--brand-2);font-weight:600' : ''}">${esc(t)}</a>`).join('')}`).join('')}</div>
-      <div><div class="card"><h2>${esc(titulo)}</h2><form class="row" id="ls-f" onsubmit="return false">
+      <div><div class="card"><h2>${esc(titulo)}</h2><form class="row" id="ls-f">
         ${def.semDatas ? '' : fld('De', inp('de', st.de, 'type="date"')) + fld('Até', inp('ate', st.ate, 'type="date"'))}
         ${fs.includes('medico') ? fld('Médico', sel('medico_id', opts(lk.medicos, st.medico_id, { empty: 'Todos' }))) : ''}
         ${fs.includes('entidade') ? fld('Entidade', sel('entidade_id', opts(lk.entidades, st.entidade_id, { empty: 'Todas' }))) : ''}

@@ -33,15 +33,21 @@ function byId(list, id) { return (list || []).find(x => String(x.id) === String(
 function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 // ---------- API ----------
-async function api(method, url, body) {
+// navSeq: sobe a cada mudança de ecrã. Uma leitura (GET) pedida pelo ecrã anterior nunca chega a quem a pediu: o código desse ecrã fica
+// parado no await e não escreve por cima do ecrã novo. As gravações respondem sempre; fica: true é para leituras que não são de ecrã nenhum.
+let navSeq = 0;
+const NUNCA = new Promise(() => {});
+async function api(method, url, body, { fica = false } = {}) {
+  const nav = navSeq, velho = () => method === 'GET' && !fica && nav !== navSeq;
   const opt = { method, headers: {} };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let r;
   try { r = await fetch('/api/' + url.replace(/^\//, ''), opt); }
-  catch (e) { if (e instanceof TypeError) throw new Error('Sem ligação ao servidor'); throw e; }
+  catch (e) { if (velho()) return NUNCA; if (e instanceof TypeError) throw new Error('Sem ligação ao servidor'); throw e; }
   if (r.status === 401 && !url.startsWith('login')) { showLogin(); throw new Error('Sessão expirada'); }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
+  if (velho()) return NUNCA;
   if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; e.codigo = data && data.codigo; throw e; }
   return data;
 }
@@ -52,7 +58,7 @@ async function POSTemitir(u, b) {
   catch (e) { if (e.codigo === 'pedido_repetido' && await confirmDlg(e.message, 'Emitir outro')) return POST(u, { ...b, confirmar: true }); throw e; }
 }
 
-async function refreshLookups() { App.L = await GET('lookups'); App.L._t = Date.now(); faixaFiscal(); return App.L; }
+async function refreshLookups() { App.L = await api('GET', 'lookups', undefined, { fica: true }); App.L._t = Date.now(); faixaFiscal(); return App.L; }
 const L = () => App.L;
 // listas únicas (L20): vêm do servidor nos lookups; as daqui só servem a um servidor que ainda não as mande
 const meiosPagamento = () => L()?.meios_pagamento?.map(m => m.nome || m) || ['Numerário', 'Multibanco', 'MB WAY', 'Transferência', 'Cartão de crédito', 'Cheque', 'Referência MB', 'Cheque-dentista', 'Outro'];
@@ -451,6 +457,20 @@ function secTabs(items, active) {
   return `<nav class="tabs" aria-label="Secção">${items.filter(i => !i[2] || (typeof i[2] === 'function' ? i[2]() : App.user.perfil === i[2])).map(([h, l]) => `<a href="${h}" class="${h === active ? 'active' : ''}" ${h === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 }
 
+// ---------- sem código em linha (CSP: script-src 'self') ----------
+// nenhum formulário da aplicação é enviado pelo browser: quem grava é o botão (antes: onsubmit="return false" em cada um)
+document.addEventListener('submit', e => e.preventDefault());
+// botões de atalho escritos em HTML: data-acao="nome" (antes: onclick="…")
+const ACOES = {
+  'nova-marcacao': () => novaMarcacao(),
+  'receber-pagamento': () => emitirRecibo({ onDone: () => render() }),
+  'novo-documento': () => emitirDocumento({ onDone: () => render() }),
+  'receber-adiantamento': () => receberAdiantamento(),
+  'novo-orcamento': () => editOrcamento(null, {}),
+  'novo-contacto': () => cmContacto(null),
+};
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-acao]'); const f = b && ACOES[b.dataset.acao]; if (f) { const d = b.closest('details.mais'); if (d) d.open = false; f(b, e); } });
+
 // ---------- router ----------
 function route(name, fn) { App.routes[name] = fn; }
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
@@ -461,6 +481,7 @@ async function render() {
   const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
+  if (location.hash !== lastHash) navSeq++; // mudou de ecrã: o que o anterior ainda esperava ler já não lhe chega
   App.current = name; App.dirty = false; lastHash = location.hash;
   // outro posto pode ter mudado o estado da faturação (produção, bloqueio): renova os lookups de 5 em 5 minutos, sem esperar por eles
   if (App.L && Date.now() - App.L._t > 3e5) { App.L._t = Date.now(); refreshLookups().catch(() => {}); }
@@ -480,7 +501,7 @@ async function render() {
     if (my === renderSeq) {
       view.removeAttribute('aria-busy'); if (bar) bar.classList.remove('on');
       // separadores numa linha que desliza (telemóvel): o separador aberto fica à vista
-      for (const at of $$('.tabs .active', view)) { const nv = at.closest('.tabs'); if (nv.scrollWidth > nv.clientWidth) nv.scrollLeft = at.offsetLeft - (nv.clientWidth - at.offsetWidth) / 2; }
+      for (const at of $$('.tabs .active, .cfg-nav > .active', view)) { const nv = at.closest('.tabs, .cfg-nav'); if (nv.scrollWidth > nv.clientWidth) nv.scrollLeft = at.offsetLeft - (nv.clientWidth - at.offsetWidth) / 2; }
       // título do separador = título da página (2.4.2)
       const h1 = $('h1', view), clin = (App.L && App.L.config.clinica_nome) || 'Clínica';
       const tt = h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '';

@@ -69,13 +69,13 @@ function cellInput(c, v) {
 }
 async function crudSection(body, def) {
   const rows = await GET('t/' + def.table);
-  body.innerHTML = `<div class="row" style="margin-bottom:10px"><input id="cr-q" placeholder="Filtrar…" style="max-width:260px"><div class="spacer"></div>
+  body.innerHTML = `<div class="row" style="margin-bottom:10px"><input id="cr-q" type="search" placeholder="Filtrar…" aria-label="Filtrar a lista" style="max-width:260px"><div class="spacer"></div>
     <button id="cr-csv">Exportar</button><button class="primary" id="cr-new">Adicionar</button></div><div id="cr-tbl"></div>`;
   const cols = def.cols.map(c => ({ h: c.h, cls: c.t === 'num' ? 'right' : '', f: r => cellView(c, r), csv: r => r[c.k] }));
   const draw = () => {
     const q = $('#cr-q').value.toLowerCase();
     const fr = rows.filter(r => !q || def.cols.some(c => String(r[c.k] ?? '').toLowerCase().includes(q)));
-    $('#cr-tbl').innerHTML = `<div class="tbl-wrap">${table(fr, cols, { onClick: r => edit(r), rowCls: r => r.ativo === 0 ? 'off' : '' })}</div>`;
+    $('#cr-tbl').innerHTML = `<div class="tbl-wrap">${table(fr, cols, { onClick: r => edit(r), rowCls: r => r.ativo === 0 ? 'off' : '', empty: rows.length ? `Nada corresponde a «${$('#cr-q').value}».` : 'Ainda não há registos. Use «Adicionar».' })}</div>`;
   };
   const edit = r => {
     const isNew = !r; r = r || { ativo: 1 };
@@ -95,7 +95,7 @@ async function crudSection(body, def) {
       isNew ? await POST('t/' + def.table, f) : await PUT(`t/${def.table}/${r.id}`, f);
       toast('Guardado'); await refreshLookups(); render();
     } });
-    modal({ title: (isNew ? 'Novo: ' : 'Editar: ') + def.title, body: `<form class="form-grid" onsubmit="return false">${def.cols.map(c => fld(c.h, cellInput(c, r[c.k]) + (c.help ? `<div class="muted small">${esc(c.help)}</div>` : ''), c.span ? 's' + c.span : '')).join('')}</form>`, buttons });
+    modal({ title: (isNew ? 'Novo: ' : 'Editar: ') + def.title, body: `<form class="form-grid">${def.cols.map(c => fld(c.h, cellInput(c, r[c.k]) + (c.help ? `<div class="muted small">${esc(c.help)}</div>` : ''), c.span ? 's' + c.span : '')).join('')}</form>`, buttons });
   };
   $('#cr-q').oninput = draw; $('#cr-new').onclick = () => edit(null);
   $('#cr-csv').onclick = () => downloadCSV(def.table, rows, cols);
@@ -121,21 +121,22 @@ route('config', async (view, [sec = 'clinica']) => {
   const saveCfg = async (form) => { await act(() => PUT('config', readForm(form)), 'Configuração guardada'); await refreshLookups(); render(); };
 
   if (sec === 'clinica') {
-    body.innerHTML = `<form class="form-grid" onsubmit="return false">
+    body.innerHTML = `<form class="form-grid">
       <div class="s4"><h2 class="h-card">Identificação</h2></div>
       ${fld('Nome / denominação social', inp('clinica_nome', c.clinica_nome), 's3')}${fld('NIF', inp('clinica_nif', c.clinica_nif, 'maxlength="9"'))}
       ${fld('Morada', inp('clinica_morada', c.clinica_morada), 's2')}${fld('Código postal e localidade', inp('clinica_cp', c.clinica_cp), 's2')}
       ${fld('Telefone', inp('clinica_telefone', c.clinica_telefone))}${fld('Telemóvel', inp('clinica_telemovel', c.clinica_telemovel))}
       ${fld('E-mail', inp('clinica_email', c.clinica_email))}${fld('Website', inp('clinica_website', c.clinica_website))}
-      <div class="s4"><h2 class="h-card" style="margin-top:8px">Registo comercial e bancário</h2></div>
-      ${fld('Capital social', inp('clinica_capital', c.clinica_capital, 'placeholder="ex.: 5.000,00 €"'))}${fld('Conservatória (local CRC)', inp('clinica_crc', c.clinica_crc))}
-      ${fld('N.º registo ERS', inp('clinica_ers', c.clinica_ers))}${fld('IBAN', inp('clinica_iban', c.clinica_iban))}
       <div class="s4"><h2 class="h-card" style="margin-top:8px">Faturação</h2></div>
       ${fld('Região fiscal de IVA', sel('clinica_regiao_iva', optsArr([['PT', 'Portugal continental'], ['PT-AC', 'Açores'], ['PT-MA', 'Madeira']], c.clinica_regiao_iva || 'PT')))}
       ${fld('Taxa de IVA por omissão (%)', inp('iva_default', c.iva_default, 'type="number"'))}
       ${fld('Validade dos orçamentos (dias)', inp('validade_orcamento_dias', c.validade_orcamento_dias, 'type="number"'))}
-      ${fld('Representante legal (temas fiscais)', inp('representante_nome', c.representante_nome))}${fld('NIF do representante', inp('representante_nif', c.representante_nif))}<div></div>
       ${fld('Rodapé / notas dos documentos', txt('doc_rodape', c.doc_rodape), 's4')}
+      <details class="s4 mais-dados" ${['clinica_capital', 'clinica_crc', 'clinica_ers', 'clinica_iban', 'representante_nome', 'representante_nif'].some(k => c[k]) ? 'open' : ''}><summary>Registo comercial, banco e representante <span class="muted">— capital social, conservatória, ERS, IBAN</span></summary><div class="form-grid">
+        ${fld('Capital social', inp('clinica_capital', c.clinica_capital, 'placeholder="ex.: 5.000,00 €"'))}${fld('Conservatória (local CRC)', inp('clinica_crc', c.clinica_crc))}
+        ${fld('N.º registo ERS', inp('clinica_ers', c.clinica_ers))}${fld('IBAN', inp('clinica_iban', c.clinica_iban))}
+        ${fld('Representante legal (temas fiscais)', inp('representante_nome', c.representante_nome), 's2')}${fld('NIF do representante', inp('representante_nif', c.representante_nif, 'maxlength="9"'))}
+      </div></details>
       <div class="s4 row end"><button class="primary" id="cf-save">Guardar</button></div></form>
       <h2 class="h-card" style="margin-top:8px" id="cf-logo-h">Logótipo dos documentos</h2>
       <div class="row" style="align-items:center">
@@ -177,17 +178,18 @@ route('config', async (view, [sec = 'clinica']) => {
     const dias = (c.agenda_dias || '').split(',');
     const ano = new Date().getFullYear();
     const calc = await GET('feriados?ano=' + ano);
-    body.innerHTML = `<form class="form-grid" onsubmit="return false" id="cf-ag">
+    body.innerHTML = `<form class="form-grid" id="cf-ag">
       ${fld('Hora de abertura', inp('agenda_inicio', c.agenda_inicio, 'type="time"'))}${fld('Hora de fecho', inp('agenda_fim', c.agenda_fim, 'type="time"'))}
       ${fld('Intervalo da agenda (min)', sel('agenda_intervalo', optsArr(['5', '10', '15', '20', '30', '60'], c.agenda_intervalo)))}<div></div>
-      ${fld('Mensagem global (aparece na agenda de todos)', txt('agenda_mensagem', c.agenda_mensagem), 's4')}
+      ${fld('Aviso no topo da agenda (todos veem)', txt('agenda_mensagem', c.agenda_mensagem, 'rows="2" placeholder="ex.: Dia 24 fechamos às 13h"'), 's4')}
       <div class="s4"><label class="f">Dias de funcionamento</label>${[1, 2, 3, 4, 5, 6, 0].map(d => `<label class="check"><input type="checkbox" data-dia="${d}" ${dias.includes(String(d)) ? 'checked' : ''}> ${DIAS[d]}</label>`).join('')}</div>
-      <div class="s4"><label class="f">Feriados móveis calculados automaticamente</label>
+      <div class="s4"><label class="f">Feriados móveis em que a clínica fecha</label>
         ${chk('feriado_pascoa', c.feriado_pascoa === '1', 'Páscoa')}${chk('feriado_sexta_santa', c.feriado_sexta_santa === '1', 'Sexta-feira Santa')}
         ${chk('feriado_corpo_deus', c.feriado_corpo_deus === '1', 'Corpo de Deus')}${chk('feriado_carnaval', c.feriado_carnaval === '1', 'Carnaval')}</div>
       <div class="s4 row end"><button class="primary" id="cf-save">Guardar</button></div></form>
-      <div class="grid g2" style="margin-top:16px"><div><h2 class="h-card">Feriados configurados</h2><div id="cf-fer"></div></div>
-      <div><h2 class="h-card">Calendário de feriados ${ano}</h2>${table(calc, [{ h: 'Data', f: f => `${fmtDate(f.data)} <span class="muted small">${DIAS_C[new Date(f.data + 'T12:00').getDay()]}</span>` }, { h: 'Feriado', f: f => esc(f.nome) }])}</div></div>`;
+      <h2 class="h-card" style="margin-top:16px">Feriados</h2><div id="cf-fer"></div>
+      <details class="mais-dados" style="margin-top:12px"><summary>Em que dias calham em ${ano} <span class="muted">— ${calc.length} feriados, com os móveis calculados</span></summary>
+        <div style="margin-top:8px;max-width:520px">${table(calc, [{ h: 'Data', cls: 'nowrap', f: f => `${fmtDate(f.data)} <span class="muted small">${DIAS_C[new Date(f.data + 'T12:00').getDay()]}</span>` }, { h: 'Feriado', f: f => esc(f.nome) }], { empty: 'Sem feriados neste ano' })}</div></details>`;
     $('#cf-save').onclick = async () => {
       const f = readForm($('#cf-ag'));
       for (const k of ['feriado_pascoa', 'feriado_sexta_santa', 'feriado_corpo_deus', 'feriado_carnaval']) f[k] = String(f[k]);
@@ -195,7 +197,7 @@ route('config', async (view, [sec = 'clinica']) => {
       await act(() => PUT('config', f), 'Configuração guardada'); await refreshLookups(); AG.feriados = {}; render();
     };
     crudSection($('#cf-fer'), { table: 'feriados', title: 'Feriado', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 2 },
-      { k: 'data', h: 'Data (MM-DD se fixo, AAAA-MM-DD se pontual)', req: 1, span: 2 }, { k: 'fixo', h: 'Repete todos os anos', t: 'bool' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] });
+      { k: 'data', h: 'Data', req: 1, span: 2, help: 'MM-DD se repete todos os anos (ex.: 06-24); AAAA-MM-DD se é só num ano.' }, { k: 'fixo', h: 'Repete todos os anos', t: 'bool' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] });
     return;
   }
   if (sec === 'mensagens') {
@@ -214,16 +216,20 @@ route('config', async (view, [sec = 'clinica']) => {
       dominio: ['Alojamento do domínio', '', 465, 'ssl', 'Servidor: o que o alojamento indica (costuma ser mail.oseudominio.pt). Porta 465 com SSL/TLS ou 587 com STARTTLS. Utilizador: o endereço completo; palavra-passe: a da caixa de correio.'],
     };
     const fornecedorAtual = Object.keys(SMTP).find(k => SMTP[k][1] && SMTP[k][1] === c.smtp_host) || '';
-    body.innerHTML = `<form class="form-grid" id="cf-msg" onsubmit="return false">
-      <div class="s4"><h2 class="h-card">E-mail (SMTP)</h2></div>
+    const emailOk = !!(c.smtp_host && c.smtp_de), smsOk = !!c.sms_fornecedor;
+    const marca = (ok, sim, nao, neutro) => `<span class="badge ${ok ? 'info' : neutro ? '' : 'danger'}">${ok ? sim : nao}</span>`;
+    body.innerHTML = `<form class="form-grid" id="cf-msg">
+      <div class="s4"><h2 class="h-card">E-mail ${marca(emailOk, 'Configurado', 'Por configurar')}</h2></div>
+      <details class="s4 mais-dados cf-dobra" ${emailOk ? '' : 'open'}><summary>Conta de envio <span class="muted">— ${emailOk ? esc(c.smtp_de) + ' · ' + esc(c.smtp_host) : 'servidor, utilizador e remetente'}</span></summary><div class="form-grid">
       ${fld('Fornecedor (preenche o servidor)', `<select id="smtp-forn">${optsArr([['', 'Outro / já preenchido'], ...Object.entries(SMTP).map(([k, v]) => [k, v[0]])], fornecedorAtual)}</select>`, 's2')}
-      <div class="s2 small muted" id="smtp-nota" style="align-self:end"></div>
+      <div class="s2 small muted" id="smtp-nota" style="align-self:center"></div>
       ${fld('Servidor SMTP', inp('smtp_host', c.smtp_host, 'placeholder="smtp.exemplo.pt"'), 's2')}${fld('Porta', inp('smtp_porta', c.smtp_porta, 'type="number"'))}
       ${fld('Segurança', sel('smtp_seguranca', optsArr([['starttls', 'STARTTLS (587)'], ['ssl', 'SSL/TLS (465)'], ['nenhuma', 'Sem cifra (não recomendado)']], c.smtp_seguranca)))}
       ${fld('Utilizador', inp('smtp_utilizador', c.smtp_utilizador, 'autocomplete="off"'))}${fld('Palavra-passe', inp('smtp_password', c.smtp_password, 'type="password" autocomplete="new-password"'))}
       ${fld('E-mail do remetente', inp('smtp_de', c.smtp_de, 'type="email"'))}${fld('Nome do remetente', inp('smtp_nome', c.smtp_nome || c.clinica_nome))}
-      <div class="s4 small muted">As respostas dos pacientes vão para o e-mail da clínica (Configuração › Clínica). Os e-mails levam o logótipo dos documentos.</div>
-      <div class="s4"><h2 class="h-card" style="margin-top:6px">SMS</h2></div>
+      <div class="s4 small muted">As respostas dos pacientes vão para o e-mail da clínica (<a href="#/config/clinica">Empresa / clínica</a>). Os e-mails levam o logótipo dos documentos.</div>
+      </div></details>
+      <div class="s4"><h2 class="h-card" style="margin-top:6px">SMS ${marca(smsOk, 'Configurado', 'Sem fornecedor: envia-se pelo telemóvel', true)}</h2></div>
       ${fld('Fornecedor', sel('sms_fornecedor', optsArr([['', 'Nenhum (preparar e enviar pelo telemóvel)'], ['twilio', 'Twilio'], ['http', 'Outro fornecedor (API HTTP)'], ['brevo', 'Brevo (preenche a API HTTP)']], c.sms_fornecedor)), 's2')}
       ${fld('Remetente (nome ou número)', inp('sms_remetente', c.sms_remetente, 'maxlength="11"'))}${fld('Indicativo por omissão', inp('sms_indicativo', c.sms_indicativo))}
       ${fld('Conta (Account SID)', inp('sms_conta', c.sms_conta), 's2 sms-twilio')}${fld('Token / chave da API', inp('sms_token', c.sms_token, 'type="password" autocomplete="new-password"'), 's2 sms-any')}
@@ -232,15 +238,14 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Prefixo do token', inp('sms_auth_prefixo', c.sms_auth_prefixo, 'placeholder="Bearer"'), 'sms-http')}<div class="sms-http"></div>
       ${fld('Corpo do pedido (JSON ou formulário)', txt('sms_corpo', c.sms_corpo, 'placeholder=\'{"to":"{para}","from":"{remetente}","text":"{texto}"}\''), 's4 sms-http')}
       <div class="s4"><h2 class="h-card" style="margin-top:6px">Envios automáticos</h2></div>
-      <div class="s4 tbl-wrap"><table class="t" id="cf-autos"><thead><tr><th>Automatismo</th><th>Quando</th><th>Canais</th><th>Modelo</th><th>Ligado</th></tr></thead><tbody>
-        ${AUTOS.map(([k, nome, quando]) => `<tr><td><b>${nome}</b></td><td style="min-width:12em">${quando}</td><td>${canais(k + '_canais')}</td><td>${mSel(k + '_modelo_id')}</td>
-          <td><label class="check"><input type="checkbox" name="${k}_auto" ${c[k + '_auto'] === '1' ? 'checked' : ''} aria-label="${nome}: ligado"></label></td></tr>`).join('')}</tbody></table></div>
-      <div class="s4" style="height:2px"></div>
+      <div class="s4 small muted" style="margin-bottom:6px">Só recebe quem deu consentimento de SMS ou e-mail na ficha; cada envio sai uma única vez. Os textos estão em <a href="#/config/sms">Modelos de mensagem</a>.</div>
+      <div class="s4 tbl-wrap fichas-sm fichas-linhas"><table class="t" id="cf-autos"><thead><tr><th>Ligado</th><th>Automatismo</th><th>Quando</th><th>Canais</th><th>Modelo</th></tr></thead><tbody>
+        ${AUTOS.map(([k, nome, quando]) => `<tr><td class="f-sel"><label class="check"><input type="checkbox" name="${k}_auto" ${c[k + '_auto'] === '1' ? 'checked' : ''} aria-label="${nome}: ligado"></label></td>
+          <td class="f-quem"><b>${nome}</b></td><td class="f-linha" style="min-width:12em">${quando}</td><td class="f-meta">${canais(k + '_canais')}</td><td class="f-linha">${mSel(k + '_modelo_id')}</td></tr>`).join('')}</tbody></table></div>
+      <div class="s4" style="height:6px"></div>
       ${fld('Endereço público da aplicação', inp('url_publica', c.url_publica, `type="url" placeholder="${esc(location.origin)}"`), 's2')}
       ${fld('Enviar a partir das', inp('envio_de', c.envio_de || '08:00', 'type="time"'))}${fld('e até às', inp('envio_ate', c.envio_ate || '21:00', 'type="time"'))}
-      <div class="s4 small muted">O endereço público é o que os pacientes abrem a partir da mensagem para confirmar ou avisar que não podem vir (variável {link} dos modelos).
-        Vazio, usa-se o endereço com que a receção está a trabalhar; os envios agendados precisam dele preenchido para levarem a ligação.
-        Só recebem mensagens os pacientes ativos com consentimento de SMS/e-mail na ficha; cada automatismo envia uma única vez. Aniversário e revisão levam a ligação para deixar de receber.</div>
+      <div class="s4 small muted">O endereço público é o que o paciente abre a partir da mensagem para confirmar ou avisar que não pode vir. Os envios automáticos só levam essa ligação se ele estiver preenchido.</div>
       <div class="s4 row" style="margin-top:8px"><button type="button" id="msg-test-email">Testar e-mail</button><button type="button" id="msg-test-sms">Testar SMS</button><div class="spacer"></div><button class="primary" id="msg-save">Guardar</button></div>
     </form>`;
     const form = $('#cf-msg');
@@ -278,7 +283,7 @@ route('config', async (view, [sec = 'clinica']) => {
       <p class="muted small">Perfis: <b>Administrador</b> — acesso total incl. configuração; <b>Médico</b> — agenda filtrada pelo próprio; <b>Receção/Assistente</b> — operação diária.</p>`;
     const editU = u => {
       const isNew = !u; u = u || { perfil: 'rececao', ativo: 1 };
-      modal({ title: isNew ? 'Novo utilizador' : 'Editar utilizador', body: `<form class="form-grid" onsubmit="return false">
+      modal({ title: isNew ? 'Novo utilizador' : 'Editar utilizador', body: `<form class="form-grid">
         ${fld('Nome *', inp('nome', u.nome, 'required'), 's2')}${fld('Login *', inp('login', u.login, 'autocomplete="off" required'), 's2')}
         ${fld('Perfil', sel('perfil', optsArr(PERFIS, u.perfil)), 's2')}${fld('Médico associado', sel('medico_id', opts(L().medicos, u.medico_id, { empty: '—' })), 's2')}
         ${fld(isNew ? 'Palavra-passe provisória (mín. 8) *' : 'Nova palavra-passe provisória (vazio = manter)', inp('password', '', `type="password" autocomplete="new-password" minlength="8"${isNew ? ' required' : ''}`), 's2')}
@@ -308,9 +313,9 @@ route('config', async (view, [sec = 'clinica']) => {
       <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail.</div>
       ${e?.partes ? `<p>Neste alojamento só se descarregam cerca de 4 MB de cada vez: a cópia vem em ${e.partes.length} partes. Descarregue-as todas e guarde-as juntas.</p>
         <p id="bk-partes">${e.partes.map((x, i) => `<a class="btn ${i ? '' : 'primary'}" ${i ? '' : 'id="bk-descarregar"'} href="${esc(x.url)}">${esc(x.nome)}</a>`).join(' ')}</p>`
-      : `<p><a class="btn primary" id="bk-descarregar" href="/api/backup" ${admin ? '' : 'onclick="return false" aria-disabled="true" style="opacity:.5"'}>Descarregar cópia de segurança</a></p>`}
-      <p class="muted small" ${e?.remoto ? 'hidden' : ''}>Para restaurar: extraia o .zip (o descarregado ou um da pasta das cópias automáticas), pare o servidor, apague a pasta <code>data/pg</code>, ponha em <code>data/</code> o <code>clinica.sql</code>, a pasta <code>anexos</code> e o <code>logo.png</code> do .zip e volte a iniciar.
-        Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p>`;
+      : admin ? '<p><a class="btn primary" id="bk-descarregar" href="/api/backup">Descarregar cópia de segurança</a></p>' : '<p><button class="primary" disabled>Descarregar cópia de segurança</button> <span class="muted small">Só o administrador descarrega a cópia.</span></p>'}
+      <details class="mais-dados" ${e?.remoto ? 'hidden' : ''}><summary>Como repor uma cópia</summary><p class="muted small">Extraia o .zip (o descarregado ou um da pasta das cópias automáticas), pare o servidor, apague a pasta <code>data/pg</code>, ponha em <code>data/</code> o <code>clinica.sql</code>, a pasta <code>anexos</code> e o <code>logo.png</code> do .zip e volte a iniciar.
+        Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p></details>`;
     // depois de descarregar, a data (e a faixa do topo) atualizam-se sem sair do ecrã
     if (admin) $('#bk-descarregar').addEventListener('click', () => setTimeout(async () => { await refreshLookups(); if (location.hash === '#/config/backup' && !$('.modal')) render(); }, 2500));
   }

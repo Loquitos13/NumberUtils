@@ -36,7 +36,7 @@ async function editPaciente(id, onSaved, prefill = {}) {
   const p = id ? await GET('t/pacientes/' + id) : { sms_ok: 1, email_ok: 1, ativo: 1, ...prefill };
   const gereEnc = ['admin', 'rececao'].includes(App.user.perfil); // só a receção e o administrador ligam uma ficha a um encarregado
   // paciente novo ao balcão ou ao telefone: à vista só o que identifica e permite contactar; o resto abre em "Mais dados" (ao editar vem aberto)
-  const body = `<form class="form-grid" onsubmit="return false">
+  const body = `<form class="form-grid">
     ${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}${fld('Data de nascimento *', inp('data_nasc', p.data_nasc, `type="date" max="${isoDate()}" ${id ? '' : 'required'}`) + (id && !p.data_nasc ? '<div class="small" style="color:var(--red)">Em falta: preencha-a.</div>' : ''))}
     ${fld('Telemóvel', inp('telemovel', p.telemovel, 'type="tel"'))}${fld('E-mail', inp('email', p.email, 'type="email"'), 's2')}${fld('NIF', inp('nif', p.nif, 'maxlength="9" inputmode="numeric"'))}
     <div class="s4">${chk('rgpd_consent', p.rgpd_consent, 'Consentimento RGPD assinado')} ${chk('sms_ok', p.sms_ok, 'Aceita SMS')} ${chk('email_ok', p.email_ok, 'Aceita e-mail')} ${id ? chk('ativo', p.ativo, 'Ativo') : ''}</div>
@@ -154,7 +154,7 @@ function atribuirMedicos(p) {
       <button type="button" class="ghost sm" data-ret="${a.medico_id}" aria-label="Retirar ${esc(a.nome)}">Retirar</button></li>`).join('') : '<li class="muted">Nenhum médico atribuído</li>'; };
   modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou && location.hash.startsWith('#/paciente/' + p.id)) render(); }, // já saiu da ficha: não redesenhar
     body: `<ul id="am-lista" class="plain" style="list-style:none;padding:0;margin:0 0 12px"></ul>
-      <form class="form-grid" onsubmit="return false">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      <form class="form-grid">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
       ${fld('Motivo (opcional)', inp('motivo', '', 'maxlength="100" placeholder="ex.: Ortodontia, Implante 36"'), 's2')}</form>`,
     buttons: [{ label: 'Fechar' }, { label: 'Atribuir', cls: 'primary', onClick: async c => {
       const f = readForm($('form', c.body));
@@ -214,7 +214,7 @@ async function tabResumo(el, p) {
 // ---------- anamnese ----------
 async function tabAnamnese(el, p) {
   const a = p.anamnese || {};
-  el.innerHTML = `<div class="card"><form class="form-grid" onsubmit="return false">
+  el.innerHTML = `<div class="card"><form class="form-grid">
     ${fld('Alergias', txt('alergias', a.alergias, 'placeholder="Ex.: penicilina, látex, anestésicos…"'), 's2')}
     ${fld('Doenças / antecedentes', txt('doencas', a.doencas), 's2')}
     ${fld('Medicação habitual', txt('medicacao', a.medicacao), 's2')}
@@ -248,7 +248,7 @@ async function tabNotas(el, p) {
 
 // ---------- marcações do paciente ----------
 async function tabMarcacoes(el, p) {
-  const vazio = '<div class="empty">Ainda não tem marcações.<div style="margin-top:8px"><button type="button" onclick="novaMarcacao()">Nova marcação</button></div></div>';
+  const vazio = '<div class="empty">Ainda não tem marcações.<div style="margin-top:8px"><button type="button" data-acao="nova-marcacao">Nova marcação</button></div></div>';
   const ms = await GET(`pacientes/${p.id}/marcacoes`);
   const faltas = ms.filter(m => m.estado_categoria === 'FALTAS').length;
   if (!ms.length) { el.innerHTML = `<div class="card">${vazio}</div>`; return; }
@@ -292,13 +292,13 @@ async function tabTratamentos(el, p) {
       </span>
       <div class="spacer"></div><button class="primary" id="tr-new">Novo tratamento</button>
     </div>
-    <div class="tbl-wrap">${table(vis, [
-      { h: '', f: t => `<input type="checkbox" data-sel="${t.id}" ${st.sel.has(t.id) ? 'checked' : ''} aria-label="Selecionar">` },
-      { h: 'Data', cls: 'nowrap', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap', f: t => `<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
-      { h: 'Tratamento', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap', f: t => esc(t.medico_nome) },
-      { h: 'Estado', cls: 'nowrap', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
-      { h: 'Valor', cls: 'right nowrap', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
-      { h: '', cls: 'right nowrap', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
+    <div class="tbl-wrap fichas-sm fichas-linhas">${table(vis, [
+      { h: '', cls: 'f-sel', f: t => `<input type="checkbox" data-sel="${t.id}" ${st.sel.has(t.id) ? 'checked' : ''} aria-label="Selecionar ${esc(t.descricao)}">` },
+      { h: 'Data', cls: 'nowrap f-meta f-ini', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap f-meta', f: t => `${t.dente ? '<span class="f-rot">dente </span>' : ''}<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
+      { h: 'Tratamento', cls: 'f-quem', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap f-meta', f: t => esc(t.medico_nome) },
+      { h: 'Estado', cls: 'nowrap f-est', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
+      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
+      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
     ], { empty: st.filtro === 'todos' ? 'Sem tratamentos registados' : 'Nenhum tratamento neste estado', rowCls: t => 'row-' + t._e })}</div>
     <div class="row" style="margin-top:8px">
       <button class="sm ghost" id="tr-all">${todosSel() ? 'Desmarcar todos' : 'Selecionar todos'}</button>
@@ -370,7 +370,7 @@ function editTratamento(t, p, onSaved) {
   // "Pago por": o paciente ou um cheque-dentista ativo dele (o ato deixa de ficar por cobrar ao paciente)
   const chqs = t.documento_id || t.oferta_motivo ? [] : (p.cheques?.ativos || []).map(c => [String(c.id), `Cheque-dentista n.º ${c.numero}`]);
   if (t.cheque_id && !chqs.some(c => c[0] === String(t.cheque_id))) chqs.push([String(t.cheque_id), `Cheque-dentista n.º ${t.cheque_numero}`]);
-  modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid" onsubmit="return false">
+  modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid">
     ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição', inp('descricao', t.descricao), 's4')}
     ${fld('Dente(s)', inp('dente', t.dente, 'placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}

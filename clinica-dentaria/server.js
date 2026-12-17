@@ -1707,6 +1707,9 @@ async function api(req, res, url) {
 // ---------- ficheiros estáticos ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+// aplicação interna: só código, estilos, tipos de letra e imagens servidos daqui; nada de código em linha (os style="" ficam: 'unsafe-inline' só nos estilos).
+// img: data: (ícone, logótipo nos documentos) e blob: (pré-visualizações de ficheiros escolhidos); os documentos em srcdoc herdam esta política
+const CSP_APP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 function serveStatic(req, res, url) {
   let p; try { p = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'Endereço inválido'); }
   if (p === '/') p = '/index.html';
@@ -1715,7 +1718,7 @@ function serveStatic(req, res, url) {
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Não encontrado'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': ['.woff2', '.webp'].includes(path.extname(file)) ? 'max-age=604800' : 'no-cache' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': ['.woff2', '.webp'].includes(path.extname(file)) ? 'max-age=604800' : 'no-cache', 'Content-Security-Policy': CSP_APP });
     res.end(data);
   });
 }

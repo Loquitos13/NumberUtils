@@ -632,3 +632,59 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 }
 @media (min-width: 1200px) { .ag-med { white-space: nowrap; } }
 @media (max-width: 600px) { details.mais-dados > summary .muted { display: none; } }
+
+/* ---------- agenda no telemóvel: duas linhas (vista; setas + data + Mais), o resto no "Mais" ---------- */
+.ag-tel { display: none !important; }
+@media (max-width: 700px) {
+  .ag-tel { display: flex !important; }
+  .agenda-main > .page-head { flex-wrap: nowrap; gap: 6px; margin-bottom: 8px; }
+  .agenda-main > .page-head > #ag-compacto, .agenda-main > .page-head > #ag-vagas, .agenda-main > .page-head > #ag-sms { display: none; }
+  .agenda-main > .page-head > #ag-title { flex: 1 1 0; margin: 0 0 0 2px; font-size: 0 !important; }
+  .agenda-main > .page-head > #ag-title::after { content: attr(data-curto); font-size: 1.08rem; }
+  .agenda-main > .page-head > .spacer { display: none; }
+  .agenda-main > .page-head > #ag-hol { max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agenda-side > .ag-vista { background: none; border: 0; box-shadow: none; padding: 0; }
+  .agenda-wrap { gap: 8px; }
+  .ag-vista h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .agenda-side .ag-vista #ag-modes { width: 100%; }
+  .agenda-side .ag-vista #ag-modes button { flex: 1 1 0; justify-content: center; padding: 6px 4px; }
+}
+
+/* ---------- fichas de linhas (tratamentos, conta corrente no telemóvel): 1.ª linha = o quê + estado; 2.ª = dados miúdos + valor ---------- */
+.f-rot { display: none; }
+@media (max-width: 700px) {
+  .fichas-sm .f-rot { display: inline; color: var(--graphite); font-weight: 400; }
+  .tbl-wrap.fichas-linhas { padding: 0; border: 0; }
+  .fichas-linhas tr { align-items: center; gap: 2px 10px; }
+  .fichas-linhas table.t td.f-sel { order: 1; flex: 0 0 auto; display: flex; }
+  .fichas-linhas table.t td.f-quem { font-weight: 600; flex: 1 1 50%; }
+  .fichas-linhas table.t td.f-data { order: 1; }
+  .fichas-linhas table.t td.f-meta { order: 4; color: var(--graphite); font-size: .92rem; }
+  .fichas-linhas table.t td.f-data { order: 1; color: var(--ink); }
+  .fichas-linhas table.t td.f-ini { margin-left: 30px; }
+  .fichas-linhas table.t td.f-linha { order: 4; flex: 1 1 100%; overflow-wrap: anywhere; }
+  .fichas-linhas table.t td.f-val { order: 5; margin-left: auto; font-weight: 600; }
+  .fichas-linhas table.t td.f-fim { order: 6; display: flex; }
+  .fichas-linhas table.t td:empty { display: none; }
+}
+@media (max-width: 700px) { .fichas-linhas table.t td { background: none !important; } }
+
+/* ---------- configuração ---------- */
+#cf-body .grid.g2 > * { min-width: 0; }
+#cf-body code { overflow-wrap: anywhere; }
+#cf-body .h-card .badge { margin-left: 6px; font-weight: 500; vertical-align: 1px; }
+#cf-body details.mais-dados { margin: 6px 0 8px; }
+#cf-body details.mais-dados > .form-grid { padding-bottom: 4px; }
+#cf-body form > details.cf-dobra { border-top: 0; padding-top: 0; }
+#cf-autos td { vertical-align: middle; } #cf-autos select { min-width: 12em; }
+.cf-marcas { columns: 2 170px; column-gap: 16px; } .cf-marcas > label { break-inside: avoid; margin: 0 0 4px; align-items: flex-start; }
+@media (max-width: 700px) {
+  /* os seis grupos numa linha que desliza, como os separadores da ficha */
+  nav.subnav.cfg-nav { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  nav.subnav.cfg-nav > details.mais > summary { white-space: nowrap; }
+  #cf-autos td.f-linha select { width: 100%; }
+  #cf-autos td.f-linha { min-width: 0 !important; }
+  #smtp-nota { grid-column: span 2; }
+  #cr-q { max-width: none !important; flex: 1 1 100%; }
+}
+#cf-fer td:nth-child(2) { white-space: nowrap; }
