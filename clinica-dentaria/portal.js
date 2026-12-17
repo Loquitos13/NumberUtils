@@ -49,6 +49,7 @@ const MAX_CODIGOS_DESTINO = 3, MAX_CODIGOS_IP = 10, MAX_ENTRADAS_IP = 20, MAX_NO
 // palavras-passe erradas para a MESMA conta, vindas de quaisquer endereços, em 15 min: acima disto é adivinhação repartida (uma rede de
 // máquinas dá a cada endereço as suas 20 tentativas). Quem se engana sozinho nunca lá chega: o par (conta, endereço) trava-o muito antes.
 const MAX_FALHAS_CONTA = 30;
+const MAX_CONVITES_HORA = 3, MAX_CONVITES_DIA = 10; // convites enviados pela clínica a partir de uma ficha
 const PW_MIN = 10;
 // ligações para definir a palavra-passe: não se envia outra se há uma válida enviada há menos de 5 min; no máximo 5 por dia e por conta
 const ESPERA_LIGACAO = 5 * MIN, MAX_LIGACOES_DIA = 5;
@@ -730,6 +731,11 @@ async function daFicha(m, r2, pid, body, user, res) {
     if (ct.estado === 'sem_email') throw erro(409, 'A ficha não tem e-mail (ou está inativa): a conta da Área do paciente é o e-mail');
     if (ct.estado === 'dependente') throw erro(409, `Esta ficha é dependente de ${ct.de.nome}: quem entra é o encarregado. Envie o convite a partir da ficha dele.`);
     if (ct.estado === 'outra') throw erro(409, `O e-mail desta ficha é a conta de ${ct.de.nome}. Ligue esta ficha ao encarregado ou dê-lhe um e-mail próprio.`);
+    // sem os limites do portal, mas com teto próprio por ficha: um clique repetido (ou uma conta interna abusada) não enche a caixa de correio de ninguém.
+    // O convite NÃO fecha as sessões abertas dessa conta: só a palavra-passe nova, quando o paciente a definir pela ligação, as encerra.
+    const conv = all("SELECT t FROM portal_codigos WHERE paciente_id=? AND finalidade='convite' AND t > ?", ct.conta.id, Date.now() - 24 * 60 * MIN), naHora = conv.filter(l => Date.now() - Number(l.t) < 60 * MIN).length;
+    if (naHora >= MAX_CONVITES_HORA) throw erro(429, `Já foram enviados ${naHora} convites para esta ficha na última hora. O paciente deve usar o mais recente (vale 24 horas); se não o recebeu, confirme o e-mail da ficha e tente daqui a uma hora.`, 'convites');
+    if (conv.length >= MAX_CONVITES_DIA) throw erro(429, `Já foram enviados ${conv.length} convites para esta ficha nas últimas 24 horas. Confirme o e-mail da ficha com o paciente e volte a tentar amanhã.`, 'convites');
     try { await enviarLigacao(c, ct.conta, 'convite', true); } catch (e) { throw erro(502, 'Não foi possível enviar o e-mail: ' + String(e.message).slice(0, 200)); }
     D.log(user.id, 'convite para a Área do paciente', `paciente=${pid}`);
     return ler();
@@ -761,6 +767,14 @@ function validarResponsavel(id, o, user) {
     if (id && get('SELECT 1 FROM pacientes WHERE responsavel_id=?', id)) throw erro(409, 'Este paciente é encarregado de outros: não pode passar a dependente');
   }
   D.log(user.id, 'encarregado do paciente', `paciente=${id ?? 'novo'}: ${atual ?? '—'} → ${novo ?? '—'}`);
+}
+// As mesmas regras de estrutura, conferidas DENTRO da transação que grava a ficha (as transações de escrita correm uma de cada vez, em
+// todas as instâncias: db.js tx): dois pedidos ao mesmo tempo — A passa a dependente de B e B de A — já não deixam uma cadeia nem um ciclo.
+function conferirCadeia(id, responsavelId) {
+  const novo = Number(responsavelId) || null;
+  if (!novo) return;
+  if (get('SELECT responsavel_id r FROM pacientes WHERE id=?', novo)?.r) throw erro(409, 'O encarregado escolhido é, ele próprio, dependente de outra pessoa');
+  if (id && get('SELECT 1 FROM pacientes WHERE responsavel_id=?', id)) throw erro(409, 'Este paciente é encarregado de outros: não pode passar a dependente');
 }
 
 // E-mail da ficha no CRUD interno. A conta da Área do paciente É o e-mail, por isso:
@@ -876,4 +890,4 @@ function ligar(s) {
   return module.exports;
 }
 
-module.exports = { ligar, tratar, daFicha, validarResponsavel, validarEmailDaConta, emailMudadoPelaClinica, destinoDe, telemovelDe, contaDe, dimensoes, vagas, regras };
+module.exports = { ligar, tratar, daFicha, validarResponsavel, conferirCadeia, validarEmailDaConta, emailMudadoPelaClinica, destinoDe, telemovelDe, contaDe, dimensoes, vagas, regras };

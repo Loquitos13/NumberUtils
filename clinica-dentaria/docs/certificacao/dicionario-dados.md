@@ -319,7 +319,7 @@ Sessões abertas (expiram ao fim de 12 horas).
 
 | Coluna | Tipo | Obrigatória | Omissão | Descrição |
 |---|---|---|---|---|
-| `token` (chave) | text | sim |  | Identificador aleatório da sessão, guardado no cookie. |
+| `token` (chave) | text | sim |  | Resumo SHA-256 do identificador aleatório da sessão (o identificador só existe no cookie). |
 | `user_id` | integer |  |  | Utilizador da sessão (→ users.id). |
 | `criado_em` | text |  |  | Data e hora do login. |
 | `formacao` | integer |  | `0` | 1 = sessão em modo de formação (ligado pelo administrador): os documentos emitidos nesta sessão saem nas séries de formação. |

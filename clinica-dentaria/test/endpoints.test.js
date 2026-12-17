@@ -45,7 +45,7 @@ before(async () => {
     if (perfil !== 'trocar') assert.equal((await pedido('POST', '/api/password', { ck: ck[perfil], corpo: { atual: 'provisoria1', nova: 'nova-pw-' + perfil } })).status, 200);
   }
   ck.expirada = 'sid=sessao-expirada-teste';
-  D.run("INSERT INTO sessions VALUES ('sessao-expirada-teste', 1, agora('-13 hours'))");
+  D.run("INSERT INTO sessions VALUES (?, 1, agora('-13 hours'))", require('node:crypto').createHash('sha256').update('sessao-expirada-teste').digest('hex')); // na tabela fica o resumo do token
   ck.nenhuma = undefined;
   D.run("INSERT INTO pacientes (id, numero, nome) VALUES (1, 1, 'Paciente da matriz')"); D.get("SELECT setval(pg_get_serial_sequence('pacientes','id'), 1)"); // id explícito: a sequência do Postgres não avança sozinha
   // as leituras pacientes/1/... têm de encontrar a ficha
@@ -88,7 +88,7 @@ ep('todos', 'DELETE', `marcacoes/${N}`); ep('todos', 'GET', 'pesquisa-vagas?medi
 ep('todos', 'GET', 'listagens/agenda'); ep('todos', 'GET', 'feriados');
 ep('todos', 'GET', 'orcamentos'); ep('todos', 'GET', `orcamentos/${N}`); ep('todos', 'POST', 'orcamentos', {}); ep('todos', 'PUT', `orcamentos/${N}`, {});
 ep('todos', 'POST', `orcamentos/${N}/aceitar`, {}); ep('todos', 'POST', `orcamentos/${N}/recusar`, {}); ep('todos', 'DELETE', `orcamentos/${N}`);
-ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('todos', 'POST', `documentos/${N}/anular`, {}, { semMedico: true }); // o médico não anula documentos
+ep('todos', 'GET', 'documentos'); ep('todos', 'GET', `documentos/${N}`); ep('todos', 'POST', 'documentos', {}); ep('admin', 'POST', `documentos/${N}/anular`, {}, { rececao: true }); // anular documentos: só administradores e receção
 ep('todos', 'POST', `documentos/${N}/email`, {}); ep('todos', 'POST', 'recibos', {}); ep('todos', 'GET', 'devedores');
 ep('todos', 'GET', 'stocks/existencias'); ep('todos', 'GET', 'stocks/lotes?produto_id=1'); ep('todos', 'GET', 'stocks/movimentos'); ep('todos', 'POST', 'stocks/transferir', {});
 ep('todos', 'GET', 'proteses'); ep('todos', 'GET', 'estatisticas'); ep('todos', 'GET', 'aniversarios'); ep('todos', 'GET', 'revisoes');
@@ -372,7 +372,7 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
 test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
   const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'utilizadores', 'versao']);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'segredos', 'utilizadores', 'versao']);
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);

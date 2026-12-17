@@ -357,10 +357,12 @@ CREATE TABLE IF NOT EXISTS portal_pacientes (
   paciente_id INTEGER PRIMARY KEY REFERENCES pacientes(id) ON DELETE CASCADE, acesso_em TEXT, entidade_id INTEGER, beneficiario TEXT, seguro_em TEXT);
 `;
 // tabelas que não vão no clinica.sql da cópia de segurança: os ficheiros vão no ZIP como ficheiros; o resto é estado de minutos
-const FORA_DA_COPIA = ['ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_codigos', 'portal_sessoes'];
+const FORA_DA_COPIA = ['ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_codigos', 'portal_sessoes', 'sessions']; // sessões: nada que sirva para entrar sai na cópia
 
 // migrações simples (colunas novas) para bases de dados criadas por versões anteriores
 const MIGRACOES = [
+  // sessões internas: guarda-se só o resumo SHA-256 do token do cookie (quem ler a tabela não fica com sessões utilizáveis); as que estavam abertas continuam
+  "UPDATE sessions SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex') WHERE length(token) <> 64",
   'ALTER TABLE orcamento_linhas ADD COLUMN tratamento_id INTEGER',
   'ALTER TABLE especialidades ADD COLUMN abreviatura TEXT',
   'ALTER TABLE servicos ADD COLUMN iva_id INTEGER',
@@ -1080,10 +1082,59 @@ const listarFicheiros = (prefixo = '') => all('SELECT caminho, mime, tamanho, cr
 
 // Lê-se várias vezes no mesmo pedido (seis numa cobrança, cada uma uma ida à base de dados): a leitura vale até ao fim do turno síncrono
 // em curso (um pedido não cede a vez a outro a meio) ou até alguém escrever na tabela (run/exec) ou desfazer uma transação.
+// ---------- segredos da configuração, cifrados em repouso ----------
+// A palavra-passe do SMTP e o token/chave do fornecedor de SMS (config smtp_password, sms_token) ficam na base de dados cifrados com
+// AES-256-GCM ("cif1:" + iv, etiqueta e texto cifrado em base64url; o nome da chave de config vai como dado autenticado). A chave vem de
+// SEGREDO_APP (variável de ambiente, 32 caracteres ou mais) ou, numa instalação local sem ela, de DATA_DIR/segredo-app.key (criado no
+// arranque, só legível pelo dono). No modo remoto sem SEGREDO_APP não há onde guardar uma chave: os valores ficam em claro e o painel
+// do administrador avisa. A cópia de segurança leva-os como estão na base de dados (cifrados): repor noutra máquina sem a mesma chave
+// não parte nada — esses dois valores leem-se vazios e o painel pede para os voltar a escrever.
+const SEGREDOS_CFG = ['smtp_password', 'sms_token'], CIF = 'cif1:', F_SEGREDO = path.join(DATA_DIR, 'segredo-app.key');
+const chaveSegredos = (() => {
+  const env = process.env.SEGREDO_APP || '';
+  if (env.length >= 32) return { k: Buffer.from(crypto.hkdfSync('sha256', env, '', 'clinica-config-v1', 32)), origem: 'SEGREDO_APP' };
+  if (env) console.error('SEGREDO_APP ignorada: tem de ter pelo menos 32 caracteres.');
+  if (remoto) return null;
+  try {
+    if (!fs.existsSync(F_SEGREDO)) try { fs.writeFileSync(F_SEGREDO, crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    const k = Buffer.from(fs.readFileSync(F_SEGREDO, 'utf8').trim(), 'hex');
+    if (k.length !== 32) throw new Error('conteúdo inválido');
+    return { k, origem: 'ficheiro' };
+  } catch (e) { console.error(`Chave dos segredos (${F_SEGREDO}): ${e.message}. A palavra-passe do SMTP e o token de SMS ficam por cifrar.`); return null; }
+})();
+function cifrarSegredo(chave, v) {
+  if (!chaveSegredos || v == null || v === '' || String(v).startsWith(CIF)) return v;
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', chaveSegredos.k, iv);
+  c.setAAD(Buffer.from(chave));
+  const ct = Buffer.concat([c.update(String(v), 'utf8'), c.final()]);
+  return CIF + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64url');
+}
+// → o valor em claro; null se está cifrado e não se consegue ler (falta a chave ou é outra)
+function decifrarSegredo(chave, v) {
+  if (typeof v !== 'string' || !v.startsWith(CIF)) return v;
+  if (!chaveSegredos) return null;
+  try {
+    const b = Buffer.from(v.slice(CIF.length), 'base64url'), d = crypto.createDecipheriv('aes-256-gcm', chaveSegredos.k, b.subarray(0, 12));
+    d.setAAD(Buffer.from(chave)); d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+// grava um valor de config; os segredos vão cifrados (havendo chave)
+const gravarConfig = (chave, valor) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', chave,
+  SEGREDOS_CFG.includes(chave) ? cifrarSegredo(chave, valor == null ? '' : String(valor)) : valor == null ? '' : String(valor));
+// estado para o painel do administrador: { cifrados, origem, em_claro: [chaves], ilegiveis: [chaves] } — nunca os valores
+function estadoSegredos() {
+  const linhas = all(`SELECT chave, valor FROM config WHERE chave IN (${SEGREDOS_CFG.map(() => '?').join(',')}) AND valor <> ''`, ...SEGREDOS_CFG);
+  return { cifrados: !!chaveSegredos, origem: chaveSegredos?.origem || null, em_claro: linhas.filter(l => !l.valor.startsWith(CIF)).map(l => l.chave),
+    ilegiveis: linhas.filter(l => decifrarSegredo(l.chave, l.valor) === null).map(l => l.chave) };
+}
+// valores gravados antes de haver cifra (ou antes de haver chave): cifram-se no arranque
+if (chaveSegredos && !faltaAdmin) for (const l of all(`SELECT chave, valor FROM config WHERE chave IN (${SEGREDOS_CFG.map(() => '?').join(',')}) AND valor <> '' AND NOT starts_with(valor, ?)`, ...SEGREDOS_CFG, CIF)) gravarConfig(l.chave, l.valor);
+
 function getConfig() {
   if (!cfgMemo) {
     const o = {};
-    for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = r.valor;
+    for (const r of all('SELECT chave, valor FROM config')) o[r.chave] = SEGREDOS_CFG.includes(r.chave) ? decifrarSegredo(r.chave, r.valor) ?? '' : r.valor;
     cfgMemo = o; queueMicrotask(() => { cfgMemo = null; });
   }
   return { ...cfgMemo };
@@ -1094,4 +1145,4 @@ function log(userId, acao, detalhe) {
 }
 
 module.exports = { ISENCOES, AUTOMATISMOS, db, DB_FILE, DATA_DIR, remoto, faltaAdmin, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas,
-  lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, log, addDays, validarNif, validarDataNasc };
+  lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, gravarConfig, estadoSegredos, SEGREDOS_CFG, log, addDays, validarNif, validarDataNasc };

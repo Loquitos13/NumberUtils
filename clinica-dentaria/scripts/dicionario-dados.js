@@ -187,7 +187,7 @@ const T = {
     trocar_pw: '1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador).',
   }],
   sessions: ['Sessões abertas (expiram ao fim de 12 horas).', {
-    token: 'Identificador aleatório da sessão, guardado no cookie.',
+    token: 'Resumo SHA-256 do identificador aleatório da sessão (o identificador só existe no cookie).',
     user_id: 'Utilizador da sessão (→ users.id).',
     criado_em: 'Data e hora do login.',
     formacao: '1 = sessão em modo de formação (ligado pelo administrador): os documentos emitidos nesta sessão saem nas séries de formação.',
