@@ -29,20 +29,20 @@ route('agenda', async (view, params) => {
       ${L().config.agenda_mensagem ? `<div class="alert info" style="white-space:pre-wrap">${esc(L().config.agenda_mensagem)}</div>` : ''}
       <div class="card ag-cal"><div id="minical" class="mini-cal"></div></div>
       <div class="card ag-vista">
-        <h2 id="ag-vista-h" style="font-size:.92rem">Vista</h2>
+        <h2 id="ag-vista-h">Vista</h2>
         <div class="subnav" id="ag-modes" role="group" aria-labelledby="ag-vista-h">
           ${[['dia', 'Dia'], ['semana', 'Semana'], ['gabinetes', 'Gabinetes'], ['lista', 'Lista']].map(([k, l]) => `<button class="sm ${AG.mode === k ? 'active' : ''}" aria-pressed="${AG.mode === k}" data-m="${k}">${l}</button>`).join('')}
         </div>
       </div>
       <div class="card" id="ag-filter"></div>
-      <div class="card"><div class="row between"><h2 style="margin:0;font-size:.92rem">Lista de espera</h2><span class="badge warn" id="ag-esp-n">…</span></div>
+      <div class="card"><div class="row between"><h2 style="margin:0">Lista de espera</h2><span class="badge warn n" id="ag-esp-n">…</span></div>
         <div class="row" style="margin-top:8px"><button class="sm" id="ag-esp">Ver lista</button><button class="sm" id="ag-esp-add">Adicionar</button></div></div>
       <div class="card"><details><summary>Legenda dos estados</summary><div class="legend" style="margin-top:8px">${ativos(L().estados).map(e => `<span><span class="dot" style="background:${esc(e.cor)}"></span>${esc(e.nome)}</span>`).join('')}</div></details></div>
     </div>
     <div class="agenda-main">
       <div class="page-head">
         <button id="ag-prev" class="icon" aria-label="Anterior" title="Anterior"><i data-ic="chevron-left"></i></button><button id="ag-today">Hoje</button><button id="ag-next" class="icon" aria-label="Seguinte" title="Seguinte"><i data-ic="chevron-right"></i></button>
-        <h1 id="ag-title" style="font-size:1.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0"></h1>
+        <h1 id="ag-title"></h1>
         <span id="ag-hol" class="badge danger hidden"></span>
         <div class="spacer"></div>
         <button id="ag-compacto" aria-pressed="${SLOT_H < 22}" title="Linhas mais baixas para ver o dia inteiro">Compacto</button>
@@ -197,7 +197,7 @@ async function drawAgenda() {
   const rm = AG.remarcar;
   let h = (rm ? `<div class="alert info row between" role="status" style="margin-bottom:8px"><span>A remarcar <b>${esc(rm.paciente_nome)}</b> (${fmtDT(rm.inicio)}) — clique numa hora livre, ou escolha-a com as setas e Enter. Esc cancela.</span><button class="sm" data-rm-x>Cancelar remarcação</button></div>` : '') +
     `<div class="cal" style="grid-template-columns:56px ${cols.map(c => `minmax(${Math.max(AG.mode === 'semana' ? 110 : 150, c.nLanes * 110)}px,1fr)`).join(' ')}">
-    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh" title="${esc(c.hol ? `${c.title} — feriado: ${c.hol}` : c.title)}">${c.color ? `<span class="dot" style="background:${esc(c.color)}"></span>` : ''}${esc(t)}</div>`; }).join('')}
+    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh${c.date === isoDate() && AG.mode === 'semana' ? ' hoje' : ''}" title="${esc(c.hol ? `${c.title} — feriado: ${c.hol}` : c.title)}"${c.color ? ` style="--md:${esc(c.color)}"` : ''}>${esc(t)}</div>`; }).join('')}
     <div class="times" style="height:${H}px">`;
   for (let i = 0; i < nSlots; i++) {
     const t = t0 + i * step;
@@ -229,7 +229,7 @@ async function drawAgenda() {
       const sub = AG.mode === 'gabinetes' ? e.medico_nome : (e.servico_nome || '');
       const estreito = nL >= 3; // faixa estreita: o nome vai primeiro, a hora passa para a 2.ª linha
       h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, !inact && respostaTxt(e), portalTxt(e), cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
-        style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
+        style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};--md:${esc(e.medico_cor || e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
         title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${!inact && respostaTxt(e) ? ' · ' + respostaTxt(e) + (e.desmarcar_motivo ? ': ' + e.desmarcar_motivo : '') : ''}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
         <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
     }
@@ -343,7 +343,9 @@ async function drawAgenda() {
     $('[data-rm-x]', body).onclick = () => { AG.remarcar = null; drawAgenda(); };
     const c = cols.find(c => c.filter(rm)) || cols[0];
     ($(`[data-col="${c.key}"] .slot[data-t="${fmtTime(rm.inicio)}"]`, cal) || $('.slot', cal))?.focus();
-  } else if (AG.date === isoDate()) cal.scrollTop = Math.max(0, (nowMin - t0) * pxMin - 120); // rola até à hora atual
+  } else if (AG.date === isoDate() && nowMin >= t0 && nowMin <= t1) cal.scrollTop = Math.max(0, (nowMin - t0) * pxMin - cal.clientHeight / 3); // a hora atual fica no terço de cima
+  // fora do horário (ou noutro dia): a grelha abre na 1.ª marcação, com uma hora de folga por cima, e não numa tarde vazia
+  else { const p = Math.min(...cols.flatMap(c => c.evs.map(e => toMin(fmtTime(e.inicio))))); if (Number.isFinite(p)) cal.scrollTop = Math.max(0, (p - t0 - 60) * pxMin); }
 }
 const diaLembretes = () => addDays(AG.date, AG.date === isoDate() ? 1 : 0); // hoje → lembretes de amanhã
 document.addEventListener('keydown', e => {

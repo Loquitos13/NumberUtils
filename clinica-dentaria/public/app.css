@@ -233,11 +233,11 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .subnav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 7px 10px; color: var(--graphite); font-weight: 400; margin-bottom: -1px; }
 .subnav button:hover { color: var(--ink); background: none; }
 .subnav button.active { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; }
-#ag-modes { display: flex; width: fit-content; max-width: 100%; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); overflow: hidden; }
+#ag-modes { display: flex; width: fit-content; max-width: 100%; border: 1px solid #c4c9d2; border-radius: var(--r); background: var(--sheet); overflow: hidden; margin-bottom: 0; gap: 0; }
 #ag-modes button { margin: 0; border: 0; border-left: 1px solid var(--rule-2); padding: 4px 11px; color: var(--ink); }
 #ag-modes button:first-child { border-left: 0; }
 #ag-modes button:hover { background: var(--hover); }
-#ag-modes button.active { background: var(--blue-wash); color: var(--blue-ink); border-bottom-color: transparent; }
+#ag-modes button.active { background: var(--navy); color: #fff; border-bottom-color: transparent; font-weight: 600; }
 
 .empty { padding: 20px 0; color: var(--muted); }
 .alert { padding: 5px 0 5px 12px; border-left: 3px solid #c98a1e; color: var(--ink); margin-bottom: 10px; }
@@ -294,8 +294,11 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .agenda-side #ag-modes button { padding: 4px 0; justify-content: center; border-left: 0; border-top: 1px solid var(--rule-2); }
 .agenda-side #ag-modes button:nth-child(-n+2) { border-top: 0; }
 .agenda-side #ag-modes button:nth-child(even) { border-left: 1px solid var(--rule-2); }
-.agenda-wrap { display: flex; gap: 12px; align-items: flex-start; }
-.agenda-side { width: 232px; flex-shrink: 0; }
+.agenda-wrap { display: flex; gap: 32px; align-items: flex-start; }
+.agenda-side { width: 216px; flex-shrink: 0; }
+.agenda-side > .card { margin-bottom: 16px; } .agenda-side > .card + .card { padding-top: 14px; }
+#ag-title { font-size: 1.38rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-left: 6px; }
+.agenda-main > .page-head { margin-bottom: 12px; }
 .agenda-main { flex: 1; min-width: 0; }
 /* ≤1100: a grelha vem primeiro; só a Vista (.ag-vista) sobe para uma linha compacta por cima dela */
 @media (max-width: 1100px) {
@@ -325,37 +328,42 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .mini-cal td { padding: 3px 0; cursor: pointer; border-radius: 3px; }
 .mini-cal td:hover { background: var(--hover); }
 .mini-cal td.other { color: var(--muted); }
-.mini-cal td.today { font-weight: 700; color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
-.mini-cal td.sel { background: var(--blue); color: #fff; }
+.mini-cal td.today { font-weight: 700; color: var(--navy); box-shadow: inset 0 0 0 1px var(--navy); }
+.mini-cal td.sel { background: var(--navy); color: #fff; }
 .mini-cal td.hol { color: var(--red); }
 .mini-cal td.sel.hol { color: #fff; }
-.cal { display: grid; user-select: none; scroll-padding: 34px 0 0 56px; border: 1px solid var(--rule); border-radius: var(--r-lg); background: var(--sheet); overflow: auto; max-height: calc(100vh - 150px); position: relative; }
-.cal .colh { position: sticky; top: 0; z-index: 5; background: #f6f7f9; border-bottom: 1px solid var(--rule); border-left: 1px solid var(--rule-2); padding: 6px; text-align: center; font-weight: 600; font-size: .86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* grelha: linhas finas como um livro de marcações; a cor é a do médico */
+.cal { display: grid; user-select: none; scroll-padding: 34px 0 0 56px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); background: var(--sheet); overflow: auto; max-height: calc(100vh - 168px); position: relative; }
+.cal .colh { position: sticky; top: 0; z-index: 5; background: var(--sheet); border-bottom: 1px solid var(--rule); border-left: 1px solid var(--rule-2); padding: 9px 8px 7px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal .colh[style] { box-shadow: inset 0 3px 0 var(--md); } /* dia: uma coluna por médico, com a cor dele no topo */
+.cal .colh.hoje { color: var(--navy); box-shadow: inset 0 3px 0 var(--navy); }
 .cal .colh.corner { left: 0; z-index: 6; border-left: 0; }
 .cal .times { position: sticky; left: 0; z-index: 4; background: var(--sheet); border-right: 1px solid var(--rule-2); }
-.cal .tlabel { font-size: .85rem; color: var(--muted); text-align: right; padding-right: 6px; transform: translateY(-7px); font-variant-numeric: tabular-nums; }
+.cal .tlabel { font-size: .85rem; color: var(--muted); text-align: right; padding-right: 8px; transform: translateY(-7px); font-variant-numeric: tabular-nums; }
 .cal .col { position: relative; border-left: 1px solid var(--rule-2); }
-.cal .slot { border-bottom: 1px dotted #e9ecf0; cursor: pointer; }
+.cal .slot { border-bottom: 1px dotted #e4e7ec; cursor: pointer; }
 .cal .slot.hour { border-bottom: 1px solid var(--rule-2); }
 .cal .slot:hover { background: var(--blue-wash); }
-.cal .col.closed, .cal .slot.closed { background: #f1f2f5; }
-.cal .slot.past { background: #f7f8fa; }
+.cal .col.closed, .cal .slot.closed { background: var(--paper); }
+.cal .slot.past { background: #fafbfc; }
 .cal .slot.closed:hover, .cal .slot.past:hover { background: var(--hover); }
-/* marcação: cartão tingido pela cor do estado, contorno inteiro */
-.ev { --st: var(--blue); position: absolute; left: 3px; right: 3px; border-radius: 3px; padding: 2px 6px; font-size: .85rem; overflow: hidden; cursor: pointer; color: var(--ink);
-  background: color-mix(in srgb, var(--st) 11%, #fff); border: 1px solid color-mix(in srgb, var(--st) 55%, #fff); line-height: 1.3; z-index: 2; transition: box-shadow .12s; }
+/* marcação: fundo na cor do médico (esbatida), barra cheia à esquerda; o estado é o ponto antes da hora */
+.ev { --st: var(--graphite); --md: var(--navy); position: absolute; left: 3px; right: 3px; border-radius: 2px; padding: 2px 6px 2px 7px; font-size: .92rem; overflow: hidden; cursor: pointer; color: var(--ink);
+  background: color-mix(in srgb, var(--md) 13%, #fff); border-left: 3px solid var(--md); line-height: 1.3; z-index: 2; transition: box-shadow .12s ease; }
 .ev:hover { z-index: 3; box-shadow: var(--shadow-pop); }
+.ev:focus-visible { outline-offset: 0; z-index: 3; }
 .ev .h { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ev .h .dot { background: var(--st); margin-right: 4px; }
+.ev .h .num { font-weight: 500; }
+.ev .h .dot { background: var(--st); margin-right: 5px; width: 7px; height: 7px; box-shadow: 0 0 0 1.5px #fff; }
 .ev .small { font-size: 1em; color: var(--graphite); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev.curta .small { display: none; }
-.ev.inact { opacity: .6; } .ev.inact .h { text-decoration: line-through; }
+.ev.inact { background: color-mix(in srgb, var(--md) 5%, #fff); border-left-color: color-mix(in srgb, var(--md) 40%, #fff); color: var(--muted); } .ev.inact .h { text-decoration: line-through; font-weight: 500; } .ev.inact .small { color: var(--muted); }
 /* paciente não atribuído ao médico: visível para escalonamento, esbatido e sem abrir */
 .ev.alheia { opacity: .45; cursor: not-allowed; } tr.alheia td { opacity: .55; }
-.now-line { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--red); z-index: 3; pointer-events: none; }
-.now-line::before { content: ""; position: absolute; left: -4px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
-.blk { position: absolute; left: 0; right: 0; z-index: 1; background: repeating-linear-gradient(135deg, rgba(184, 32, 45, .07), rgba(184, 32, 45, .07) 6px, rgba(184, 32, 45, .13) 6px, rgba(184, 32, 45, .13) 12px);
-  color: var(--red-ink); font-size: .85rem; font-weight: 600; padding: 3px 6px; overflow: clip; cursor: pointer; border-top: 1px solid rgba(184, 32, 45, .45); border-bottom: 1px solid rgba(184, 32, 45, .45);
+.now-line { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--red); z-index: 3; pointer-events: none; }
+.now-line::before { content: ""; position: absolute; left: -3px; top: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+.blk { position: absolute; left: 0; right: 0; z-index: 1; background: repeating-linear-gradient(135deg, rgba(184, 32, 45, .05), rgba(184, 32, 45, .05) 6px, rgba(184, 32, 45, .1) 6px, rgba(184, 32, 45, .1) 12px);
+  color: var(--red-ink); font-size: .85rem; font-weight: 600; padding: 3px 6px; overflow: clip; cursor: pointer; border-top: 1px solid rgba(184, 32, 45, .4); border-bottom: 1px solid rgba(184, 32, 45, .4);
   display: flex; align-items: flex-start; justify-content: flex-end; text-align: right; }
 .blk > * { position: sticky; top: 34px; } /* .blk com overflow: clip, não hidden: hidden prende o sticky ao próprio .blk */
 .legend { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: .85rem; }
@@ -822,3 +830,5 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 table.t td a:not(.btn):not(.lnk), .od-hist a:not(.btn):not(.lnk) { color: var(--ink); font-weight: 500; text-decoration-color: transparent; }
 table.t td a:not(.btn):not(.lnk):hover, .od-hist a:not(.btn):not(.lnk):hover { color: var(--navy); text-decoration-color: currentColor; }
 #in-hoje td.f-hora b { font-size: 1.08rem; font-weight: 600; }
+/* agenda: abaixo de 1500 px o "Compacto" vai para o "Mais ⋯" (a barra cabe numa linha com a data) */
+@media (max-width: 1500px) { .agenda-main > .page-head > #ag-compacto { display: none; } .mais-menu > .ag-tel[data-clica="ag-compacto"] { display: flex !important; } }
