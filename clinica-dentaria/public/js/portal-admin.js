@@ -17,19 +17,26 @@ async function portalNaFicha(p) {
   if (!e || !el) return;
   const pode = ['admin', 'rececao'].includes(App.user.perfil), ct = e.conta || {}, deps = e.dependentes || [];
   const lig = x => x ? `<a href="#/paciente/${x.id}">${esc(x.nome)}</a>` : 'outra ficha';
-  const conta = { sem_email: 'sem conta (a ficha não tem e-mail)', dependente: `entra o encarregado, ${lig(ct.de)}`, outra: `o e-mail desta ficha é a conta de ${lig(ct.de)}`,
+  const enc = e.encarregado, cp = e.conta_propria, propria = !!(enc && cp && cp.ativa && ['por_definir', 'ativa'].includes(ct.estado));
+  const maior = pode && enc && p.data_nasc && idade(p.data_nasc) >= 18;
+  const conta = propria ? `conta própria ${ct.estado === 'ativa' ? 'ativa' : 'por ativar (ainda não escolheu a palavra-passe)'} · o encarregado, ${lig(enc)}, também vê esta ficha` : { sem_email: 'sem conta (a ficha não tem e-mail)', dependente: `entra o encarregado, ${lig(ct.de)}`, outra: `o e-mail desta ficha é a conta de ${lig(ct.de)}`,
     por_definir: 'conta por ativar (ainda não escolheu a palavra-passe)', ativa: 'conta ativa' }[ct.estado] || '';
+  // dependente: a receção pode dar-lhe conta própria (entra com o e-mail dele e vê só a sua ficha)
+  const bPropria = pode && e.ligado && cp ? `<button type="button" class="sm ghost" id="pf-propria" data-v="${cp.ativa ? 0 : 1}" title="${esc(cp.ativa ? 'Volta a entrar só o encarregado; a palavra-passe do dependente deixa de servir' : cp.impedimento || 'O dependente passa a entrar com o seu e-mail e vê só a sua ficha; o encarregado continua a vê-la')}">${cp.ativa ? 'Retirar conta própria' : 'Permitir conta própria'}</button>` : '';
   const acesso = ['por_definir', 'ativa'].includes(ct.estado) ? (e.acesso_em ? ' · último acesso ' + fmtDT(e.acesso_em.replace(' ', 'T')) : ' · nunca entrou') : '';
   const convite = pode && e.ligado && ['por_definir', 'ativa'].includes(ct.estado);
-  if (!e.ligado && !e.acesso_em && !e.seguro && !deps.length && ct.estado !== 'dependente') return;
+  if (!e.ligado && !e.acesso_em && !e.seguro && !deps.length && ct.estado !== 'dependente' && !enc) return;
   el.innerHTML = `${e.ligado || e.acesso_em ? `<div class="muted small row" style="margin-top:8px;gap:8px"><span>Área do paciente: ${conta}${acesso}</span>
-      ${convite ? `<button type="button" class="sm ghost" id="pf-convite" title="Envia para o e-mail da ficha uma ligação para escolher a palavra-passe (vale 24 horas)">${ct.estado === 'ativa' ? 'Enviar ligação para nova palavra-passe' : 'Enviar convite'}</button>` : ''}</div>` : ''}
-    ${!e.ligado && ct.estado === 'dependente' ? `<div class="muted small" style="margin-top:8px">Encarregado: ${lig(ct.de)}</div>` : ''}
+      ${convite ? `<button type="button" class="sm ghost" id="pf-convite" title="Envia para o e-mail da ficha uma ligação para escolher a palavra-passe (vale 24 horas)">${ct.estado === 'ativa' ? 'Enviar ligação para nova palavra-passe' : 'Enviar convite'}</button>` : ''}${bPropria}</div>` : ''}
+    ${maior ? `<div class="muted small row" style="margin-top:4px;gap:8px"><span>Já é maior de idade: desligar do encarregado?</span><button type="button" class="sm ghost" id="pf-desligar" title="A ficha deixa de aparecer na Área do paciente do encarregado${propria ? '; a conta própria mantém-se' : ''}">Desligar</button></div>` : ''}
+    ${!e.ligado && (enc || ct.estado === 'dependente') ? `<div class="muted small" style="margin-top:8px">Encarregado: ${lig(enc || ct.de)}</div>` : ''}
     ${deps.length ? `<div class="muted small" style="margin-top:4px">Dependentes (o encarregado vê e marca por eles): ${deps.map(d => `<a href="#/paciente/${d.id}">${esc(d.nome)}</a>${d.data_nasc ? ' (' + idade(d.data_nasc) + ' anos)' : ''}${d.ativo ? '' : ' (inativo)'}`).join(', ')}</div>` : ''}
     ${e.seguro ? `<div class="alert danger row" style="margin:8px 0 0"><span>Seguro indicado pelo paciente, <b>por validar</b>: ${esc(e.seguro.nome)}${e.seguro.beneficiario ? ' · n.º ' + esc(e.seguro.beneficiario) : ''}
       <span class="muted small">(${fmtDT(String(e.seguro.em || '').replace(' ', 'T'))})</span></span><span class="spacer"></span>
       ${pode ? '<button type="button" class="sm primary" data-seg="aceitar">Validar e pôr na ficha</button><button type="button" class="sm ghost" data-seg="rejeitar">Rejeitar</button>' : ''}</div>` : ''}`;
   $$('[data-seg]', el).forEach(b => b.onclick = () => act(async () => { await POST(`pacientes/${p.id}/portal`, { seguro: b.dataset.seg }); render(); }, b.dataset.seg === 'aceitar' ? 'Seguro validado' : 'Indicação rejeitada'));
+  if ($('#pf-propria')) $('#pf-propria').onclick = () => act(async () => { await POST(`pacientes/${p.id}/portal`, { conta_propria: $('#pf-propria').dataset.v === '1' }); render(); }, cp.ativa ? 'Conta própria retirada' : 'Conta própria permitida: envie-lhe o convite');
+  if ($('#pf-desligar')) $('#pf-desligar').onclick = () => act(async () => { await PUT('t/pacientes/' + p.id, { responsavel_id: null }); render(); }, 'Desligado do encarregado');
   if ($('#pf-convite')) $('#pf-convite').onclick = () => act(async () => { await POST(`pacientes/${p.id}/portal`, { convite: true }); }, 'Ligação enviada para o e-mail da ficha');
 }
 
@@ -48,6 +55,11 @@ async function portalSection(body, admin) {
     ${fld('Antecedência mínima (horas)', inp('portal_antecedencia_h', c.portal_antecedencia_h || 24, 'type="number" min="0" max="720"'))}
     ${fld('Marcar até (dias)', inp('portal_max_dias', c.portal_max_dias || 60, 'type="number" min="1" max="365"'))}
     ${fld('Máx. de marcações futuras por paciente', inp('portal_max_futuras', c.portal_max_futuras || 2, 'type="number" min="1" max="10"'), 's2')}
+    ${fld('Desmarcar ou mudar a data até (horas antes)', inp('portal_alterar_h', c.portal_alterar_h || 24, 'type="number" min="0" max="720"'), 's2')}
+    ${fld('Mudanças de data por consulta', inp('portal_max_remarcacoes', c.portal_max_remarcacoes || 3, 'type="number" min="0" max="20"'))}
+    ${fld('Desmarcações por paciente em 30 dias', inp('portal_max_desmarcacoes', c.portal_max_desmarcacoes || 3, 'type="number" min="0" max="50"'))}
+    <div class="s4 small muted">Desmarcar e mudar a data: por pedido, fica o pedido em <a href="#/listagens/pedidos-desmarcacao">Pedidos de desmarcação</a> e a consulta mantém-se; em marcação direta, a consulta é desmarcada ou muda logo de vaga.
+      Dentro da antecedência, ou acima dos limites, o paciente vê «Ligue para a clínica» com o telefone.</div>
     <div class="s4 small muted">A marcação direta só oferece vagas livres (horário, feriados, bloqueios e gabinetes) e fica na agenda como «Pelo paciente». Os pedidos aparecem em <a href="#/comercial">Comercial › Hoje</a>.</div>
     <div class="s4 row"><div class="spacer"></div><button class="primary" id="cf-portal-g" ${admin ? '' : 'disabled'}>Guardar</button></div>
   </form>
@@ -57,7 +69,8 @@ async function portalSection(body, admin) {
   </div>`;
   $('#cf-portal-g').onclick = () => act(async () => {
     const f = readForm($('#cf-portal'));
-    await PUT('config', { portal_url: location.origin, portal_ativo: f.portal_ativo ? '1' : '0', portal_modo: f.portal_modo, portal_antecedencia_h: f.portal_antecedencia_h, portal_max_dias: f.portal_max_dias, portal_max_futuras: f.portal_max_futuras });
+    await PUT('config', { portal_url: location.origin, portal_ativo: f.portal_ativo ? '1' : '0', portal_modo: f.portal_modo, portal_antecedencia_h: f.portal_antecedencia_h, portal_max_dias: f.portal_max_dias, portal_max_futuras: f.portal_max_futuras,
+      portal_alterar_h: f.portal_alterar_h, portal_max_remarcacoes: f.portal_max_remarcacoes, portal_max_desmarcacoes: f.portal_max_desmarcacoes });
     await refreshLookups(); render();
   }, 'Configuração guardada');
   for (const [zona, tabela] of [['#cf-portal-s', 'servicos'], ['#cf-portal-e', 'entidades']]) $(zona).addEventListener('change', e => {

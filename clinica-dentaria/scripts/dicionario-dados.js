@@ -147,6 +147,7 @@ const T = {
     foto: 'Fotografia do paciente.',
     agregado_id: 'Agregado familiar (→ pacientes.id do titular).',
     responsavel_id: 'Encarregado (→ pacientes.id): a conta dele na Área do paciente vê e gere esta ficha. Só a receção e o administrador o definem; um dependente não é encarregado de ninguém.',
+    conta_propria: 'Dependente com conta própria na Área do paciente (1 = entra com o seu e-mail e vê só a sua ficha). Só a receção e o administrador a permitem, e só com um e-mail que não está noutra ficha ativa.',
     alterado_por: 'Último utilizador que alterou a ficha (→ users.id).',
     alterado_em: 'Data e hora da última alteração.',
     origem: 'Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal.',
@@ -328,6 +329,8 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   portal_codigos: ['Área do paciente: ligações de uso único para definir a palavra-passe (1 hora; 24 horas no convite da receção) e códigos de 6 dígitos para confirmar um e-mail ou telemóvel novo (10 minutos). Guarda o destino e só o resumo do token ou do código, as tentativas e se já foi usado; não vão na cópia de segurança.'],
   portal_sessoes: ['Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, a ficha dona da conta, a pessoa escolhida — ela ou um dependente —, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança.'],
   portal_contas: ['Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado.'],
+  portal_alteracoes: ['Área do paciente: desmarcações e mudanças de data feitas pelo paciente (ou pedidas por ele), para os limites de abuso — mudanças por consulta e desmarcações em 30 dias.', {
+    id: 'Identificador do registo.', paciente_id: 'Paciente da consulta (→ pacientes.id).', marcacao_id: 'Consulta alterada (→ marcacoes.id).', tipo: "'desmarcar' ou 'remarcar'.", t: 'Momento (milissegundos desde 1970).' }],
   portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };

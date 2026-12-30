@@ -399,3 +399,40 @@ test('encarregados: a estrutura confere-se dentro da transação que grava (dois
   assert.equal((await api('POST', 't/pacientes', { nome: 'Novo Dependente', data_nasc: '2016-01-01', responsavel_id: B })).status, 409);
   await ok('PUT', 't/pacientes/' + A, { responsavel_id: C });
 });
+
+test('conta própria de um dependente: só a receção e o administrador a dão; não serve para chegar ao encarregado nem para lhe tirar a conta; rotas novas com X-Pessoa alheio dão 404', async () => {
+  const mae = await paciente(), mailMae = `aud${seq}@example.com`, filho = await paciente({ data_nasc: '2011-02-03' }), mailFilho = `aud${seq}@example.com`, irmao = await paciente({ data_nasc: '2013-02-03', email: null });
+  for (const id of [filho, irmao]) await ok('PUT', 't/pacientes/' + id, { responsavel_id: mae });
+  D.run('INSERT INTO pacientes_medicos (paciente_id, medico_id) VALUES (?,?) ON CONFLICT DO NOTHING', filho, MED1);
+  for (const quem of ['med1', 'ass1']) assert.equal((await api('POST', `pacientes/${filho}/portal`, { conta_propria: true }, quem)).status, 403, quem);
+  assert.equal((await api('POST', `pacientes/${filho}/portal`, { conta_propria: true }, 'rec1')).status, 200);
+  // um e-mail que já é a conta de alguém não passa a ser a conta do dependente (nem o do encarregado)
+  assert.equal((await api('POST', `pacientes/${irmao}/portal`, { conta_propria: true })).status, 409);
+  D.run('UPDATE pacientes SET email=? WHERE id=?', mailMae, irmao);
+  assert.equal((await api('POST', `pacientes/${irmao}/portal`, { conta_propria: true })).status, 409);
+  D.run('UPDATE pacientes SET email=? WHERE id=?', mailFilho, irmao);
+  assert.equal((await api('POST', `pacientes/${irmao}/portal`, { conta_propria: true })).status, 409);
+  D.run('UPDATE pacientes SET email=NULL WHERE id=?', irmao);
+  // mesmo com o e-mail repetido à força na base, a conta do encarregado nunca passa para o dependente
+  D.run('UPDATE pacientes SET conta_propria=1, email=? WHERE id=?', mailMae, irmao);
+  assert.equal(PORTAL.contaDe(mailMae).id, mae);
+  D.run('UPDATE pacientes SET conta_propria=0, email=NULL WHERE id=?', irmao);
+  darPw(filho); darPw(mae); semLimites();
+  const sf = await entrar(mailFilho), sm = await entrar(mailMae);
+  const amanha = new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 10);
+  const marc = async pid => (await ok('POST', 'marcacoes', { paciente_id: pid, medico_id: MED1, inicio: `${amanha}T10:00`, fim: `${amanha}T10:30`, forcar: true, sem_aviso: true })).id;
+  const cMae = await marc(mae), cIrmao = await marc(irmao), cFilho = await marc(filho);
+  assert.deepEqual((await portal('GET', '/api/estado', null, { cookie: sf })).body.sessao.pessoas.map(p => p.id), [filho]);
+  for (const [cookie, alheios, consulta] of [[sf, [mae, irmao], cMae], [sm, [999999, 'x'], cFilho]]) for (const id of alheios) {
+    const o = { cookie, headers: { 'X-Pessoa': String(id) } };
+    assert.equal((await portal('GET', `/api/vagas?remarcar=${consulta}`, null, o)).status, 404);
+    for (const acao of ['desmarcar', 'remarcar', 'confirmar']) assert.equal((await portal('POST', `/api/consultas/${consulta}/${acao}`, {}, o)).status, 404, `${acao} como ${id}`);
+  }
+  for (const c of [cMae, cIrmao]) for (const acao of ['desmarcar', 'remarcar']) assert.equal((await portal('POST', `/api/consultas/${c}/${acao}`, {}, { cookie: sf })).status, 404);
+  assert.equal(D.get('SELECT COUNT(*) n FROM marcacoes WHERE id IN (?,?,?) AND desmarcar_em IS NOT NULL', cMae, cIrmao, cFilho).n, 0);
+  // o encarregado não muda o e-mail da conta do dependente (ficava com ela); o dependente desligado a meio deixa de estar ao alcance
+  assert.equal((await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: 'outro.qualquer@example.com' }, { cookie: sm, headers: { 'X-Pessoa': String(filho) } })).status, 409);
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: null });
+  for (const acao of ['desmarcar', 'remarcar']) assert.equal((await portal('POST', `/api/consultas/${cFilho}/${acao}`, {}, { cookie: sm, headers: { 'X-Pessoa': String(filho) } })).status, 404);
+  assert.equal((await portal('POST', `/api/consultas/${cFilho}/desmarcar`, {}, { cookie: sf })).status, 200, 'a conta própria mantém-se, e a consulta é dele');
+});

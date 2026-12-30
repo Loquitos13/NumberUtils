@@ -1034,3 +1034,242 @@ test('só o administrador liga a Área do paciente e marca tratamentos e entidad
   assert.doesNotMatch(sql, /portal_codigos|portal_sessoes/);
   assert.match(sql, /portal_pacientes/, 'o estado do portal por paciente (seguro por validar) vai na cópia');
 });
+
+// ---------- 9. desmarcar e mudar a data; conta própria do dependente ----------
+const marcacao = id => ok('GET', 'marcacoes/' + id);
+test('por pedido: desmarcar e pedir outra data são o pedido de desmarcação das mensagens; antecedência mínima e limites levam a "ligue para a clínica"', async () => {
+  relogio(42, '09:00'); // terça-feira
+  await ok('PUT', 'config', { portal_modo: 'pedido' }); await ok('PUT', 't/servicos/' + SV, { portal: 1 });
+  const P = await paciente({ nome: 'Paula Pedido' }), s = await entrar(`p${seq}@example.com`);
+  const perto = await marcar(P, 42, '15:00'), m1 = await marcar(P, 44, '10:00');
+  let r = (await portal('GET', '/api/consultas', null, s)).body;
+  assert.deepEqual(r.alterar, { horas: 24, desmarcar: 'pedido' });
+  assert.deepEqual(r.proximas.map(m => [m.id, m.pode_alterar, m.mudar]), [[perto, false, 'pedido'], [m1, true, 'pedido']]);
+  assert.ok(r.passadas.every(m => m.mudar === null && m.pode_alterar === false));
+  // dentro das 24 h: nem desmarcar nem mudar; confirmar continua a poder
+  for (const acao of ['desmarcar', 'remarcar']) {
+    const x = await portal('POST', `/api/consultas/${perto}/${acao}`, { motivo: 'x' }, s);
+    assert.equal(x.status, 409, acao); assert.equal(x.body.codigo, 'prazo'); assert.match(x.body.erro, /menos de 24 horas.*Ligue para a clínica: 220000000\./);
+  }
+  assert.equal((await marcacao(perto)).desmarcar_em, null);
+  assert.equal((await portal('POST', `/api/consultas/${perto}/confirmar`, null, s)).status, 200);
+  await ok('PUT', 'config', { portal_alterar_h: '2' });
+  assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas[0].pode_alterar, true, 'a antecedência é a que a administração configurar');
+  await ok('PUT', 'config', { portal_alterar_h: '24' });
+  // pedir outra data: fica o pedido na marcação (não se apaga nem liberta o horário) e a receção vê-o onde vê os pedidos de desmarcação
+  r = await portal('POST', `/api/consultas/${m1}/remarcar`, { motivo: '=De tarde,\nse der' }, s);
+  assert.deepEqual([r.status, r.body], [200, { ok: true, pedido: true }]);
+  let m = await marcacao(m1);
+  assert.ok(m.desmarcar_em); assert.equal(m.desmarcar_motivo, 'Pede outra data: De tarde, se der'); assert.equal(m.inicio, `${dia(44)}T10:00`);
+  assert.ok((await ok('GET', 'listagens/pedidos-desmarcacao')).rows.some(x => x.id === m1));
+  assert.ok((await ok('GET', 'comercial/hoje')).itens.some(i => i.tipo === 'desmarcacao' && i.marcacao_id === m1));
+  assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas.find(x => x.id === m1).pediu_desmarcar, true);
+  // limite de pedidos de outra data por consulta (3): o 4.º manda ligar
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await portal('POST', `/api/consultas/${m1}/confirmar`, null, s)).status, 200); // "afinal posso ir"
+    assert.equal((await portal('POST', `/api/consultas/${m1}/remarcar`, {}, s)).status, 200);
+  }
+  assert.equal((await marcacao(m1)).desmarcar_motivo, 'Pede outra data');
+  assert.equal((await portal('POST', `/api/consultas/${m1}/confirmar`, null, s)).status, 200);
+  r = await portal('POST', `/api/consultas/${m1}/remarcar`, {}, s);
+  assert.equal(r.status, 409); assert.equal(r.body.codigo, 'limite'); assert.match(r.body.erro, /3 vezes.*ligue para a clínica: 220000000/);
+  assert.equal((await marcacao(m1)).desmarcar_em, null);
+  assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas.find(x => x.id === m1).mudar, 'limite');
+  // desmarcar: o mesmo pedido; 3 em 30 dias, a 4.ª manda ligar; passados os 30 dias volta a poder
+  const ms = []; for (const h of ['11:00', '12:00', '13:00', '14:00']) ms.push(await marcar(P, 45, h));
+  for (const id of ms.slice(0, 3)) assert.deepEqual((await portal('POST', `/api/consultas/${id}/desmarcar`, { motivo: 'Não posso' }, s)).body, { ok: true, desmarcada: false });
+  m = await marcacao(ms[0]);
+  assert.ok(m.desmarcar_em); assert.equal(m.desmarcar_motivo, 'Não posso'); assert.notEqual(m.estado_categoria, 'INATIVAS');
+  assert.equal((await portal('POST', `/api/consultas/${ms[0]}/desmarcar`, { motivo: 'Outro motivo' }, s)).status, 200, 'mudar o motivo de um pedido feito não conta');
+  r = await portal('POST', `/api/consultas/${ms[3]}/desmarcar`, {}, s);
+  assert.equal(r.status, 409); assert.equal(r.body.codigo, 'limite'); assert.match(r.body.erro, /3 consultas nos últimos 30 dias.*ligue para a clínica/);
+  await ok('PUT', 'config', { portal_max_desmarcacoes: '4' });
+  assert.equal((await portal('POST', `/api/consultas/${ms[3]}/desmarcar`, {}, s)).status, 200);
+  await ok('PUT', 'config', { portal_max_desmarcacoes: '3' });
+  // isolamento: outra conta, X-Pessoa alheio, ids que não existem e pedidos de outra origem
+  const O = await paciente({ nome: 'Outro Qualquer' }), so = await entrar(`p${seq}@example.com`), mo = await marcar(O, 46, '10:00');
+  for (const acao of ['desmarcar', 'remarcar']) {
+    assert.equal((await portal('POST', `/api/consultas/${mo}/${acao}`, {}, s)).status, 404, acao + ' de consulta alheia');
+    assert.equal((await portal('POST', `/api/consultas/999999/${acao}`, {}, s)).status, 404);
+    assert.equal((await portal('POST', `/api/consultas/${mo}/${acao}`, {}, { ...s, headers: { 'X-Pessoa': String(O) } })).status, 404, 'X-Pessoa alheio');
+    assert.equal((await portal('POST', `/api/consultas/${mo}/${acao}`, {}, { ...so, headers: { Origin: 'https://atacante.example' } })).status, 403);
+    assert.equal((await portal('POST', `/api/consultas/${mo}/${acao}`, {})).status, 401);
+  }
+  assert.equal((await marcacao(mo)).desmarcar_em, null);
+});
+
+test('direta: desmarcar liberta mesmo a vaga; mudar a data move a mesma consulta numa só transação (se a vaga nova falhar, fica a antiga)', async () => {
+  relogio(42, '09:00');
+  await ok('PUT', 'config', { portal_modo: 'direta', portal_max_futuras: '5' });
+  const P = await paciente({ nome: 'Dora Direta' }), s = await entrar(`p${seq}@example.com`);
+  const O = await paciente({ nome: 'Olavo Ocupa' }), so = await entrar(`p${seq}@example.com`);
+  const gab = D.get('SELECT id FROM gabinetes WHERE ativo=1').id; // só há um gabinete ativo: a consulta do Olavo ocupa-o na sexta às 14:00
+  const ocupa = await marcar(O, 45, '14:00', { fim: `${dia(45)}T14:30`, gabinete_id: gab });
+  const md = await marcar(P, 44, '10:00', { fim: `${dia(44)}T10:30`, gabinete_id: gab });
+  const impl = await marcar(P, 48, '10:00', { servico_id: SVNAO, fim: `${dia(48)}T11:00` });
+  let r = (await portal('GET', '/api/consultas', null, s)).body;
+  assert.deepEqual(r.alterar, { horas: 24, desmarcar: 'direta' });
+  assert.deepEqual(r.proximas.map(m => [m.id, m.mudar]), [[md, 'direta'], [impl, 'pedido']], 'um tratamento que o paciente não pode marcar muda-se por pedido');
+  // vagas para mudar: a própria consulta não ocupa o seu lugar; o que está ocupado por outros não aparece
+  const vg = async (q, ses = s) => portal('GET', `/api/vagas?${q}`, null, ses);
+  r = (await vg(`remarcar=${md}&medico_id=0`)).body;
+  const horas = d => (r.dias.find(x => x.dia === d) || { horas: [] }).horas.map(h => h.hora);
+  assert.ok(horas(dia(44)).includes('10:00') && horas(dia(44)).includes('10:30'));
+  assert.ok(!horas(dia(45)).includes('14:00') && horas(dia(45)).includes('15:00'));
+  assert.ok(!(await vg(`servico_id=${SV}&medico_id=0`, so)).body.dias.find(x => x.dia === dia(44)).horas.some(h => h.hora === '10:00'), 'para os outros, o lugar está ocupado');
+  assert.equal((await vg(`remarcar=${impl}`)).status, 409);
+  for (const q of [`remarcar=${ocupa}`, 'remarcar=999999', 'remarcar=x', 'remarcar=']) assert.equal((await vg(q)).status, 404, q);
+  // a vaga nova já não existe (outro ocupou-a entretanto): mensagem, e a consulta fica exatamente como estava
+  const mudar = (id, corpo, ses = s) => portal('POST', `/api/consultas/${id}/remarcar`, corpo, ses);
+  const antes = await marcacao(md);
+  r = await mudar(md, { inicio: `${dia(45)}T14:00`, medico_id: 0 });
+  assert.equal(r.status, 409); assert.deepEqual(r.body, { erro: 'Esse horário já não está disponível. Escolha outro.', codigo: 'indisponivel' });
+  for (const inicio of [`${dia(42)}T16:00`, `${dia(46)}T10:00`, `${dia(45)}T08:00`]) assert.equal((await mudar(md, { inicio })).body.codigo, 'indisponivel', inicio);
+  for (const inicio of ['', 'amanhã', null]) assert.equal((await mudar(md, { inicio })).status, 400);
+  assert.equal((await mudar(md, { inicio: `${dia(45)}T15:00`, medico_id: 999999 })).status, 400);
+  assert.deepEqual(await marcacao(md), antes);
+  assert.equal(D.get('SELECT COUNT(*) n FROM portal_alteracoes WHERE marcacao_id=?', md).n, 0, 'uma tentativa falhada não conta para o limite');
+  // muda: a mesma marcação, na vaga nova, com o médico escolhido; a antiga fica livre; uma consulta confirmada volta a "Marcada"
+  assert.equal((await portal('POST', `/api/consultas/${md}/confirmar`, null, s)).status, 200);
+  assert.equal((await marcacao(md)).estado_nome, 'Confirmada');
+  r = await mudar(md, { inicio: `${dia(45)}T15:00`, medico_id: MED2, motivo: 'Tenho um exame' });
+  assert.deepEqual([r.status, r.body], [200, { ok: true, id: md }]);
+  let m = await marcacao(md);
+  assert.deepEqual([m.inicio, m.fim, m.medico_id, m.servico_id, m.estado_nome, m.confirmada_em, m.remarcacoes, m.paciente_id], [`${dia(45)}T15:00`, `${dia(45)}T15:30`, MED2, SV, 'Marcada', null, 1, P]);
+  assert.equal(D.get('SELECT COUNT(*) n FROM marcacoes WHERE paciente_id=?', P).n, 2, 'não se criou outra marcação');
+  assert.ok((await vg(`servico_id=${SV}&medico_id=0`, so)).body.dias.find(x => x.dia === dia(44)).horas.some(h => h.hora === '10:00'), 'a vaga antiga ficou livre');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: data mudada pelo paciente' AND detalhe=?", `paciente=${P} marcação=${md} ${dia(44)}T10:00 → ${dia(45)}T15:00 «Tenho um exame»`));
+  assert.ok((await ok('GET', `pacientes/${P}/resumo`)).medicos.some(x => x.medico_id === MED2), 'o médico novo fica com acesso à ficha');
+  // limite: 3 mudanças por consulta
+  assert.equal((await mudar(md, { inicio: `${dia(45)}T16:00` })).status, 200);
+  assert.equal((await mudar(md, { inicio: `${dia(45)}T16:30` })).status, 200);
+  r = await mudar(md, { inicio: `${dia(45)}T17:00` });
+  assert.equal(r.status, 409); assert.equal(r.body.codigo, 'limite');
+  assert.equal((await marcacao(md)).inicio, `${dia(45)}T16:30`);
+  assert.equal((await portal('GET', '/api/consultas', null, s)).body.proximas.find(x => x.id === md).mudar, 'limite');
+  // tratamento não marcável: em direta, mudar a data é o pedido à receção
+  assert.deepEqual((await mudar(impl, { motivo: 'Mais tarde' })).body, { ok: true, pedido: true });
+  assert.equal((await marcacao(impl)).desmarcar_motivo, 'Pede outra data: Mais tarde');
+  // dupla submissão de "desmarcar": a primeira desmarca, a segunda já não encontra uma consulta ativa
+  const [d1, d2] = await Promise.all([1, 2].map(() => portal('POST', `/api/consultas/${md}/desmarcar`, { motivo: '@Afinal não preciso' }, s)));
+  assert.deepEqual([d1.status, d2.status].sort(), [200, 409]);
+  assert.deepEqual([d1, d2].find(x => x.status === 200).body, { ok: true, desmarcada: true });
+  m = await marcacao(md);
+  assert.deepEqual([m.estado_nome, m.estado_categoria, m.desmarcar_motivo, m.inicio], ['Desmarcada', 'INATIVAS', 'Afinal não preciso', `${dia(45)}T16:30`]);
+  assert.ok(!(await ok('GET', 'listagens/pedidos-desmarcacao')).rows.some(x => x.id === md), 'não é um pedido por tratar: já está desmarcada');
+  r = (await portal('GET', '/api/consultas', null, s)).body;
+  assert.ok(!r.proximas.some(x => x.id === md)); assert.equal(r.passadas.find(x => x.id === md).estado, 'Desmarcada');
+  assert.ok((await vg(`servico_id=${SV}&medico_id=0`, so)).body.dias.find(x => x.dia === dia(45)).horas.some(h => h.hora === '16:30'), 'a vaga ficou livre');
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='portal: consulta desmarcada pelo paciente' AND detalhe LIKE ?", `paciente=${P} marcação=${md}%`));
+  assert.equal((await mudar(md, { inicio: `${dia(45)}T17:00` })).status, 409, 'uma consulta desmarcada já não muda');
+  // isolamento
+  for (const ses of [so, { ...s, headers: { 'X-Pessoa': String(O) } }]) {
+    assert.equal((await mudar(impl, { inicio: `${dia(45)}T17:00` }, ses)).status, 404);
+    assert.equal((await portal('POST', `/api/consultas/${impl}/desmarcar`, {}, ses)).status, 404);
+    assert.equal((await vg(`remarcar=${impl}`, ses)).status, 404);
+  }
+  await ok('PUT', 'config', { portal_modo: 'pedido', portal_max_futuras: '2' });
+});
+
+test('dependente desligado a meio da sessão: o encarregado deixa de poder desmarcar, mudar a data ou ver vagas por ele', async () => {
+  relogio(42, '09:00');
+  await ok('PUT', 'config', { portal_modo: 'direta' });
+  const mae = await paciente({ nome: 'Marta Mãe' }), mailMae = `p${seq}@example.com`;
+  const filho = await paciente({ nome: 'Fausto Filho', data_nasc: '2020-01-02', email: null });
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: mae });
+  const gab = D.get('SELECT id FROM gabinetes WHERE ativo=1').id;
+  const c1 = await marcar(filho, 49, '10:00', { fim: `${dia(49)}T10:30`, gabinete_id: gab }), c2 = await marcar(filho, 49, '12:00', { fim: `${dia(49)}T12:30`, gabinete_id: gab });
+  const s = await entrar(mailMae), pe = { ...s, headers: { 'X-Pessoa': String(filho) } };
+  assert.equal((await portal('POST', `/api/consultas/${c1}/remarcar`, { inicio: `${dia(49)}T15:00` }, s)).status, 404, 'sem dizer a pessoa, a consulta do filho não é da mãe');
+  assert.equal((await portal('GET', `/api/vagas?remarcar=${c1}`, null, pe)).status, 200);
+  assert.equal((await portal('POST', `/api/consultas/${c1}/remarcar`, { inicio: `${dia(49)}T15:00` }, pe)).status, 200, 'a mãe muda a data pelo filho');
+  assert.equal((await portal('POST', '/api/pessoa', { id: filho }, s)).status, 200); // e fica com o filho escolhido na sessão
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: null });
+  for (const ses of [pe, s]) {
+    assert.equal((await portal('GET', `/api/vagas?remarcar=${c2}`, null, ses)).status, 404);
+    assert.equal((await portal('POST', `/api/consultas/${c2}/remarcar`, { inicio: `${dia(49)}T16:00` }, ses)).status, 404);
+    assert.equal((await portal('POST', `/api/consultas/${c2}/desmarcar`, {}, ses)).status, 404);
+    assert.equal((await portal('POST', `/api/consultas/${c1}/desmarcar`, {}, ses)).status, 404);
+  }
+  const m = await marcacao(c2);
+  assert.deepEqual([m.inicio, m.estado_categoria, m.desmarcar_em], [`${dia(49)}T12:00`, 'OUTRAS', null]);
+  await ok('PUT', 'config', { portal_modo: 'pedido' });
+});
+
+test('conta própria do dependente: só com e-mail só dele; entra e vê só a sua ficha; o encarregado continua a vê-la; desligado, a conta mantém-se', async () => {
+  const mae = await paciente({ nome: 'Elsa Encarregada' }), mailMae = `p${seq}@example.com`;
+  const filho = await paciente({ nome: 'Duarte Dependente', data_nasc: '2012-03-04', email: mailMae }), irma = await paciente({ nome: 'Irene Irmã', data_nasc: '2014-05-06', email: null });
+  const outro = await paciente({ nome: 'Xavier Estranho' }), mailOutro = `p${seq}@example.com`;
+  const permitir = (id, v, quem) => api('POST', `pacientes/${id}/portal`, { conta_propria: v }, quem);
+  assert.equal((await permitir(outro, true)).status, 409, 'só para dependentes');
+  for (const id of [filho, irma]) await ok('PUT', 't/pacientes/' + id, { responsavel_id: mae });
+  let f = await ok('GET', `pacientes/${filho}/portal`);
+  assert.deepEqual([f.conta.estado, f.encarregado, f.conta_propria.ativa], ['dependente', { id: mae, nome: 'Elsa Encarregada' }, false]);
+  assert.match(f.conta_propria.impedimento, /mesmo do encarregado/);
+  assert.deepEqual([(await ok('GET', `pacientes/${mae}/portal`)).encarregado, (await ok('GET', `pacientes/${mae}/portal`)).conta_propria], [null, null]);
+  // o que impede: e-mail do encarregado, sem e-mail, e-mail que está noutra ficha ativa; e só a receção e o administrador
+  let r = await permitir(filho, true); assert.equal(r.status, 409); assert.match(r.body.erro, /mesmo do encarregado/);
+  r = await permitir(irma, true); assert.equal(r.status, 409); assert.match(r.body.erro, /Falta um e-mail/);
+  await ok('PUT', 't/pacientes/' + filho, { email: mailOutro });
+  r = await permitir(filho, true); assert.equal(r.status, 409); assert.match(r.body.erro, /noutra ficha ativa/);
+  await ok('PUT', 't/pacientes/' + filho, { email: 'Duarte.D@example.com' });
+  assert.equal((await permitir(filho, true, 'medp')).status, 403);
+  assert.equal(PORTAL.contaDe('duarte.d@example.com'), null, 'sem a permissão, o dependente não tem conta');
+  assert.equal((await api('PUT', 't/pacientes/' + filho, { conta_propria: 1 })).body.conta_propria, 0, 'não se liga pelo CRUD genérico');
+  // permitida: a conta está por ativar, o convite sai para o e-mail dele
+  f = (await permitir(filho, true)).body;
+  assert.deepEqual([f.conta.estado, f.conta_propria, f.encarregado.id], ['por_definir', { ativa: true, impedimento: null }, mae]);
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='Área do paciente: conta própria do dependente' AND detalhe=?", `paciente=${filho}: permitida`));
+  const n = mails.length;
+  assert.equal((await api('POST', `pacientes/${filho}/portal`, { convite: true })).status, 200);
+  await ate(() => mails.length === n + 1); assert.equal(mails.at(-1).para, 'duarte.d@example.com');
+  semLimites();
+  r = await portal('POST', '/api/definir', { token: ligacaoDoMail('duarte.d@example.com').token, password: PW });
+  assert.equal(r.status, 200);
+  const sf = { cookie: r.headers.get('set-cookie').split(';')[0] };
+  // o dependente vê SÓ a sua ficha
+  assert.deepEqual([r.body.pessoa, r.body.pessoas], [filho, [{ id: filho, nome: 'Duarte Dependente' }]]);
+  assert.equal((await portal('GET', '/api/perfil', null, sf)).body.nome, 'Duarte Dependente');
+  const cIrma = await marcar(irma, 60, '10:00'), cMae = await marcar(mae, 60, '11:00'), cFilho = await marcar(filho, 60, '12:00');
+  for (const id of [mae, irma, outro]) {
+    const pe = { ...sf, headers: { 'X-Pessoa': String(id) } };
+    for (const c of ['/api/perfil', '/api/consultas', '/api/marcar', `/api/consultas/${cIrma}/ics`, `/api/vagas?remarcar=${cIrma}`]) assert.equal((await portal('GET', c, null, pe)).status, 404, `${c} como ${id}`);
+    assert.equal((await portal('POST', '/api/pessoa', { id }, sf)).status, 404);
+  }
+  for (const c of [cIrma, cMae]) for (const acao of ['confirmar', 'desmarcar', 'remarcar']) assert.equal((await portal('POST', `/api/consultas/${c}/${acao}`, {}, sf)).status, 404);
+  assert.deepEqual((await portal('GET', '/api/consultas', null, sf)).body.proximas.map(x => x.id), [cFilho]);
+  // o encarregado continua a ver a ficha dele, mas não lhe muda o e-mail (é a conta do dependente) nem fica com ele
+  const sm = await entrar(mailMae), pf = { ...sm, headers: { 'X-Pessoa': String(filho) } };
+  assert.deepEqual(sm.pessoas.map(p => p.id), [mae, filho, irma]);
+  assert.equal((await portal('GET', '/api/perfil', null, pf)).body.email, 'Duarte.D@example.com');
+  r = await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: 'mae.outro@example.com' }, pf);
+  assert.equal(r.status, 409); assert.equal(r.body.codigo, 'conta_propria');
+  r = await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: 'duarte.d@example.com', atual: PW }, sm);
+  assert.equal(r.status, 409); assert.equal(r.body.erro, 'Não foi possível usar este e-mail. Fale com a receção.');
+  r = await portal('POST', '/api/perfil/contacto', { campo: 'email', valor: 'duarte.d@example.com' }, { ...sm, headers: { 'X-Pessoa': String(irma) } });
+  assert.equal(r.status, 409, 'nem o põe na ficha de outro dependente');
+  // desligado do encarregado (fez 18 anos): a conta própria mantém-se, com a mesma sessão; a mãe deixa de o ver
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: null });
+  assert.equal((await portal('GET', '/api/perfil', null, sf)).status, 200);
+  assert.equal((await portal('GET', '/api/perfil', null, pf)).status, 404);
+  assert.equal((await ok('GET', `pacientes/${filho}/portal`)).conta.estado, 'ativa');
+  // ligado outra vez e retirada a permissão: a conta dele acaba (sessão e palavra-passe); volta a entrar só o encarregado
+  await ok('PUT', 't/pacientes/' + filho, { responsavel_id: mae });
+  assert.equal((await portal('GET', '/api/perfil', null, sf)).status, 200, 'a permissão continua na ficha');
+  f = (await permitir(filho, false)).body;
+  assert.deepEqual([f.conta.estado, f.conta_propria.ativa], ['dependente', false]);
+  assert.equal((await portal('GET', '/api/perfil', null, sf)).status, 401);
+  semLimites();
+  assert.equal((await portal('POST', '/api/entrar', { email: 'duarte.d@example.com', password: PW })).status, 401);
+  assert.equal((await portal('GET', '/api/perfil', null, pf)).status, 200);
+  // a receção muda-lhe o e-mail para um que não é só dele: a permissão cai
+  assert.equal((await permitir(filho, true)).status, 200);
+  await ok('PUT', 't/pacientes/' + filho, { email: mailMae });
+  f = await ok('GET', `pacientes/${filho}/portal`);
+  assert.deepEqual([f.conta.estado, f.conta_propria.ativa], ['dependente', false]);
+  assert.equal(PORTAL.contaDe(mailMae).id, mae, 'o e-mail em várias fichas: a conta continua a ser do encarregado');
+  // o médico não recebe o nome do encarregado por esta rota
+  D.run('INSERT INTO pacientes_medicos (paciente_id, medico_id) VALUES (?,?) ON CONFLICT DO NOTHING', filho, MED);
+  const vm = await ok('GET', `pacientes/${filho}/portal`, null, 'medp');
+  assert.deepEqual([vm.encarregado, vm.conta_propria, vm.conta.de], [null, null, null]);
+});
