@@ -1202,6 +1202,144 @@ async function main() {
       assert.deepEqual(csp, [], 'violações da política');
       return `${ROTAS.length + 8} ecrãs, ${abertos} modais, 0 violações`;
     });
+    // ---------- Área do paciente em marcação direta, no navegador (390 e 1280 px) ----------
+    // O e-mail com a ligação para escolher a palavra-passe vai para um SMTP falso, local, como nos testes HTTP (test/portal.test.js).
+    await check('Área do paciente, marcação direta: escolher tratamento, dia e hora; vaga ocupada entretanto; duplo clique; lista; agenda «pelo paciente»; mudar a data e desmarcar', async () => {
+      const mails = [];
+      const smtp = net.createServer(sk => {
+        let buf = '', dados = null, m = {}; const diz = l => sk.write(l + '\r\n'); diz('220 falso ESMTP');
+        sk.on('data', d => {
+          buf += d.toString('utf8');
+          for (;;) {
+            if (dados !== null) { const i = buf.indexOf('\r\n.\r\n'); if (i < 0) return; mails.push({ ...m, bruto: buf.slice(0, i) }); buf = buf.slice(i + 5); dados = null; m = {}; diz('250 OK'); continue; }
+            const i = buf.indexOf('\r\n'); if (i < 0) return;
+            const l = buf.slice(0, i); buf = buf.slice(i + 2);
+            if (/^EHLO/i.test(l)) sk.write('250-falso\r\n250 OK\r\n');
+            else if (/^RCPT TO:<(.*)>/i.test(l)) { m.para = RegExp.$1; diz('250 OK'); }
+            else if (/^DATA/i.test(l)) { dados = ''; diz('354 Go'); }
+            else if (/^QUIT/i.test(l)) { diz('221 Bye'); sk.end(); }
+            else diz('250 OK');
+          }
+        });
+        sk.on('error', () => {});
+      });
+      await new Promise(r => smtp.listen(0, '127.0.0.1', r));
+      const PW = 'palavra-passe de demonstracao', MAIL = 'portalina.direta@example.com';
+      const antes = await page.evaluate(async () => { const c = await GET('config'); return { smtp_host: c.smtp_host || '', smtp_porta: c.smtp_porta || '', smtp_seguranca: c.smtp_seguranca || '', smtp_de: c.smtp_de || '', portal_url: c.portal_url || '', portal_modo: c.portal_modo || 'pedido' }; });
+      const ctxs = [], errosP = [];
+      try {
+        const pid = await page.evaluate(async ([porta, base, mail]) => {
+          await PUT('config', { smtp_host: '127.0.0.1', smtp_porta: String(porta), smtp_seguranca: 'nenhuma', smtp_de: 'envios@example.com', portal_ativo: '1', portal_url: base, portal_modo: 'direta' });
+          const p = await POST('t/pacientes', { nome: 'Portalina Direta', data_nasc: '1988-08-08', telemovel: '900000188', email: mail });
+          await POST(`pacientes/${p.id}/portal`, { convite: true });
+          return p.id;
+        }, [smtp.address().port, base, MAIL]);
+        const corpo = mails.filter(x => x.para === MAIL).at(-1).bruto, b64 = /Content-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/.exec(corpo);
+        const token = /#definir=([\w-]{43})/.exec(b64 ? Buffer.from(b64[1], 'base64').toString('utf8') : corpo)[1];
+        const abrir = async largura => {
+          const c = await browser.newContext({ viewport: { width: largura, height: largura < 500 ? 844 : 800 }, locale: 'pt-PT' }); ctxs.push(c);
+          const pg = await c.newPage();
+          pg.on('pageerror', e => errosP.push(`${largura}: pageerror ${e.message}`));
+          pg.on('console', m => { if (m.type() === 'error' && !/status of 409/.test(m.text())) errosP.push(`${largura}: ${m.text()}`); }); // o 409 da vaga ocupada é provocado
+          return pg;
+        };
+        const semScroll = async (pg, onde) => assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${onde}: scroll horizontal`);
+        const avisoP = (pg, re) => pg.waitForFunction(f => { const a = document.getElementById('aviso'); return !a.hidden && new RegExp(f).test(a.textContent); }, re.source, { timeout: 5000 })
+          .catch(async () => { throw new Error(`sem o aviso ${re} (à vista: «${await pg.textContent('#aviso')}»)`); });
+        const proximas = pg => pg.$$eval('article.consulta .quando', qs => qs.map(q => q.innerText.replace(/\s+/g, ' ')));
+
+        // --- 390 px: primeiro acesso pela ligação do e-mail, e marcar ---
+        let pg = await abrir(390);
+        await pg.goto(`${base}/portal#definir=${token}`);
+        await pg.fill('input[type=password]', PW); await pg.click('button[type=submit]');
+        await pg.waitForSelector('h1:has-text("As minhas consultas")');
+        assert.ok(!pg.url().includes(token), 'o token ficou no endereço');
+        assert.equal((await proximas(pg)).length, 0); assert.ok(await pg.locator('.vazio:has-text("Não tem consultas marcadas")').count(), 'estado vazio das consultas');
+        await semScroll(pg, '390 consultas');
+        await pg.click('.vazio button:has-text("Marcar consulta")');
+        await pg.waitForSelector('.dias button');
+        const selS = pg.locator('select').nth(0), selM = pg.locator('select').nth(1), servs = await selS.locator('option').allTextContents();
+        assert.ok(servs.length >= 2, 'tratamentos marcáveis');
+        await selS.selectOption({ index: 1 }); await pg.waitForSelector('.dias button, .vazio'); // muda de tratamento: os médicos e as vagas acompanham
+        await selS.selectOption({ index: 0 });
+        if (await selM.locator('option').count() > 1) await selM.selectOption({ index: 1 }); // um médico em concreto (com «Qualquer médico», a hora ocupada de um ainda podia servir com outro)
+        await pg.waitForSelector('.dias button');
+        // só dias de trabalho e nunca feriados: confere-se com a lista de feriados da própria aplicação
+        const diasVistos = await pg.$$eval('.dias button', bs => bs.map(b => b.getAttribute('aria-label')));
+        const fer = await page.evaluate(async () => { const a = new Date().getFullYear(); return [...await GET('feriados?ano=' + a), ...await GET('feriados?ano=' + (a + 1))].map(f => f.data); });
+        const MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+        for (const f of fer) { const [, mm, dd] = f.split('-').map(Number); assert.ok(!diasVistos.some(d => new RegExp(`, ${dd} de ${MES[mm - 1]}( |$)`).test(d)), `oferece o feriado ${f}`); }
+        assert.ok(!diasVistos.some(d => /^domingo/.test(d)), 'oferece domingos');
+        await semScroll(pg, '390 marcar');
+        await pg.locator('.dias button').nth(1).click();
+        const h1 = (await pg.locator('.horas button').nth(1).textContent()).trim(), h2 = (await pg.locator('.horas button').nth(3).textContent()).trim();
+        await pg.locator('.horas button').nth(1).click();
+        await pg.waitForSelector('button:has-text("Marcar consulta")');
+        const cartao = await pg.locator('.consulta:has(button:has-text("Marcar consulta"))').innerText();
+        assert.ok(cartao.includes(h1) && /Tratamento/.test(cartao) && /Com\s+\S/.test(cartao) && /Onde/.test(cartao), 'o resumo antes de confirmar');
+        // a vaga é ocupada entretanto (a receção marcou outro paciente nesse horário): mensagem, e volta à escolha
+        const diaIso = await pg.evaluate(() => { const b = document.querySelector('.dias button[aria-pressed="true"]'); return b.getAttribute('aria-label'); });
+        const ocupada = await page.evaluate(async ([rotulo, hora, medNome]) => {
+          const MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+          const m = /, (\d+) de (\S+?)(?: de (\d{4}))?$/.exec(rotulo), ano = m[3] ? Number(m[3]) : new Date().getFullYear();
+          const dia = `${ano}-${String(MES.indexOf(m[2]) + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+          const med = (await GET('lookups')).medicos.find(x => x.nome === medNome);
+          const fim = new Date(new Date(`${dia}T${hora}`).getTime() + 30 * 60e3), p2 = n => String(n).padStart(2, '0');
+          const r = await POST('marcacoes', { paciente_id: 2, medico_id: med.id, inicio: `${dia}T${hora}`, fim: `${dia}T${p2(fim.getHours())}:${p2(fim.getMinutes())}`, sem_aviso: true });
+          return { id: r.id, dia };
+        }, [diaIso, h1, /Com\s+([^\n]+)/.exec(cartao)[1].trim()]);
+        await pg.click('button:has-text("Marcar consulta")');
+        await avisoP(pg, /já não está disponível/);
+        await pg.waitForFunction(() => !document.querySelector('.consulta .b.p.bloco') && document.querySelector('.dias button'), null, { timeout: 4000 })
+          .catch(() => { throw new Error('depois da vaga ocupada não voltou à escolha do dia e da hora'); });
+        // escolhe outra hora e carrega duas vezes seguidas: fica uma só marcação
+        await pg.locator('.dias button').nth(1).click();
+        assert.ok(!(await pg.$$eval('.horas button', bs => bs.map(b => b.textContent.trim()))).includes(h1), 'a hora ocupada continua na lista');
+        await pg.locator(`.horas button:text-is("${h2}")`).click();
+        await pg.locator('button:has-text("Marcar consulta")').dblclick();
+        await pg.waitForSelector('h1:has-text("As minhas consultas")');
+        await pg.waitForSelector('article.consulta');
+        const lista = await proximas(pg);
+        assert.equal(lista.length, 1, `consultas na lista: ${lista.join(' | ')}`); assert.ok(lista[0].includes('às ' + h2), `a lista mostra ${lista[0]}, marcou-se ${h2}`);
+        await semScroll(pg, '390 lista');
+        const minhas = await page.evaluate(async ([pid, dia]) => (await GET(`agenda?de=${dia}&ate=${dia}`)).filter(m => m.paciente_id === pid), [pid, ocupada.dia]);
+        assert.equal(minhas.length, 1, 'o duplo clique criou mais do que uma marcação'); assert.ok(minhas[0].portal, 'sem a marca «pelo paciente»'); assert.equal(minhas[0].inicio, `${ocupada.dia}T${h2}`);
+        // na agenda interna: a marcação está lá, com a indicação de que foi o paciente a marcar
+        await nav('#/agenda/' + ocupada.dia); await page.waitForSelector(`.ev[data-id="${minhas[0].id}"]`, { timeout: 4000 });
+        assert.match(await page.getAttribute(`.ev[data-id="${minhas[0].id}"]`, 'aria-label'), /Portalina Direta.*marcada pelo paciente/);
+        assert.match(await page.textContent(`.ev[data-id="${minhas[0].id}"]`), /pelo paciente/, 'a marca «pelo paciente» não está à vista na agenda');
+
+        // --- 1280 px: entrar com a palavra-passe, mudar a data e desmarcar ---
+        pg = await abrir(1280);
+        await pg.goto(`${base}/portal`);
+        await pg.fill('input[type=email]', MAIL); await pg.fill('input[type=password]', PW); await pg.click('button[type=submit]');
+        await pg.waitForSelector('article.consulta'); await semScroll(pg, '1280 consultas');
+        await pg.click('article.consulta button:has-text("Mudar a data")');
+        await pg.waitForSelector('h1:has-text("Mudar a data da consulta")'); await pg.waitForSelector('.dias button');
+        await semScroll(pg, '1280 mudar');
+        await pg.locator('.dias button').nth(2).click();
+        const h3 = (await pg.locator('.horas button').nth(2).textContent()).trim();
+        await pg.locator('.horas button').nth(2).click();
+        await pg.click('button:has-text("Mudar para esta data")');
+        await pg.waitForSelector('h1:has-text("As minhas consultas")'); await pg.waitForSelector('article.consulta');
+        const mudada = await page.evaluate(async id => { const m = await GET('marcacoes/' + id); return { inicio: m.inicio, cat: m.estado_categoria, rem: m.remarcacoes }; }, minhas[0].id);
+        assert.ok(mudada.inicio.endsWith('T' + h3) && mudada.inicio.slice(0, 10) > ocupada.dia && mudada.rem === 1, `a mesma marcação devia ter mudado de data: ${JSON.stringify(mudada)}`);
+        assert.equal((await proximas(pg)).length, 1);
+        await pg.click('article.consulta button:has-text("Desmarcar")');
+        await pg.fill('article.consulta input[type=text] >> nth=0', 'Teste de desmarcação');
+        await pg.click('button:has-text("Desmarcar a consulta")');
+        await pg.waitForSelector('.vazio:has-text("Não tem consultas marcadas")');
+        const fim = await page.evaluate(async id => { const m = await GET('marcacoes/' + id); return [m.estado_categoria, m.desmarcar_motivo]; }, minhas[0].id);
+        assert.deepEqual(fim, ['INATIVAS', 'Teste de desmarcação']);
+        assert.deepEqual(errosP, [], 'erros na consola da Área do paciente');
+        await page.evaluate(id => DEL('marcacoes/' + id), ocupada.id);
+        return `390 e 1280 px · ${servs.length} tratamentos · ${diasVistos.length} dias com vagas (sem feriados nem domingos) · ${h1} ocupada → ${h2} → ${h3} → desmarcada`;
+      } finally {
+        for (const c of ctxs) await c.close().catch(() => {});
+        await page.evaluate(c => PUT('config', c), antes).catch(() => {});
+        smtp.close();
+      }
+    });
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });
       assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/perio');
