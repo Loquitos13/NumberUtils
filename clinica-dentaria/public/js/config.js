@@ -353,7 +353,7 @@ function painelLinhas(p) {
 function painelInicio(p) {
   const n = p.numeros, u = p.utilizadores, porTratar = painelLinhas(p).filter(l => l.ok === false);
   const num = (l, v, sub) => `<div><dt>${l}</dt><dd class="num">${v}</dd>${sub ? `<dd class="small muted">${sub}</dd>` : ''}</div>`;
-  return `<div class="card" id="in-painel"><div class="row between"><h3>Painel${porTratar.length ? ` <span class="badge danger" title="Por tratar">${porTratar.length}</span>` : ''}</h3><a class="lnk" href="#/config/painel">Ver tudo</a></div>
+  return `<div class="card" id="in-painel"><div class="row between"><h3>Painel${porTratar.length ? ` <span class="badge danger n" title="Por tratar">${porTratar.length}</span>` : ''}</h3><a class="lnk" href="#/config/painel">Ver tudo</a></div>
     <dl class="pn-nums">${num('Faturado este mês', eur(n.faturado_mes), 'recebido ' + eur(n.recebido_mes))}${num('Marcações este mês', n.marcacoes_mes, pl(n.documentos_mes, 'documento emitido', 'documentos emitidos'))}
       ${num('Pacientes ativos', n.pacientes, n.pacientes_mes ? `${pl(n.pacientes_mes, 'novo')} este mês` : 'nenhum novo este mês')}</dl>
     ${porTratar.length ? `<ul class="pn-avisos" aria-label="Por tratar">${porTratar.map(l => `<li><span class="grow"><b>${l.titulo}</b><br><span class="muted small">${l.texto}</span></span>${l.href ? `<a class="lnk" href="${l.href}">${l.acao}</a>` : ''}</li>`).join('')}</ul>`

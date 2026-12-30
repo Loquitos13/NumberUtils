@@ -133,13 +133,28 @@ h1 { font-size: 1.85rem; line-height: 1.15; letter-spacing: -.018em; } h2 { font
 .page-head h1 { margin: 0 8px 0 0; }
 
 /* linha de factos: número grande + legenda, sem caixa, separados por filetes */
-.facts { display: flex; flex-wrap: wrap; gap: 14px 0; margin-bottom: 22px; }
+.facts { display: flex; flex-wrap: wrap; gap: 14px 0; margin-bottom: 24px; }
 .fact { padding: 0 28px; border-left: 1px solid var(--rule); color: inherit; text-decoration: none; display: block; min-width: 0; }
 .fact:first-child { border-left: 0; padding-left: 0; }
 @media (hover: hover) { a.fact:hover .v { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; } }
 .fact .l { color: var(--graphite); }
 .fact .v { font-size: 1.85rem; font-weight: 500; line-height: 1.2; letter-spacing: -.01em; }
 .fact .small { color: var(--muted); }
+/* Início: número ao lado da legenda (uma linha de leitura, não mosaicos); o que está a zero é uma frase */
+.resumo-hoje { align-items: center; }
+.resumo-hoje .fact { display: flex; align-items: center; gap: 10px; padding: 0 24px; }
+.resumo-hoje .fact:first-child { padding-left: 0; }
+.resumo-hoje .fact .t { display: flex; flex-direction: column; line-height: 1.3; }
+.resumo-hoje .fact .l { color: var(--ink); }
+.fact-nada { margin: 0; padding: 0 0 0 24px; border-left: 1px solid var(--rule); align-self: stretch; display: flex; align-items: center; flex-wrap: wrap; gap: 0 .35em; }
+.fact-nada a { color: inherit; text-decoration-color: rgba(95, 102, 114, .35); }
+@media (max-width: 900px) {
+  .resumo-hoje { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+  .resumo-hoje .fact, .resumo-hoje .fact:first-child { padding: 0; border: 0; }
+  .fact-nada { grid-column: 1 / -1; padding: 0; border: 0; display: block; }
+}
+.inicio-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 22px 44px; align-items: start; }
+.in-lado > .card:last-child { margin-bottom: 0; }
 
 /* pares etiqueta/valor */
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; }
@@ -609,8 +624,8 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
 /* uma ação principal por linha (contorno azul) + "Mais ⋯": a coluna tem sempre a mesma largura e nunca transborda */
 .linha-acoes { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
 .linha-acoes > .acao, .linha-acoes > .primary { min-width: 116px; justify-content: center; }
-button.acao, a.btn.acao { border-color: #b9c6e6; color: var(--blue-ink); font-weight: 600; }
-button.acao:hover, a.btn.acao:hover { background: var(--blue-wash); border-color: var(--blue); }
+button.acao, a.btn.acao { color: var(--navy); font-weight: 600; }
+button.acao:hover, a.btn.acao:hover { background: var(--blue-wash); border-color: var(--navy); }
 /* ligações soltas (fora de uma frase): alvo com 24 px de altura */
 a.lnk { display: inline-flex; align-items: center; min-height: 24px; white-space: nowrap; }
 /* ecrã estreito: a tabela passa a uma ficha por linha (sem deslizar para o lado). Colunas: f-hora, f-quem, f-est, f-sub, f-acoes */
@@ -635,7 +650,9 @@ button, .btn, a, summary, label.check { touch-action: manipulation; } /* sem a e
 @media (max-width: 700px) {
   :root { font-size: 14px; }
   input, select, textarea { font-size: 16px; } /* abaixo de 16 px o iOS amplia a página ao focar o campo */
-  #faixa { justify-content: flex-start; gap: 0 10px; padding: 4px 12px; font-size: .88rem; line-height: 1.3; }
+  #faixa { display: block; padding: 5px 12px; font-size: .88rem; line-height: 1.35; }
+  #faixa::before { display: inline-block; margin-right: 7px; vertical-align: 1px; }
+  #faixa-acao { display: block; }
   #faixa a { line-height: 1.3; padding: 5px 0; }
   #view { padding: 12px 12px 24px; }
 }
@@ -776,12 +793,14 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 }
 
 /* ---------- Início do administrador: bloco "Painel" ---------- */
-.pn-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px 14px; margin: 8px 0 0; }
-.pn-nums dt { color: var(--muted); font-size: .85rem; } .pn-nums dd { margin: 0; overflow-wrap: anywhere; } .pn-nums dd.num { font-size: 1.15rem; font-weight: 600; }
-.pn-avisos { list-style: none; margin: 10px 0 0; padding: 0; border-top: 1px solid var(--rule-2); }
-.pn-avisos li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0 7px 10px; border-bottom: 1px solid var(--rule-2); border-left: 3px solid var(--red); margin-top: 6px; }
+.pn-nums { margin: 4px 0 0; }
+.pn-nums > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--rule-2); }
+.pn-nums > div:last-child { border-bottom: 0; }
+.pn-nums dt { color: var(--ink); grid-column: 1; } .pn-nums dd { margin: 0; overflow-wrap: anywhere; grid-column: 1 / -1; } .pn-nums dd.num { grid-column: 2; grid-row: 1; font-size: 1.15rem; font-weight: 500; }
+.pn-avisos { list-style: none; margin: 10px 0 0; padding: 0; }
+.pn-avisos li { display: flex; gap: 10px; align-items: flex-start; padding: 1px 0 1px 12px; border-left: 3px solid var(--red); margin-top: 12px; }
 .pn-avisos li .grow { min-width: 0; overflow-wrap: anywhere; } .pn-avisos li a { white-space: nowrap; }
-.pn-ok { margin-top: 10px; } .pn-atalhos { margin: 10px 0 8px; }
+.pn-ok { margin-top: 10px; } .pn-atalhos { margin: 14px 0 8px; }
 /* ---------- cobrar no telemóvel: o NIF ocupa a largura toda; na tabela ficam o ato, o dente, o total e a oferta ---------- */
 @media (max-width: 600px) {
   #cb-nif-box { flex: 1 1 100% !important; max-width: none !important; }
@@ -797,3 +816,9 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 @media (min-width: 701px) { .chq-l table.t td:first-child { max-width: 15em; white-space: normal; overflow-wrap: anywhere; } } /* n.º de cheque comprido não empurra as ações para fora */
 /* lista de pacientes: um nome ou e-mail muito comprido sem espaços parte, em vez de alargar a tabela e esconder as últimas colunas */
 #pl-res table.t td.f-quem, #pl-res table.t td:nth-child(6) { overflow-wrap: anywhere; }
+/* crachá que é mesmo um botão (cheque-dentista no ato): sem o ponto dos estados */
+.badge.chq-m::before { display: none; } button.badge.chq-m, span.badge.chq-m { border-radius: 3px; border: 1px solid transparent; }
+/* ligações dentro de tabelas e listas: o nome lê-se como texto (sem sublinhado azul em todas as linhas); sublinha ao passar */
+table.t td a:not(.btn):not(.lnk), .od-hist a:not(.btn):not(.lnk) { color: var(--ink); font-weight: 500; text-decoration-color: transparent; }
+table.t td a:not(.btn):not(.lnk):hover, .od-hist a:not(.btn):not(.lnk):hover { color: var(--navy); text-decoration-color: currentColor; }
+#in-hoje td.f-hora b { font-size: 1.08rem; font-weight: 600; }

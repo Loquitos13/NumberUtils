@@ -11,30 +11,34 @@ route('inicio', async (view) => {
   const meus = medico ? hoje.filter(m => m.medico_id === App.user.medico_id) : hoje;
   const presentes = hoje.filter(m => m.estado_nome === 'Presente').length;
   const anivHref = podeComercial() ? '#/comercial/campanhas/aniversarios' : '#/mensagens/aniversarios';
+  // linha de resumo: só ganha número grande o que tem alguma coisa a dizer; o que está a zero fica numa frase discreta ao lado
+  const f = (href, v, l, sub, cls = '') => `<${href ? `a href="${href}"` : 'div'} class="fact"><span class="v ${cls}">${v}</span><span class="t"><span class="l">${l}</span>${sub ? `<span class="small muted">${sub}</span>` : ''}</span></${href ? 'a' : 'div'}>`;
+  const z = (href, t) => href ? `<a href="${href}">${t}</a>` : t;
+  const cheios = [f('#/agenda', ativas.length, ativas.length === 1 ? 'consulta hoje' : 'consultas hoje', pl(presentes, 'presente'))], zeros = [];
+  if (d.recebido_hoje != null) d.recebido_hoje > 0 || d.faturado_hoje > 0 ? cheios.push(f('#/faturacao/caixa', eur(d.recebido_hoje), 'recebido hoje', 'faturado ' + eur(d.faturado_hoje), 'ok')) : zeros.push(z('#/faturacao/caixa', 'Nada recebido hoje'));
+  else if (d.faturado_hoje != null) d.faturado_hoje > 0 ? cheios.push(f('', eur(d.faturado_hoje), 'dos meus atos faturados hoje', '', 'ok')) : zeros.push('Nenhum ato meu faturado hoje');
+  if (seg) seg.n ? cheios.push(f('#/comercial', seg.n, seg.n === 1 ? 'contacto por fazer' : 'contactos por fazer', 'seguimento comercial', 'danger')) : zeros.push(z('#/comercial', 'Sem contactos por fazer'));
+  const protSub = `${d.proteses_clinica} na clínica para entrega`;
+  d.proteses_atraso ? cheios.push(f('#/proteses/atraso', d.proteses_atraso, d.proteses_atraso === 1 ? 'prótese em atraso' : 'próteses em atraso', protSub, 'danger')) : zeros.push(z('#/proteses/atraso', `Sem próteses em atraso${d.proteses_clinica ? ` (${protSub})` : ''}`));
+  d.stock_alertas ? cheios.push(f('#/stocks', d.stock_alertas, d.stock_alertas === 1 ? 'artigo a repor' : 'artigos a repor', 'alertas de stock', 'warn')) : zeros.push(z('#/stocks', 'Stock sem alertas'));
+  const resumoHoje = `<div class="facts resumo-hoje">${cheios.join('')}${zeros.length ? `<p class="fact-nada muted">${zeros.join(' · ')}</p>` : ''}</div>`;
   view.innerHTML = `<div class="page-head"><h1>Hoje</h1><span class="muted">${dataLonga(isoDate())}</span>
     ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}</div>
-    <div class="facts">
-      <a class="fact" href="#/agenda"><div class="l">Consultas hoje</div><div class="v">${ativas.length}</div><div class="small muted">${pl(presentes, 'presente')}</div></a>
-      ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
-        : d.faturado_hoje != null ? `<div class="fact"><div class="l">Os meus atos faturados hoje</div><div class="v ok">${eur(d.faturado_hoje)}</div></div>` : ''}
-      ${seg ? `<a class="fact" href="#/comercial"><div class="l">Contactos por fazer</div><div class="v ${seg.n ? 'danger' : ''}">${seg.n}</div><div class="small muted">seguimento comercial</div></a>` : ''}
-      <a class="fact" href="#/proteses/atraso"><div class="l">Próteses em atraso</div><div class="v ${d.proteses_atraso ? 'danger' : ''}">${d.proteses_atraso}</div><div class="small muted">${d.proteses_clinica} na clínica para entrega</div></a>
-      <a class="fact" href="#/stocks"><div class="l">Alertas de stock</div><div class="v ${d.stock_alertas ? 'warn' : ''}">${d.stock_alertas}</div><div class="small muted">${d.stock_alertas === 1 ? 'artigo' : 'artigos'} a repor</div></a>
-    </div>
-    <div class="grid inicio-grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
-      <div class="card"><div class="row between"><h2>${medico ? 'As minhas consultas de hoje' : 'Consultas de hoje'}</h2><a class="lnk" href="#/agenda">Abrir agenda</a></div>
+    ${resumoHoje}
+    <div class="grid inicio-grid">
+      <div class="card in-lista"><div class="row between"><h2>${medico ? 'As minhas consultas de hoje' : 'Consultas de hoje'}</h2><a class="lnk" href="#/agenda">Abrir agenda</a></div>
         <div class="fichas-sm" id="in-hoje">${table(meus, [
           { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>` },
           { h: 'Paciente', cls: 'f-quem', f: m => `${m.nao_atribuido ? esc(m.paciente_nome) : `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>`}${m.servico_nome ? `<div class="small muted">${esc(m.servico_nome)}</div>` : ''}` },
           ...(medico ? [] : [{ h: 'Médico', cls: 'f-sub', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]),
           { h: 'Estado', cls: 'f-est', f: estadoBadge },
           { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: medico ? 'Hoje não tem consultas marcadas.' : 'Hoje não há consultas marcadas.', caption: 'Consultas de hoje' })}</div>
-        ${meus.length ? '' : '<div class="row" style="justify-content:center;margin-top:8px"><button data-acao="nova-marcacao">Nova marcação</button></div>'}</div>
-      <div>
-        ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger">${d.pedidos_desmarcacao.length}</span></h3><a class="lnk" href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
+        ${meus.length ? '' : '<div class="row"><button data-acao="nova-marcacao">Nova marcação</button></div>'}</div>
+      <div class="in-lado">
+        ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger n">${d.pedidos_desmarcacao.length}</span></h3><a class="lnk" href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
           <ul class="od-hist">${d.pedidos_desmarcacao.slice(0, 5).map(x => `<li><span class="grow"><a href="#" data-marc="${x.id}">${esc(x.paciente_nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span><br>
             <span class="muted small">${fmtDT(x.inicio)}${x.motivo ? ' · ' + esc(x.motivo) : ''}</span></span></li>`).join('')}</ul></div>` : ''}
-        <div class="card" id="in-cobrar"><div class="row between"><h3>Por cobrar${porCobrar.length ? ` <span class="badge ${porCobrar.some(x => x.atraso) ? 'danger' : ''}">${porCobrar.length}</span>` : ''}</h3>
+        <div class="card" id="in-cobrar"><div class="row between"><h3>Por cobrar${porCobrar.length ? ` <span class="badge n ${porCobrar.some(x => x.atraso) ? 'danger' : ''}">${porCobrar.length}</span>` : ''}</h3>
           ${porCobrar.length ? `<b class="num danger">${eur(porCobrar.reduce((s, x) => s + x.valor, 0))}</b>` : ''}</div>
           ${porCobrar.length ? `<ul class="od-hist">${porCobrar.slice(0, 6).map(x => `<li><span class="grow"><a href="#/paciente/${x.paciente_id}/tratamentos">${esc(x.paciente_nome)}</a><br>
             <span class="muted small">${fmtDate(x.data)} · ${esc(x.descricao)}</span>${x.atraso ? `<br><span class="badge danger" title="Passou o prazo legal para emitir a fatura (5.º dia útil)">${x.dias_uteis} dias úteis · fatura em atraso</span>` : ''}</span>
