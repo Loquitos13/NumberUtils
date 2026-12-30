@@ -1330,8 +1330,7 @@ async function api(req, res, url) {
     }
     case 'importar':
       requireAdmin(user);
-      if (m === 'POST' && r1 === 'pacientes') return IMPORTAR.importarPacientes(body, user);
-      break;
+      return IMPORTAR.rota(m, r1, r2_, body, user, (texto, cab) => { send(res, 200, texto, cab); });
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {

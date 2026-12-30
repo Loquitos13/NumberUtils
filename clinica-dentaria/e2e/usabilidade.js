@@ -1089,6 +1089,42 @@ async function main() {
       });
     } finally { await rec.c.close(); await ana.c.close(); }
 
+    // ---------- importar pacientes (Configuração › Sistema › Importar) ----------
+    await check('Importar: ficheiro → colunas → ensaio (não grava) → importar → desfazer, sem scroll horizontal a 390 e 1400 px', async () => {
+      await page.setViewportSize({ width: 1400, height: 900 }); await nav('#/config/importar'); await page.waitForSelector('#imp-file');
+      const q = () => page.evaluate(async () => (await GET('pacientes?q=Importalina')).map(p => p.nome).sort());
+      // CSV como o Excel em português o grava: Windows-1252, separado por ponto e vírgula
+      const csv = 'N.º Processo;Nome do Utente;Dt. Nasc.;Contribuinte;Telemóvel;Saldo\r\n;IMPORTALINA DA CONCEIÇÃO;03/04/1985;;+351 900 000 171;12,5\r\n;Importalina Segunda;;111111111;900000172;\r\n;;01/01/1990;;;\r\n';
+      await page.setInputFiles('#imp-file', { name: 'utentes-antigo.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'latin1') });
+      await page.waitForSelector('#imp-p2 select[data-col]'); await idle();
+      assert.match(await page.textContent('#imp-fich'), /utentes-antigo\.csv · 3 linhas · CSV separado por ponto e vírgula · Windows-1252/);
+      assert.deepEqual(await page.$$eval('#imp-p2 select[data-col]', ss => ss.map(x => x.value)), ['numero', 'nome', 'data_nasc', 'nif', 'telemovel', '']);
+      await page.click('#imp-sim'); await page.waitForSelector('#imp-go'); await idle();
+      assert.deepEqual(await page.$$eval('#imp-p3 .imp-contas b', bs => bs.map(b => b.textContent)), ['2', '0', '1', '1']);
+      assert.match(await page.textContent('#imp-p3 .imp-previa'), /Importalina da Conceição\s*03\/04\/1985/);
+      assert.match(await page.textContent('#imp-p3 .imp-motivos'), /NIF inválido: ficou vazio/);
+      assert.deepEqual(await q(), [], 'o ensaio não grava');
+      const largo = async w => { await page.setViewportSize({ width: w, height: 800 }); await idle();
+        return page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth)); };
+      assert.ok(await largo(390) <= 1, 'scroll horizontal a 390 px'); assert.ok(await largo(1400) <= 1, 'scroll horizontal a 1400 px');
+      // mudar uma coluna invalida o ensaio; volta-se a ensaiar e confirma-se
+      await page.selectOption('#imp-p2 select[data-col="5"]', 'notas'); assert.equal(await page.locator('#imp-go').count(), 0, 'mudar o mapa esconde o ensaio');
+      await page.click('#imp-sim'); await page.waitForSelector('#imp-go');
+      assert.equal((await page.textContent('#imp-go')).trim(), 'Importar 2 fichas');
+      await page.click('#imp-go'); await page.locator(`${modalTopo} footer button.primary`).click(); await esperaToast(/Importação concluída/); await idle();
+      assert.deepEqual(await q(), ['Importalina Segunda', 'Importalina da Conceição']);
+      assert.match(await page.textContent('#imp-ultima'), /Última importação.*utentes-antigo\.csv.*2 fichas criadas · 1 linha rejeitada/s);
+      // as colunas escolhidas ficam para a próxima vez
+      await page.setInputFiles('#imp-file', { name: 'utentes-antigo.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'latin1') });
+      await page.waitForSelector('#imp-p2 select[data-col]');
+      assert.equal(await page.$eval('#imp-p2 select[data-col="5"]', x => x.value), 'notas');
+      await page.click('#imp-desfazer'); await page.locator(`${modalTopo} footer button.danger`).click(); await esperaToast(/Importação desfeita/); await idle();
+      assert.deepEqual(await q(), [], 'desfazer apaga as fichas criadas');
+      assert.equal(await page.locator('#imp-desfazer').count(), 0);
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return '3 linhas: 2 criadas, 1 rejeitada, desfeitas';
+    });
+
     // ---------- robustez ----------
     await check('Robustez: voltar/avançar funciona', async () => {
       await nav('#/agenda'); await nav('#/pacientes'); await nav('#/paciente/1/tratamentos');

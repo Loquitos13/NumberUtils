@@ -331,6 +331,8 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   portal_contas: ['Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado.'],
   portal_alteracoes: ['Área do paciente: desmarcações e mudanças de data feitas pelo paciente (ou pedidas por ele), para os limites de abuso — mudanças por consulta e desmarcações em 30 dias.', {
     id: 'Identificador do registo.', paciente_id: 'Paciente da consulta (→ pacientes.id).', marcacao_id: 'Consulta alterada (→ marcacoes.id).', tipo: "'desmarcar' ou 'remarcar'.", t: 'Momento (milissegundos desde 1970).' }],
+  importacoes: ['Importações de fichas a partir de um ficheiro de outro programa: quem, quando, as contagens, as colunas escolhidas e o relatório linha a linha. O ficheiro carregado não fica guardado.'],
+  importacao_fichas: ['Fichas que cada importação criou ou completou (com os campos preenchidos): é o que permite desfazer a última importação.'],
   portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
