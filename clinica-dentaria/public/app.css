@@ -268,10 +268,10 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 /* ---------- entrada ---------- */
 /* a faixa da marca é o menu da aplicação antes de entrar: mesmo tom, logótipo no mesmo canto */
 .entrada { position: fixed; inset: 0; display: grid; grid-template-columns: minmax(300px, 38%) minmax(0, 1fr); background: var(--sheet); overflow: auto; }
-.entrada-marca { background: var(--paper); border-right: 1px solid var(--rule); padding: 44px 44px 32px; display: flex; flex-direction: column; }
+.entrada-marca { background: var(--paper); border-right: 1px solid var(--rule); padding: 44px 44px 32px; display: flex; flex-direction: column; justify-content: center; }
 .entrada-marca img { width: min(300px, 100%); height: auto; display: block; }
 .entrada-marca p { margin: 14px 0 0 4px; padding-top: 12px; border-top: 2px solid var(--copper); width: fit-content; color: var(--graphite); font-size: 1.08rem; }
-.entrada-form { display: flex; align-items: flex-start; padding: 64px clamp(24px, 6vw, 96px) 44px; }
+.entrada-form { display: flex; align-items: center; padding: 44px clamp(24px, 6vw, 96px) 44px; }
 .entrada-form form { width: 100%; max-width: 330px; }
 .entrada-form h1 { margin-bottom: 18px; }
 .entrada-form h1 + p { margin: -8px 0 16px; }
