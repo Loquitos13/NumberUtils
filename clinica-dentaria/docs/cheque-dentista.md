@@ -31,21 +31,34 @@ e enviar até ao dia 8.
    aplicação segue a indicação recebida: pelo cheque o paciente paga 0 €. Um ato fora do cheque cobra-se à parte, como sempre.
 7. **IVA**: a fatura usa o regime de IVA de cada ato na tabela da clínica (atos de saúde: isenção do art. 9.º do CIVA, como nas restantes faturas). Não há regra
    própria para o cheque; o contabilista deve confirmar que a isenção se aplica também quando o adquirente é a ULS.
-8. **Recibo quando o SNS paga**: fica só a data e o meio do recebimento (não é emitido recibo RG). Se o contabilista quiser recibo, emite-se
-   pela faturação normal.
+8. **Recibo quando o SNS paga**: ao dar o cheque como pago é emitido o recibo (RG) da fatura, em nome da entidade pagadora, com a data e o
+   meio indicados. O contabilista deve confirmar que é isto que quer (o SAF-T passa a levar o recibo em *Payments*). Não há opção para
+   registar o pagamento sem recibo: na aplicação o pagamento de uma fatura só existe dentro de um recibo (é o recibo que cria o movimento
+   de caixa e que salda a fatura), e não se abriu um caminho fiscal à parte para o cheque.
 9. **Valores de 2027**: 40 €/45 € e a data 1-1-2027 estão na configuração; rever quando sair a circular.
 
 ## Como ficou na aplicação
 
 - **Registar** (ficha do paciente › Cheque-dentista, ou Faturação › Cheques-dentista): número e validade bastam. Valor por omissão 45 €; o
   1.º cheque emitido a partir de 1-1-2027 nasce com 40 €. Tudo editável.
-- **Estados**: por utilizar → em tratamento (ao ligar o 1.º ato feito) → utilizado → faturado → pago; caducado e anulado. As mudanças são
+- **Estados**: por utilizar → em tratamento (ao ligar o 1.º ato feito) → utilizado → faturado → pago (com recibo); caducado e anulado. As mudanças são
   validadas no servidor e ficam em *Configuração › Registos* ("cheque-dentista").
-- **Atos pelo cheque**: no tratamento, campo "Pago por"; no cheque, "Ligar atos"; ou na janela **Cobrar**, "Quem paga › Cheque-dentista".
+- **Atos pelo cheque**: no odontograma (ficha e ecrã da consulta), a escolha "Pago por: Paciente | Cheque n.º …" por cima de "Marcar
+  necessário / Feito"; no tratamento, campo "Pago por"; no cheque, "Ligar atos"; ou na janela **Cobrar**, "Quem paga › Cheque-dentista".
+  A escolha do odontograma só aparece a quem tem um cheque ativo (por utilizar ou em tratamento, dentro da validade), começa sempre em
+  "Paciente" e mantém-se enquanto se está nesse ecrã. Não é pré-selecionada pelo tipo de ato: não há lista oficial, na aplicação, dos atos
+  que o cheque cobre, e um ato posto no cheque por engano deixava de ser cobrado ao paciente sem ninguém dar por isso.
+  Um ato ligado mostra a marca "Cheque" no histórico do dente e no resumo da consulta: carregar nela devolve o ato ao paciente, enquanto o
+  cheque não estiver faturado; num ato por ligar aparece "+ Cheque". Tudo passa pela mesma rota e pelas mesmas regras de "Ligar atos".
   Um ato pelo cheque não aparece em "Por cobrar" nem na conta corrente do paciente, e não pode ser faturado ao paciente.
 - **Fatura**: uma FT por cheque à entidade configurada, pelo valor do cheque, pelo mecanismo normal de faturação a entidades (sem regras
   fiscais novas). Uma linha por ato feito; o valor do cheque reparte-se pelos atos na proporção do preço de tabela (a diferença para a
   tabela não é cobrada a ninguém). Estatísticas e comissões contam o valor do cheque, não o de tabela.
+- **Recebimento**: "Dar como pago" pede a data do pagamento e o meio (transferência por omissão) e emite o recibo (RG) da fatura do
+  cheque, pelo núcleo fiscal de sempre. A data é a do recibo e segue as regras dos outros recibos (não pode ser futura nem anterior ao
+  último recibo da série; a receção só recua 7 dias). A fatura fica saldada. Dar como pago duas vezes não cria dois recibos (a segunda
+  resposta é 409). Para desfazer, anula-se o recibo ("Mais ⋯ › Anular recibo…" no cheque, ou em Faturação; só receção e administrador):
+  o cheque volta sozinho a "faturado", por receber.
 - **Anular**: um cheque faturado só volta atrás anulando a fatura (ou com nota de crédito total); aí passa a "utilizado" e pode ser faturado
   de novo. Anular ou deixar caducar um cheque devolve os atos dele ao "por cobrar" do paciente.
 - **Caducidade**: um cheque sem atos feitos caduca sozinho no dia a seguir à validade (na tarefa diária e em cada leitura). Com atos já feitos

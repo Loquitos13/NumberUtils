@@ -478,6 +478,13 @@ table.t tr[class*="row-"]:hover td { background: var(--hover); }
 .tp-i:hover { background: var(--hover); }
 .tp-i.on { background: var(--blue-wash); color: var(--blue-ink); font-weight: 600; }
 .od-hist li button + button { margin-left: 2px; }
+/* cheque-dentista no odontograma e na consulta: escolha "Pago por" e marca do ato (só existem com cheque ativo ou ato ligado) */
+.pago-por { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.pago-por .seg { flex-wrap: wrap; max-width: 100%; }
+button.badge.chq-m, span.badge.chq-m { padding: 0 6px; line-height: 1.6; font-size: .8rem; flex-shrink: 0; background: var(--blue-wash); color: var(--blue-ink); }
+button.badge.chq-m { cursor: pointer; }
+button.badge.chq-m.nao { background: transparent; color: var(--graphite); border: 1px dashed var(--rule); }
+button.badge.chq-m:hover { border-color: var(--blue-ink); }
 .od-hist .grow { overflow-wrap: anywhere; line-height: 1.35; }
 
 /* ---------- dentes com imagem real ---------- */

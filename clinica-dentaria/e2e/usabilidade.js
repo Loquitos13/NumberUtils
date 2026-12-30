@@ -1131,6 +1131,45 @@ async function main() {
       await nav('#/pacientes'); await page.waitForSelector('#pl-q');
       return `3 sequências de 6 ecrãs, a acabar em ${det.join(', ')}`;
     });
+    await check('Cheque-dentista: ato no odontograma pago pelo cheque → faturar → dar como pago → recibo emitido e fatura saldada', async () => {
+      // paciente novo com um cheque por utilizar; a entidade pagadora com um NIF de teste (a aplicação nunca traz um preenchido)
+      const { pid, cid } = await page.evaluate(async () => {
+        await PUT('cheques/config', { entidade: { nome: 'SNS — cheque-dentista', nif: '501442600' } });
+        const pid = (await POST('t/pacientes', { nome: 'Olívia Cheque-Teste', data_nasc: '2016-03-02' })).id;
+        return { pid, cid: (await POST('cheques', { paciente_id: pid, numero: 'E2E-0001', validade: isoDate(new Date(Date.now() + 60 * 864e5)) })).id };
+      });
+      // sem cheque ativo a escolha não existe (zero ruído)
+      await nav('#/paciente/1/odontograma'); await page.waitForSelector('#od-feito');
+      assert.equal(await page.locator('.pago-por').count(), 0, 'a escolha "Pago por" aparece a quem não tem cheque');
+      await nav(`#/paciente/${pid}/odontograma`); await page.waitForSelector('.pago-por', { timeout: 3000 });
+      assert.equal(await page.locator('.pago-por [data-pago].on').textContent(), 'Paciente', 'por omissão paga o paciente');
+      await page.click('.tooth[data-n="36"]'); await page.click('#tp-list .tp-i >> nth=0');
+      await page.click('.pago-por [data-pago]:not([data-pago=""])'); await toasts();
+      await page.click('#od-feito'); await esperaToast(/pelo cheque n\.º E2E-0001/); await idle();
+      const ato = await page.evaluate(async pid => (await GET(`pacientes/${pid}/tratamentos`))[0], pid);
+      assert.deepEqual([ato.cheque_id, ato.estado, ato.dente], [cid, 'realizado', '36']);
+      // a marca "Cheque" no histórico do dente; carregar desliga, "+ Cheque" volta a ligar
+      await page.waitForSelector('#od-histbox [data-chq-des]', { timeout: 3000 }); // o dente continua selecionado
+      await page.click('#od-histbox [data-chq-des]'); await esperaToast(/volta a ser pago pelo paciente/); await idle();
+      await page.click('#od-histbox [data-chq-lig]'); await esperaToast(/pago pelo cheque n\.º E2E-0001/); await idle();
+      // faturar o cheque e dar como pago
+      await nav(`#/paciente/${pid}/cheques`); await page.click('[data-chq="faturar"]'); await page.click(`${modalTopo} button.primary`); await esperaToast(/faturado: FT /); await fecharModais();
+      await nav('#/cheques'); await page.click(`[data-chq="pago"][data-id="${cid}"]`);
+      await page.waitForSelector(`${modalTopo} input[name=data]`, { timeout: 3000 });
+      assert.equal(await page.inputValue(`${modalTopo} select[name=metodo]`), 'Transferência', 'o meio por omissão é a transferência');
+      await page.click(`${modalTopo} button.primary`); const t = await esperaToast(/dado como pago: recibo RG /); await fecharModais();
+      const r = await page.evaluate(async cid => { const c = await GET('cheques/' + cid), ft = await GET('documentos/' + c.documento_id), rg = await GET('documentos/' + c.recibo_id);
+        return { estado: c.estado, divida: ft.em_divida, pago: ft.pago, rg: [rg.tipo, rg.total, rg.estado, rg.paciente_id], saldo: (await GET(`pacientes/${c.paciente_id}/contacorrente`)).saldo }; }, cid);
+      assert.deepEqual(r, { estado: 'pago', divida: 0, pago: 45, rg: ['RG', 45, 'emitido', null], saldo: 0 });
+      // na lista: "Pago", com o recibo; já não se desfaz sem anular o recibo
+      await nav('#/cheques');
+      const linha = page.locator('#view tr', { hasText: 'E2E-0001' });
+      assert.match(await linha.textContent(), /Pago/); assert.match(await linha.textContent(), /RG /);
+      await linha.locator('details.mais summary').click();
+      assert.deepEqual(await linha.locator('.mais-menu button').allTextContents(), ['Ver recibo', 'Anular recibo…']);
+      await linha.locator('details.mais summary').click();
+      return t.t;
+    });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';
       const pol = await cab('/');

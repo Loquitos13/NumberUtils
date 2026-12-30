@@ -277,7 +277,7 @@ async function verDocumento(id) {
     const p = await GET('t/pacientes/' + d.paciente_id);
     emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
   } });
-  if (d.em_divida > 0) buttons.push({ label: 'Receber pagamento', onClick: () => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d, onDone: () => render() }) });
+  if (d.em_divida > 0 && d.paciente_id) buttons.push({ label: 'Receber pagamento', onClick: () => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d, onDone: () => render() }) });
   if (d.paciente_id) buttons.push({ label: 'Enviar por e-mail', onClick: async () => {
     const p = await GET('t/pacientes/' + d.paciente_id);
     const para = await promptDlg(`Enviar ${titulo}`, 'E-mail do destinatário', p.email || '');
