@@ -20,7 +20,7 @@ const SAFT = require('./saft');
 const IMP = require('./impressao');
 const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
-const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
+const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, contactos: b.contactos, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1243,6 +1243,7 @@ async function api(req, res, url) {
 
   const user = currentUser(req);
   if (!user) throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.');
+  COM.aproveitar(); // mensagens por reenviar: aproveita a atividade (no alojamento o cron é diário); no máximo uma leitura de 5 em 5 minutos
 
   const [r0, r1, r2_] = parts;
   if (user.trocar_pw && !['me', 'password', 'logout'].includes(r0)) throw new HttpError(403, 'Tem de mudar a palavra-passe antes de continuar.');
@@ -1639,7 +1640,14 @@ async function api(req, res, url) {
         const RES = { enviado: ['enviado'], falhou: ['erro'], 'sem-consentimento': ['sem consentimento'], 'sem-contacto': ['sem número', 'sem e-mail'], preparado: ['preparado'] }[q.get('resultado')];
         if (q.get('origem')) { where.push("COALESCE(h.origem,'manual') = ?"); params.push(q.get('origem')); }
         if (RES) { where.push(`h.estado IN (${RES.map(() => '?').join(',')})`); params.push(...RES); }
-        return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params);
+        await COM.reenviarFila({ prazo: Date.now() + 8e3 }); // quem abre o histórico vê já o resultado das tentativas que venceram
+        // a carga do reenvio (o e-mail tal como ia sair) não vai para o ecrã; um contacto sem ficha aparece pelo nome
+        return all(`SELECT h.*, COALESCE(p.nome, c.nome) paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id LEFT JOIN contactos c ON c.id=h.contacto_id AND h.paciente_id IS NULL
+          ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params).map(({ carga, ...h }) => ({ ...h, max_reenvios: COM.MAX_REENVIOS }));
+      }
+      if (r1 === 'reenviar' && m === 'POST') { // voltar a tentar uma mensagem falhada: receção e administrador, com as salvaguardas do reenvio automático
+        if (!['admin', 'rececao'].includes(user.perfil)) throw new HttpError(403, 'Só a receção e os administradores podem reenviar mensagens.');
+        return COM.reenviarManual(body.id, user);
       }
       if (r1 === 'teste' && m === 'POST') {
         requireAdmin(user);

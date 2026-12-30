@@ -250,6 +250,11 @@ route('comunicacao', (view, [sub = '', fo = '', fr = '']) => {
 });
 
 // de onde veio cada mensagem (envio manual ou automatismo) e o que lhe aconteceu; os filtros vão no endereço: <base>/<origem>/<resultado>
+// estado de uma linha do histórico, em palavras: uma falha na fila de reenvio diz em que tentativa vai e quando é a próxima
+function msgEstado(r) {
+  if (r.estado === 'erro' && r.proxima_em) return `<span class="st st-orc">A tentar de novo (${(r.reenvios || 0) + 1}/${r.max_reenvios || 3})</span><div class="small muted">Próxima tentativa: ${fmtDT(r.proxima_em)}</div>${r.erro ? `<div class="small">${esc(r.erro)}</div>` : ''}`;
+  return `<span class="st ${EST_MSG[r.estado] || ''}">${r.estado === 'erro' ? 'Falhou' : esc(r.estado)}</span>${r.erro ? `<div class="small danger">${esc(r.erro)}</div>` : ''}`;
+}
 const MSG_ORIG = { manual: 'Envio manual', confirmacao: 'Confirmação', lembrete: 'Lembrete', falta: 'Falta à consulta', aniversario: 'Aniversário', revisao: 'Revisão', posconsulta: 'Pós-consulta', campanha: 'Campanha' };
 async function mensagensHistorico(body, fo, fr, base) {
   if (fo === '-') fo = ''; if (fr === '-') fr = '';
@@ -259,10 +264,17 @@ async function mensagensHistorico(body, fo, fr, base) {
     ${table(h, [{ h: 'Data', cls: 'nowrap', f: r => `<span class="num">${fmtDT(String(r.data || '').replace(' ', 'T'))}</span>` }, { h: 'Paciente', f: r => r.paciente_id ? `<a href="#/paciente/${r.paciente_id}">${esc(r.paciente_nome)}</a>` : esc(r.paciente_nome) },
     { h: 'Canal', f: r => r.canal === 'email' ? 'E-mail' : 'SMS' }, { h: 'Origem', cls: 'nowrap', f: r => esc(MSG_ORIG[r.origem || 'manual'] || r.origem) },
     { h: 'Destino', f: r => `<span class="num">${esc(r.telefone)}</span>` },
-    { h: 'Mensagem', cls: 'msg-txt', f: r => `<span class="small">${esc(r.texto).replace(/\n/g, '<br>')}</span>` }, { h: 'Estado', f: r => `<span class="st ${EST_MSG[r.estado] || ''}">${esc(r.estado)}</span>${r.erro ? `<div class="small danger">${esc(r.erro)}</div>` : ''}` },
-    { h: '', f: r => r.estado === 'preparado' ? `<button class="sm" data-env="${r.id}">Marcar enviada</button>` : '' }],
+    { h: 'Mensagem', cls: 'msg-txt', f: r => `<span class="small">${esc(r.texto).replace(/\n/g, '<br>')}</span>` }, { h: 'Estado', f: msgEstado },
+    { h: '', f: r => r.estado === 'preparado' ? `<button class="sm" data-env="${r.id}">Marcar enviada</button>` : r.estado === 'erro' && podeComercial() ? `<button class="sm" data-reenviar="${r.id}">Reenviar</button>` : '' }],
     { empty: fo || fr ? 'Nenhuma mensagem com estes filtros.' : 'Ainda não saiu nenhuma mensagem. As confirmações, os lembretes e as campanhas ficam registados aqui.', caption: 'Mensagens enviadas' })}`;
   $$('[data-env]', body).forEach(b => b.onclick = async () => { await act(() => POST('sms/marcar-enviado', { ids: [Number(b.dataset.env)] }), 'Marcada como enviada'); render(); });
+  // reenviar uma falhada (receção e administrador): o servidor aplica as mesmas regras do reenvio automático e diz porquê, se não enviar
+  $$('[data-reenviar]', body).forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await POST('sms/reenviar', { id: Number(b.dataset.reenviar) }); toast(r.estado === 'enviado' ? 'Mensagem enviada' : r.proxima_em ? 'Voltou a falhar: fica a tentar de novo' : 'Voltou a falhar'); }
+    catch (e) { toast(e.message, true); }
+    render();
+  });
   const fo_ = $('#hm-o', body), fr_ = $('#hm-r', body);
   fo_.onchange = fr_.onchange = () => go(`${base}/${fo_.value || '-'}/${fr_.value || '-'}`);
 }

@@ -94,6 +94,7 @@ ep('todos', 'GET', 'stocks/existencias'); ep('todos', 'GET', 'stocks/lotes?produ
 ep('todos', 'GET', 'proteses'); ep('todos', 'GET', 'estatisticas'); ep('todos', 'GET', 'aniversarios'); ep('todos', 'GET', 'revisoes');
 ep('todos', 'POST', 'sms/preparar', {}); ep('todos', 'GET', 'sms/historico'); ep('todos', 'GET', 'sms/estado'); ep('todos', 'POST', 'sms/marcar-enviado', {});
 ep('admin', 'POST', 'sms/teste', { canal: 'email', para: 'x@exemplo.pt' });
+ep('admin', 'POST', 'sms/reenviar', {}, { rececao: true }); // reenviar uma mensagem falhada: administrador e receção
 ep('todos', 'GET', 'dashboard'); ep('todos', 'GET', `anexos/${N}/ficheiro`);
 ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});

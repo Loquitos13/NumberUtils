@@ -420,6 +420,8 @@ const MIGRACOES = [
   'ALTER TABLE marcacoes ADD COLUMN portal INTEGER DEFAULT 0',
   'ALTER TABLE pacientes ADD COLUMN responsavel_id INTEGER', // encarregado (pacientes.id): a conta dele na Área do paciente vê esta ficha
   'ALTER TABLE portal_sessoes ADD COLUMN conta_id INTEGER', // a ficha dona da conta; paciente_id passa a ser a pessoa escolhida (ela ou um dependente)
+  // reenvio de mensagens falhadas: tentativas já feitas, quando é a próxima (NULL = fora da fila) e o que é preciso para repetir o envio (JSON)
+  ...['reenvios INTEGER DEFAULT 0', 'proxima_em TEXT', 'carga TEXT'].map(c => 'ALTER TABLE sms_historico ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],
@@ -505,6 +507,7 @@ function triggersFiscais() {
 }
 // índices: sem eles cada pesquisa por paciente percorre a tabela toda
 const INDICES = `
+CREATE INDEX IF NOT EXISTS idx_smshist_fila ON sms_historico(proxima_em) WHERE proxima_em IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_serie_seq ON documentos(serie_id, seq) WHERE serie_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_doc_pac ON documentos(paciente_id);
 CREATE INDEX IF NOT EXISTS idx_doc_ref ON documentos(ref_documento_id);
