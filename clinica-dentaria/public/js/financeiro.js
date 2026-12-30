@@ -296,7 +296,7 @@ async function tabContaCorrente(el, p) {
   const cc = await GET(`pacientes/${p.id}/contacorrente`);
   // a conta numa frase: o saldo é o único número grande, e só a vermelho quando há dívida
   el.innerHTML = `<div class="row between cc-topo"><p class="cc-resumo">${cc.movimentos.length ? `<span class="cc-saldo"><span class="muted">${cc.saldo > 0 ? 'Em dívida' : cc.saldo < 0 ? 'Crédito' : 'Saldo'}</span> <b class="num ${cc.saldo > 0 ? 'danger' : cc.saldo < 0 ? 'ok' : ''}">${eur(Math.abs(cc.saldo))}</b></span>
-      <span class="muted">Faturado <span class="num">${eur(cc.faturado)}</span> · pago <span class="num">${eur(cc.pago)}</span>${cc.creditos ? ` · notas de crédito <span class="num">${eur(cc.creditos)}</span>` : ''}</span>` : '<span class="muted">Ainda sem movimentos nesta conta.</span>'}</p>
+      <span class="muted">Faturado <span class="num">${eur(cc.faturado)}</span> · pago <span class="num">${eur(cc.pago)}</span>${cc.creditos ? ` · notas de crédito <span class="num">${eur(cc.creditos)}</span>` : ''}</span>` : ''}</p>
     <div class="row"><button id="cc-print">Extrato</button><button id="cc-rc">Receber pagamento</button><button class="primary" id="cc-fr">Novo documento</button></div></div>
     <div class="card">
     <div class="fichas-sm fichas-linhas">${table(cc.movimentos, [

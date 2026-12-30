@@ -150,7 +150,7 @@ h1 { font-size: 1.85rem; line-height: 1.15; letter-spacing: -.018em; } h2 { font
 .fact-nada a { color: inherit; text-decoration-color: rgba(95, 102, 114, .35); }
 @media (max-width: 900px) {
   .resumo-hoje { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
-  .resumo-hoje .fact, .resumo-hoje .fact:first-child { padding: 0; border: 0; flex-wrap: wrap; }
+  .resumo-hoje .fact, .resumo-hoje .fact:first-child { padding: 0; border: 0; flex-direction: column; align-items: flex-start; gap: 0; }
   .resumo-hoje .fact .v { font-size: 1.54rem; overflow-wrap: anywhere; }
   .fact-nada { grid-column: 1 / -1; padding: 0; border: 0; display: block; }
 }
@@ -880,3 +880,6 @@ table.t td a:not(.btn):not(.lnk):hover, .od-hist a:not(.btn):not(.lnk):hover { c
 @media (hover: none) { button:hover, .btn:hover { background: transparent; border-color: #c4c9d2; } button.primary:hover, .btn.primary:hover { background: var(--navy); border-color: var(--navy); } button.ghost:hover { border-color: transparent; background: transparent; } }
 /* histórico de mensagens: um e-mail comprido na coluna Destino parte-se, em vez de empurrar a tabela para fora do ecrã a 1024 px */
 td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
+/* Início com o dia cheio: o nome do paciente tem largura para caber numa linha; dois estados seguidos não se colam */
+@media (min-width: 701px) { #in-hoje td.f-est .badge { display: flex; align-items: center; width: max-content; margin-left: 0; } #in-hoje td.f-quem { width: 36%; } }
+.badge + .badge { margin-left: 10px; }
