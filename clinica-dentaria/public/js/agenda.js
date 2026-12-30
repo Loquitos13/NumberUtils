@@ -666,7 +666,7 @@ const EST_MSG = { enviado: 'st-pago', preparado: 'st-real', erro: 'st-nec', 'sem
 function smsResultado(r) {
   return table(r, [{ h: 'Paciente', f: x => esc(x.nome) }, { h: 'Canal', f: x => x.canal === 'email' ? 'E-mail' : 'SMS' }, { h: 'Destino', f: x => `<span class="num">${esc(x.destino || '')}</span>` },
     { h: 'Mensagem', f: x => `<span class="small">${x.canal === 'email' ? `<b>${esc(x.assunto)}</b><br>` : ''}${esc(x.texto)}</span>` },
-    { h: 'Estado', f: x => `<span class="st ${EST_MSG[x.estado] || ''}">${esc(x.estado)}</span>${x.erro ? `<div class="small danger">${esc(x.erro)}</div>` : ''}` },
+    { h: 'Estado', f: x => `<span class="st ${EST_MSG[x.estado] || ''}">${esc(x.estado)}</span>${x.erro ? `<div class="small danger">${esc(x.erro)}</div>` : ''}${x.a_repetir ? '<div class="small muted">Vai ser tentada de novo sozinha.</div>' : ''}` },
     { h: '', f: x => x.estado === 'preparado' && x.canal === 'sms' && x.destino ? `<span class="nowrap"><button class="sm" data-copy="${esc(x.texto)}">Copiar</button> <a class="btn sm" href="sms:${esc(x.destino)}?body=${encodeURIComponent(x.texto)}">Abrir</a></span>`
       : x.estado === 'preparado' && x.canal === 'email' && x.destino ? `<a class="btn sm" href="mailto:${esc(x.destino)}?subject=${encodeURIComponent(x.assunto)}&body=${encodeURIComponent(x.texto)}">Abrir</a>` : '' }]);
 }

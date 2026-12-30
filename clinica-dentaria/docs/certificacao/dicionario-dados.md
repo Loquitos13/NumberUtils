@@ -470,6 +470,6 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |
 | `seguimentos` | Comercial: o que a receção já tratou, adiou ou deu como perdido na lista «Hoje». Uma linha por assunto (`chave`, por exemplo `f:<marcação>` para uma falta); `ate` é a data até à qual o assunto fica fora da lista. | id, chave, estado, ate, nota, titulo, user_id, data |
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
-| `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id |
+| `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id, reenvios, proxima_em, carga |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |
