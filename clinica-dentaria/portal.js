@@ -13,6 +13,11 @@
 //   sessão das contas internas: /api/* nunca a lê, e o cookie interno (`sid`) não vale aqui. Trocar a palavra-passe encerra as outras.
 // - A sessão chega à ficha da conta e às dos seus dependentes (pacientes.responsavel_id, que só a receção muda), relidas em cada pedido.
 //   Cada leitura e escrita leva o paciente da sessão no WHERE: um id alheio dá 404.
+// - Um dependente só tem conta própria se a receção a permitir na ficha dele (pacientes.conta_propria), com um e-mail só seu: entra e vê
+//   apenas a sua ficha; o encarregado continua a vê-la enquanto a ligação existir, mas não lhe muda o e-mail.
+// - Desmarcar e mudar a data: só consultas futuras e ativas da pessoa do pedido, fora da antecedência mínima (portal_alterar_h) e dentro
+//   dos limites (portal_alteracoes). Por pedido, é o pedido de desmarcação das mensagens (comunicacao.js responder); em marcação direta,
+//   a consulta muda mesmo, numa só transação (a data antiga só se perde quando a nova fica gravada).
 // - Os códigos de 6 dígitos (e-mail ou SMS) servem só para confirmar um e-mail ou telemóvel novo no perfil.
 // - Só sai o que é do paciente: consultas (sem notas), documentos emitidos em que ele é o adquirente, e a sua ficha administrativa.
 //   Nada de notas clínicas, odontograma, anamnese, saldos ou documentos faturados a entidades.
@@ -65,7 +70,9 @@ const cfg = () => D.getConfig();
 const ligado = c => COM.portalLigado(c);
 const inteiro = (v, def, min, max) => { const n = Math.trunc(Number(v)); return v !== '' && v != null && Number.isFinite(n) && n >= min && n <= max ? n : def; };
 const regras = c => ({ modo: c.portal_modo === 'direta' ? 'direta' : 'pedido', min_horas: inteiro(c.portal_antecedencia_h, 24, 0, 720),
-  max_dias: inteiro(c.portal_max_dias, 60, 1, 365), max_futuras: inteiro(c.portal_max_futuras, 2, 1, 10) });
+  max_dias: inteiro(c.portal_max_dias, 60, 1, 365), max_futuras: inteiro(c.portal_max_futuras, 2, 1, 10),
+  // desmarcar e mudar a data: antecedência mínima; mudanças de data por consulta e desmarcações em 30 dias (acima disso, "ligue para a clínica")
+  alterar_h: inteiro(c.portal_alterar_h, 24, 0, 720), max_remarcacoes: inteiro(c.portal_max_remarcacoes, 3, 0, 20), max_desmarcacoes: inteiro(c.portal_max_desmarcacoes, 3, 0, 50) });
 
 // ---------- segredo, contactos e limites ----------
 function hmac(t) {
@@ -103,14 +110,15 @@ const DEMASIADOS = () => erro(429, 'Demasiados pedidos. Aguarde 15 minutos e vol
 const mascara = d => d.includes('@') ? d.replace(/^(.).*(@.*)$/, '$1…$2') : '…' + d.slice(-3);
 
 // ---------- contas ----------
-// A conta é de UMA ficha: a ativa com esse e-mail que não é dependente de ninguém. Se o e-mail estiver em várias fichas assim, é a que tem
-// dependentes (o encarregado); senão a adulta (ou sem data) mais antiga. A receção corrige ligando os dependentes ao encarregado ou mudando
-// o e-mail das outras fichas. Um dependente não tem conta própria: quem entra por ele é o encarregado.
+// A conta é de UMA ficha: a ativa com esse e-mail que não é dependente de ninguém, ou um dependente a quem a receção permitiu conta própria
+// (conta_propria; só se dá com um e-mail que não está em mais nenhuma ficha ativa). Se o e-mail estiver em várias fichas assim, é a que tem
+// dependentes (o encarregado); depois a que tem conta própria permitida; senão a adulta (ou sem data) mais antiga. A receção corrige ligando
+// os dependentes ao encarregado ou mudando o e-mail das outras fichas. Sem essa permissão, por um dependente entra só o encarregado.
 function contaDe(email) {
   if (!email) return null;
   const d = new Date(); d.setFullYear(d.getFullYear() - 18);
-  return get(`SELECT p.id, p.nome, p.numero, minusc(p.email) email FROM pacientes p WHERE p.ativo=1 AND p.responsavel_id IS NULL AND minusc(p.email)=minusc(?)
-    ORDER BY CASE WHEN EXISTS (SELECT 1 FROM pacientes x WHERE x.responsavel_id=p.id AND x.ativo=1) THEN 0 ELSE 1 END,
+  return get(`SELECT p.id, p.nome, p.numero, minusc(p.email) email FROM pacientes p WHERE p.ativo=1 AND (p.responsavel_id IS NULL OR COALESCE(p.conta_propria,0)=1) AND minusc(p.email)=minusc(?)
+    ORDER BY CASE WHEN EXISTS (SELECT 1 FROM pacientes x WHERE x.responsavel_id=p.id AND x.ativo=1) THEN 0 ELSE 1 END, CASE WHEN COALESCE(p.conta_propria,0)=1 THEN 0 ELSE 1 END,
       CASE WHEN p.data_nasc IS NULL OR p.data_nasc <= ? THEN 0 ELSE 1 END, p.id LIMIT 1`, email, dataLocal(d)) || null;
 }
 // a ficha da conta e as dos seus dependentes ativos: é o conjunto a que a sessão chega, lido em cada pedido
@@ -292,9 +300,28 @@ function documentosDe(pid) {
     ORDER BY d.data DESC, d.id DESC LIMIT 500`, pid).map(d => ({ id: d.id, tipo: TIPOS[d.tipo] || d.tipo, numero: d.numero, data: d.data, total: d.total, ref: d.ref_documento_id }));
 }
 const ESTADO_PACIENTE = { REALIZADAS: 'Realizada', FALTAS: 'Faltou', INATIVAS: 'Desmarcada' };
-const SQL_CONSULTA = `SELECT m.id, m.inicio, m.fim, m.confirmada_em, m.desmarcar_em, m.desmarcar_motivo, m.portal, md.nome medico, s.nome servico, e.nome estado_nome, COALESCE(e.categoria,'OUTRAS') categoria
+const SQL_CONSULTA = `SELECT m.id, m.inicio, m.fim, m.medico_id, m.servico_id, m.confirmada_em, m.desmarcar_em, m.desmarcar_motivo, m.portal, md.nome medico, s.nome servico, e.nome estado_nome, COALESCE(e.categoria,'OUTRAS') categoria
   FROM marcacoes m LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id LEFT JOIN estados e ON e.id=m.estado_id`;
+// ---- desmarcar e mudar a data ----
+const VIA = ' (Área do paciente)', MES = 30 * 24 * 60 * MIN;
+const LIGUE = c => `Ligue para a clínica${c.clinica_telefone ? ': ' + c.clinica_telefone : ''}.`;
+const horasTxt = n => n >= 48 && n % 24 === 0 ? `${n / 24} dias` : n === 1 ? '1 hora' : `${n} horas`;
+const limiteAlterar = r => dataHora(new Date(Date.now() + r.alterar_h * 3600e3)); // consultas que começam até aqui já não se alteram
+const feitas = (pid, tipo, desde, marcacaoId) => Number(get(`SELECT COUNT(*) n FROM portal_alteracoes WHERE paciente_id=? AND tipo=? AND t > ?${marcacaoId ? ' AND marcacao_id=?' : ''}`,
+  pid, tipo, desde, ...(marcacaoId ? [marcacaoId] : [])).n);
+const registar = (pid, marcacaoId, tipo) => run('INSERT INTO portal_alteracoes (paciente_id, marcacao_id, tipo, t) VALUES (?,?,?,?)', pid, marcacaoId, tipo, Date.now());
+// o estado para onde vai a consulta desmarcada pelo paciente (liberta o horário); sem nenhum estado inativo, fica o pedido à receção
+const estadoDesmarcada = () => get("SELECT id FROM estados WHERE ativo=1 AND categoria='INATIVAS' ORDER BY CASE WHEN nome='Desmarcada' THEN 0 ELSE 1 END, ordem, id LIMIT 1")?.id;
+// Mudar a data sem passar pela receção só em marcação direta e para um tratamento que o paciente pode marcar; a duração é a da consulta
+// que já existe (a receção pode tê-la alongado). → o tratamento, ou null (fica o pedido)
+function servicoDireto(m, r) {
+  if (r.modo !== 'direta' || !m.servico_id) return null;
+  const s = get('SELECT id, nome, duracao_min, especialidade_id FROM servicos WHERE id=? AND ativo=1 AND portal=1', m.servico_id);
+  const min = Math.round((new Date(m.fim) - new Date(m.inicio)) / 60000);
+  return s ? { ...s, duracao_min: min > 0 ? min : s.duracao_min } : null;
+}
 function consultas(pid) {
+  const c = cfg(), r = regras(c), limite = limiteAlterar(r), mudadas = new Map(all("SELECT marcacao_id, COUNT(*) n FROM portal_alteracoes WHERE paciente_id=? AND tipo='remarcar' GROUP BY marcacao_id", pid).map(x => [x.marcacao_id, Number(x.n)]));
   const agora = dataHora(), docs = documentosDe(pid), porId = new Map(docs.map(d => [d.id, d]));
   // como a aplicação liga documentos a consultas: os atos da consulta (tratamentos.marcacao_id) e o documento que os cobrou
   const liga = new Map();
@@ -306,24 +333,83 @@ function consultas(pid) {
   }
   for (const ids of liga.values()) for (const d of docs) if (d.ref && ids.has(d.ref)) ids.add(d.id); // recibos e notas de crédito dessas faturas
   const linhas = all(`${SQL_CONSULTA} WHERE m.paciente_id=? ORDER BY m.inicio DESC, m.id DESC LIMIT 300`, pid).map(m => {
-    const futura = m.inicio > agora && m.categoria === 'OUTRAS';
+    const futura = m.inicio > agora && m.categoria === 'OUTRAS', direto = futura && (mudadas.get(m.id) || 0) < r.max_remarcacoes ? servicoDireto(m, r) : null;
     return { id: m.id, inicio: m.inicio, fim: m.fim, duracao: Math.max(0, Math.round((new Date(m.fim) - new Date(m.inicio)) / 60000)), medico: m.medico || '', tratamento: m.servico || 'Consulta',
       estado: ESTADO_PACIENTE[m.categoria] || (m.confirmada_em || m.estado_nome === 'Confirmada' ? 'Confirmada' : 'Marcada'), futura, pelo_paciente: !!m.portal,
       confirmada: futura && !!m.confirmada_em && !m.desmarcar_em, pediu_desmarcar: futura && !!m.desmarcar_em,
+      // pode desmarcar ou mudar a data aqui (fora da antecedência mínima); mudar a data: 'direta' (escolhe a vaga), 'pedido' ou 'limite'
+      pode_alterar: futura && m.inicio > limite, mudar: !futura ? null : (mudadas.get(m.id) || 0) >= r.max_remarcacoes ? 'limite' : direto ? 'direta' : 'pedido',
+      ...(direto && { medicos: medicosDe(direto) }), // com quem pode ficar, ao escolher a vaga nova
       documentos: m.categoria === 'REALIZADAS' ? [...(liga.get(m.id) || [])].map(id => porId.get(id)).sort((a, b) => a.id - b.id) : [] };
   });
-  return { proximas: linhas.filter(l => l.futura).reverse(), passadas: linhas.filter(l => !l.futura), faturas: docs };
+  return { proximas: linhas.filter(l => l.futura).reverse(), passadas: linhas.filter(l => !l.futura), faturas: docs,
+    alterar: { horas: r.alterar_h, desmarcar: r.modo === 'direta' && estadoDesmarcada() ? 'direta' : 'pedido' } };
 }
 function consultaMinha(pid, id) {
   const m = get(`${SQL_CONSULTA} WHERE m.id=? AND m.paciente_id=?`, id, pid);
   if (!m) throw erro(404, 'Não encontrado');
   return m;
 }
-function responder(pid, id, acao, body) {
+function confirmar(pid, id) {
   const m = consultaMinha(pid, id);
   if (m.inicio <= dataHora() || m.categoria !== 'OUTRAS') throw erro(409, 'Esta consulta já não pode ser alterada aqui. Ligue para a clínica.');
-  COM.responder(m, acao, body.motivo, ' (Área do paciente)');
+  COM.responder(m, 'confirmar', null, VIA);
   return { ok: true };
+}
+// a consulta da pessoa do pedido, se ainda se pode desmarcar ou mudar aqui (chama-se dentro da transação que a altera)
+function alteravel(pid, id, c, r) {
+  const m = consultaMinha(pid, id);
+  if (m.inicio <= dataHora() || m.categoria !== 'OUTRAS') throw erro(409, 'Esta consulta já não pode ser alterada aqui. ' + LIGUE(c));
+  if (m.inicio <= limiteAlterar(r)) throw erro(409, `Faltam menos de ${horasTxt(r.alterar_h)} para a consulta: já não a pode desmarcar nem mudar aqui. ${LIGUE(c)}`, 'prazo');
+  return m;
+}
+// Desmarcar. Por pedido: o pedido de desmarcação das mensagens (a consulta fica na agenda, a vermelho, e na lista da receção). Em marcação
+// direta: passa a "Desmarcada" pelo caminho da agenda interna (guardarMarcacao), o horário fica livre e o motivo fica na marcação.
+function desmarcar(pid, id, body, req) {
+  const c = cfg(), r = regras(c);
+  return tx(() => {
+    const m = alteravel(pid, id, c, r);
+    if (m.desmarcar_em) { COM.responder(m, 'desmarcar', body.motivo, VIA); return { ok: true, desmarcada: false }; } // pedido já feito: só muda o motivo
+    const n = feitas(pid, 'desmarcar', Date.now() - MES);
+    if (n >= r.max_desmarcacoes) throw erro(409, `Já desmarcou ${n} ${n === 1 ? 'consulta' : 'consultas'} nos últimos 30 dias. Para desmarcar esta, ${LIGUE(c).replace(/^L/, 'l')}`, 'limite');
+    const fora = r.modo === 'direta' && estadoDesmarcada();
+    if (fora) {
+      S.guardarMarcacao(id, { estado_id: fora }, AUTOR, S.baseDe(req));
+      run('UPDATE marcacoes SET desmarcar_em=agora(), desmarcar_motivo=?, confirmada_em=NULL WHERE id=?', texto(body.motivo, 300), id);
+      D.log(null, 'portal: consulta desmarcada pelo paciente', `paciente=${pid} marcação=${id} ${m.inicio}`);
+    } else COM.responder(m, 'desmarcar', body.motivo, VIA);
+    registar(pid, id, 'desmarcar');
+    return { ok: true, desmarcada: !!fora };
+  });
+}
+// Mudar a data. Em marcação direta (e tratamento marcável): a MESMA marcação passa para a vaga nova pelo caminho da agenda interna, dentro
+// de uma transação — se a vaga já não existir, a consulta fica como estava. Senão: pedido à receção, que é o pedido de desmarcação com a
+// indicação "Pede outra data" (aparece onde a receção já vê esses pedidos).
+function remarcar(pid, id, body, req) {
+  const c = cfg(), r = regras(c);
+  return tx(() => {
+    const m = alteravel(pid, id, c, r), serv = servicoDireto(m, r), motivo = texto(body.motivo, 200);
+    if (!m.desmarcar_em || serv) {
+      const n = feitas(pid, 'remarcar', 0, id);
+      if (n >= r.max_remarcacoes) throw erro(409, `Já mudou a data desta consulta ${n} ${n === 1 ? 'vez' : 'vezes'}. Para a mudar outra vez, ${LIGUE(c).replace(/^L/, 'l')}`, 'limite');
+    }
+    if (!serv) {
+      COM.responder(m, 'desmarcar', ['Pede outra data', motivo].filter(Boolean).join(': '), VIA);
+      if (!m.desmarcar_em) registar(pid, id, 'remarcar');
+      return { ok: true, pedido: true };
+    }
+    const cand = candidatos(serv, body.medico_id), ini = String(body.inicio || '');
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(ini) || Number.isNaN(new Date(ini).getTime())) throw erro(400, 'Escolha o dia e a hora.');
+    const dia = ini.slice(0, 10), v = vagas(pid, serv, cand.map(x => x.id), dia, dia, c, r, id)[0]?.horas.find(h => h.hora === ini.slice(11));
+    if (!v) throw INDISPONIVEL();
+    // a resposta do paciente era para a data antiga: uma consulta "Confirmada" volta ao estado inicial
+    const inicial = m.estado_nome === 'Confirmada' && get("SELECT id FROM estados WHERE ativo=1 AND categoria='OUTRAS' ORDER BY ordem, id LIMIT 1")?.id;
+    try { S.guardarMarcacao(id, { medico_id: v.medicos[0], gabinete_id: v.gabinete, inicio: ini, fim: v.fim, ...(inicial && { estado_id: inicial }) }, AUTOR, S.baseDe(req)); }
+    catch (e) { if (e.status === 409) throw INDISPONIVEL(); throw e; }
+    registar(pid, id, 'remarcar');
+    D.log(null, 'portal: data mudada pelo paciente', `paciente=${pid} marcação=${id} ${m.inicio} → ${ini}${motivo ? ` «${motivo}»` : ''}`.slice(0, 900));
+    return { ok: true, id };
+  });
 }
 const icsTexto = t => String(t || '').replace(/[\\;,]/g, c => '\\' + c).replace(/\r?\n/g, '\\n');
 const icsData = iso => new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -363,7 +449,7 @@ const ATIVAS = "(m.estado_id IS NULL OR m.estado_id NOT IN (SELECT id FROM estad
 // feriados, sem bater em marcações ativas nem bloqueios do médico (ou de todos), com um gabinete livre (se a clínica os usa), sem
 // sobreposição com outra marcação do próprio paciente, e dentro da antecedência mínima e máxima. As mesmas regras da agenda interna
 // (pesquisa-vagas e guardarMarcacao), lidas em três consultas para o intervalo todo.
-function vagas(pid, serv, medicos, de, ate, c, r) {
+function vagas(pid, serv, medicos, de, ate, c, r, ignorar = 0) { // ignorar: a marcação que está a mudar de data (não ocupa o seu próprio lugar)
   const dur = duracao(serv), agora = new Date();
   const minimo = dataHora(new Date(agora.getTime() + r.min_horas * 3600e3)), ultimo = maisDias(dataLocal(agora), r.max_dias);
   if (de < minimo.slice(0, 10)) de = minimo.slice(0, 10);
@@ -372,7 +458,7 @@ function vagas(pid, serv, medicos, de, ate, c, r) {
   const hMin = minutos(c.agenda_inicio || '08:00'), hMax = minutos(c.agenda_fim || '20:00');
   const diasSemana = String(c.agenda_dias || '1,2,3,4,5').split(',').filter(Boolean).map(Number);
   const passo = dur < 30 ? Math.max(15, Number(c.agenda_intervalo) || 15) : 30;
-  const marc = all(`SELECT m.medico_id, m.gabinete_id, m.paciente_id, m.inicio, m.fim FROM marcacoes m WHERE m.inicio >= ? AND m.inicio < ? AND ${ATIVAS}`, maisDias(de, -1), ate + 'U');
+  const marc = all(`SELECT m.medico_id, m.gabinete_id, m.paciente_id, m.inicio, m.fim FROM marcacoes m WHERE m.inicio >= ? AND m.inicio < ? AND m.id <> ? AND ${ATIVAS}`, maisDias(de, -1), ate + 'U', Number(ignorar) || 0);
   const bloq = all('SELECT medico_id, inicio, fim FROM bloqueios WHERE inicio <= ? AND fim >= ?', ate + 'T23:59', de + 'T00:00');
   const gabs = all('SELECT id FROM gabinetes WHERE ativo=1 ORDER BY id').map(g => g.id);
   const fer = {}, feriado = dia => (fer[dia.slice(0, 4)] ||= new Set(S.feriadosAno(Number(dia.slice(0, 4))).map(x => x.data))).has(dia);
@@ -409,9 +495,13 @@ function candidatos(serv, medicoId) {
 function vagasApi(pid, q) {
   const c = cfg(), r = regras(c);
   if (r.modo !== 'direta') throw erro(409, 'Nesta clínica as marcações são feitas por pedido.');
-  const serv = servicoMarcavel(q.get('servico_id')), cand = candidatos(serv, q.get('medico_id'));
+  // ?remarcar=<consulta>: vagas para mudar a data dessa consulta (da pessoa do pedido; alheia → 404), com o tratamento e a duração dela
+  const rem = q.get('remarcar'), mid = rem == null ? 0 : /^\d{1,9}$/.test(rem) ? Number(rem) : -1, m = mid ? alteravel(pid, mid, c, r) : null;
+  const serv = m ? servicoDireto(m, r) : servicoMarcavel(q.get('servico_id'));
+  if (!serv) throw erro(409, 'A data desta consulta muda-se por pedido à clínica.');
+  const cand = candidatos(serv, q.get('medico_id'));
   const de = /^\d{4}-\d\d-\d\d$/.test(q.get('de') || '') && q.get('de') > dataLocal() ? q.get('de') : dataLocal();
-  const dias = vagas(pid, serv, cand.map(m => m.id), de, maisDias(de, 13), c, r);
+  const dias = vagas(pid, serv, cand.map(x => x.id), de, maisDias(de, 13), c, r, mid);
   const nomes = new Map(cand.map(m => [m.id, m.nome]));
   return { de, seguinte: maisDias(de, 14) <= maisDias(dataLocal(), r.max_dias) ? maisDias(de, 14) : null,
     dias: dias.map(d => ({ dia: d.dia, horas: d.horas.map(h => ({ hora: h.hora, medico: nomes.get(h.medicos[0]) })) })) };
@@ -557,7 +647,12 @@ async function enviarCodigo(c, { canal, destino }, codigo, para) {
 }
 // o e-mail é a conta: um e-mail que já está noutra ficha ativa fora das desta conta não se aceita (podia tirar a conta a outra pessoa, ou
 // passar esta para outra ficha); a mensagem não diz que existe
-const emailAlheio = (s, email) => !!get(`SELECT 1 FROM pacientes WHERE ativo=1 AND minusc(email)=minusc(?) AND id NOT IN (${s.pessoas.map(() => '?').join(',')})`, email, ...s.pessoas.map(p => p.id));
+// nem o de um dependente com conta própria (é com ele que esse dependente entra), a não ser que seja a própria ficha que se está a mudar
+const emailAlheio = (s, email, pid) => !!get(`SELECT 1 FROM pacientes WHERE ativo=1 AND minusc(email)=minusc(?) AND id<>? AND (id NOT IN (${s.pessoas.map(() => '?').join(',')}) OR COALESCE(conta_propria,0)=1)`, email, pid, ...s.pessoas.map(p => p.id));
+// o e-mail de um dependente com conta própria é a conta DELE: o encarregado não o muda daqui (muda-o o próprio, com a sua palavra-passe, ou a receção)
+function emailDeOutraConta(s, pid) {
+  if (pid !== s.conta.id && get('SELECT 1 FROM pacientes WHERE id=? AND COALESCE(conta_propria,0)=1', pid)) throw erro(409, 'Esta pessoa tem conta própria: o e-mail muda-se na conta dela ou na receção.', 'conta_propria');
+}
 // Mudar o e-mail ou o telemóvel: o NOVO contacto tem de provar que é de quem está na sessão (código), senão quem apanhasse uma sessão aberta
 // ficava com a conta. O contacto antigo é avisado.
 const CAMPOS = { email: 'email', telemovel: 'sms' };
@@ -565,8 +660,9 @@ async function pedirMudanca(req, s, pid, body) {
   const campo = Object.hasOwn(CAMPOS, body.campo) ? body.campo : null, alvo = destinoDe(body.valor), c = cfg(), fim = performance.now() + atraso();
   if (!campo || !alvo || alvo.canal !== CAMPOS[campo]) throw erro(400, campo === 'telemovel' ? TEL_MSG : 'O e-mail não parece válido.');
   // o e-mail da própria conta é com o que se entra e se recupera a palavra-passe: mudá-lo pede a palavra-passe atual (uma sessão esquecida aberta não chega)
+  if (campo === 'email') emailDeOutraConta(s, pid);
   if (campo === 'email' && pid === s.conta.id && !conferirPw(req, s.conta.email, body.atual, s.conta, true)) throw erro(401, 'A palavra-passe atual não está certa.', 'pw');
-  if (campo === 'email' && emailAlheio(s, alvo.destino)) { D.log(null, 'portal: e-mail recusado', `paciente=${pid}: já está noutra ficha`); throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.'); }
+  if (campo === 'email' && emailAlheio(s, alvo.destino, pid)) { D.log(null, 'portal: e-mail recusado', `paciente=${pid}: já está noutra ficha`); throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.'); }
   if (!(alvo.canal === 'email' ? COM.emailConfigurado(c) : COM.smsConfigurado(c))) throw erro(409, `Nesta clínica não é possível confirmar ${campo === 'email' ? 'um e-mail' : 'um telemóvel'} novo por aqui. Fale com a receção.`);
   if (contar('portal:ip:' + S.ipDe(req)) > MAX_CODIGOS_IP || contar('portal:d:' + hmac('destino|' + alvo.destino).slice(0, 32)) > MAX_CODIGOS_DESTINO) throw DEMASIADOS();
   const codigo = novoCodigo(alvo, campo, { paciente_id: pid, sessao: s.token_hash });
@@ -582,9 +678,10 @@ async function confirmarMudanca(req, s, pid, body) {
     contar(ip); throw erro(401, 'Código incorreto ou expirado. Confirme os 6 dígitos ou peça um código novo.');
   }
   const antigo = get(`SELECT ${campo} v FROM pacientes WHERE id=?`, pid).v, c = cfg();
+  if (campo === 'email') emailDeOutraConta(s, pid);
   tx(() => {
     run(`UPDATE pacientes SET ${campo}=?, alterado_por=NULL, alterado_em=substr(agora(),1,16) WHERE id=?`, alvo.destino, pid);
-    if (campo === 'email' && emailAlheio(s, alvo.destino)) throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.');
+    if (campo === 'email' && emailAlheio(s, alvo.destino, pid)) throw erro(409, 'Não foi possível usar este e-mail. Fale com a receção.');
     // mudou o e-mail da conta: as ligações de definir a palavra-passe enviadas para o antigo deixam de servir e as outras sessões terminam
     if (campo === 'email' && pid === s.conta.id) {
       run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND finalidade IN ('pw','convite')", pid);
@@ -699,10 +796,10 @@ function servirFoto(res, pid, extra = {}) {
 
 // ---------- lado da clínica: /api/pacientes/:id/foto e /api/pacientes/:id/portal (sessão interna; o server.js já aplicou a regra do médico) ----------
 // estado da conta de uma ficha, para a receção: 'sem_email' | 'dependente' (a conta é do encarregado) | 'outra' (o e-mail é a conta de outra
-// ficha) | 'por_definir' (ainda não definiu a palavra-passe) | 'ativa'
+// ficha) | 'por_definir' (ainda não definiu a palavra-passe) | 'ativa'. Um dependente com conta própria permitida é 'por_definir' ou 'ativa'.
 function contaDaFicha(pid) {
-  const p = get('SELECT p.email, p.responsavel_id, r.nome responsavel_nome FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id WHERE p.id=?', pid), email = emailDe(p.email);
-  if (p.responsavel_id) return { estado: 'dependente', de: { id: p.responsavel_id, nome: p.responsavel_nome } };
+  const p = get('SELECT p.email, p.responsavel_id, p.conta_propria, r.nome responsavel_nome FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id WHERE p.id=?', pid), email = emailDe(p.email);
+  if (p.responsavel_id && !(p.conta_propria && contaDe(email)?.id === pid)) return { estado: 'dependente', de: { id: p.responsavel_id, nome: p.responsavel_nome } };
   if (!email) return { estado: 'sem_email' };
   const conta = contaDe(email);
   if (!conta) return { estado: 'sem_email' }; // ficha inativa
@@ -710,6 +807,19 @@ function contaDaFicha(pid) {
   const c = get('SELECT pw_em FROM portal_contas WHERE paciente_id=? AND pass_hash IS NOT NULL', pid);
   return { estado: c ? 'ativa' : 'por_definir', conta, pw_em: c?.pw_em || null };
 }
+// Conta própria de um dependente: só com um e-mail só dele — diferente do do encarregado e fora de qualquer outra ficha ativa (senão tirava
+// a conta a alguém, ou ficava sem ela). → null se pode, ou o que falta (frase para a receção)
+function impedimentoContaPropria(pid) {
+  const p = get('SELECT p.email, p.ativo, p.responsavel_id, r.email email_resp FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id WHERE p.id=?', pid), email = emailDe(p.email);
+  if (!p.responsavel_id) return 'Esta ficha não é dependente de ninguém: já entra com o seu próprio e-mail.';
+  if (!p.ativo) return 'A ficha está inativa.';
+  if (!email) return 'Falta um e-mail próprio na ficha deste paciente.';
+  if (email === emailDe(p.email_resp)) return 'O e-mail é o mesmo do encarregado: para ter conta própria precisa de um e-mail só seu.';
+  if (get('SELECT 1 FROM pacientes WHERE id<>? AND ativo=1 AND minusc(email)=minusc(?)', pid, email)) return 'O e-mail desta ficha está também noutra ficha ativa: tem de ser só deste paciente.';
+  return null;
+}
+const fecharConta = pid => run('DELETE FROM portal_contas WHERE paciente_id=?', pid).changes + run('DELETE FROM portal_sessoes WHERE conta_id=?', pid).changes
+  + run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND usado=0", pid).changes;
 async function daFicha(m, r2, pid, body, user, res) {
   const gere = ['admin', 'rececao'].includes(user.perfil);
   if (r2 === 'portal' && m === 'POST' && !gere) throw erro(403, 'Só a receção e o administrador gerem a Área do paciente na ficha');
@@ -717,14 +827,30 @@ async function daFicha(m, r2, pid, body, user, res) {
   if (r2 === 'foto') { if (m !== 'GET') throw erro(405, 'Método não suportado'); servirFoto(res, pid); return undefined; }
   const ler = () => {
     const r = get(`SELECT pp.acesso_em, pp.entidade_id, pp.beneficiario, pp.seguro_em, e.nome entidade_nome FROM portal_pacientes pp LEFT JOIN entidades e ON e.id=pp.entidade_id WHERE pp.paciente_id=?`, pid) || {};
-    const ct = contaDaFicha(pid);
+    const ct = contaDaFicha(pid), f = get('SELECT p.responsavel_id, p.conta_propria, r.nome FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id WHERE p.id=?', pid);
     return { ligado: ligado(cfg()), acesso_em: r.acesso_em || null, seguro: r.entidade_id ? { entidade_id: r.entidade_id, nome: r.entidade_nome || '', beneficiario: r.beneficiario || '', em: r.seguro_em } : null,
       // nomes de outras fichas (encarregado, dependentes, dono da conta): só para quem gere a ligação — o médico pode não ter esses pacientes atribuídos
       conta: { estado: ct.estado, pw_em: ct.pw_em || null, de: gere ? ct.de || null : null },
-      dependentes: gere ? all('SELECT id, nome, numero, data_nasc, ativo FROM pacientes WHERE responsavel_id=? ORDER BY nome, id', pid) : [] };
+      dependentes: gere ? all('SELECT id, nome, numero, data_nasc, ativo FROM pacientes WHERE responsavel_id=? ORDER BY nome, id', pid) : [],
+      // dependente: quem é o encarregado e se tem (ou pode ter) conta própria — só para quem gere a ligação
+      encarregado: gere && f.responsavel_id ? { id: f.responsavel_id, nome: f.nome } : null,
+      conta_propria: gere && f.responsavel_id ? { ativa: !!f.conta_propria, impedimento: f.conta_propria ? null : impedimentoContaPropria(pid) } : null };
   };
   if (m === 'GET') return ler();
   if (m !== 'POST') throw erro(405, 'Método não suportado');
+  if ('conta_propria' in body) { // permitir (ou retirar) a conta própria de um dependente
+    const quer = body.conta_propria === true || body.conta_propria === 1;
+    tx(() => {
+      const tinha = !!get('SELECT conta_propria v FROM pacientes WHERE id=?', pid).v;
+      if (quer === tinha) return;
+      if (quer) { const falta = impedimentoContaPropria(pid); if (falta) throw erro(409, falta, 'conta_propria'); }
+      run('UPDATE pacientes SET conta_propria=?, alterado_por=?, alterado_em=substr(agora(),1,16) WHERE id=?', quer ? 1 : 0, user.id, pid);
+      // retirada a um dependente: a palavra-passe e as sessões dele acabam (volta a entrar só o encarregado); desligado do encarregado, a conta é dele na mesma
+      if (!quer && get('SELECT responsavel_id r FROM pacientes WHERE id=?', pid).r) fecharConta(pid);
+      D.log(user.id, 'Área do paciente: conta própria do dependente', `paciente=${pid}: ${quer ? 'permitida' : 'retirada'}`);
+    });
+    return ler();
+  }
   if (body.convite) { // enviar a ligação para definir a palavra-passe (primeiro acesso, ou quem não consegue entrar): sem os limites do portal
     const c = cfg(), ct = contaDaFicha(pid);
     if (!ligado(c)) throw erro(409, 'A Área do paciente está desligada ou falta configurar o e-mail (Configuração › Área do paciente)');
@@ -793,9 +919,12 @@ function validarEmailDaConta(id, o, user) {
 // A clínica mudou o e-mail (estava errado, era de outra pessoa): quem tinha a conta pelo e-mail antigo deixa de entrar — a palavra-passe,
 // as sessões e as ligações por usar acabam ali. O dono do e-mail novo define a sua pela ligação de primeiro acesso.
 function emailMudadoPelaClinica(pid, user) {
-  const n = run('DELETE FROM portal_contas WHERE paciente_id=?', pid).changes + run('DELETE FROM portal_sessoes WHERE conta_id=?', pid).changes
-    + run("UPDATE portal_codigos SET usado=1 WHERE paciente_id=? AND usado=0", pid).changes;
-  if (n) D.log(user.id, 'Área do paciente: conta encerrada', `paciente=${pid}: o e-mail da ficha foi alterado pela clínica`);
+  if (fecharConta(pid)) D.log(user.id, 'Área do paciente: conta encerrada', `paciente=${pid}: o e-mail da ficha foi alterado pela clínica`);
+  // dependente com conta própria: o e-mail novo tem de continuar a ser só dele (senão a permissão cai, e a receção volta a dá-la quando estiver certo)
+  if (get('SELECT 1 FROM pacientes WHERE id=? AND responsavel_id IS NOT NULL AND COALESCE(conta_propria,0)=1', pid) && impedimentoContaPropria(pid)) {
+    run('UPDATE pacientes SET conta_propria=0 WHERE id=?', pid);
+    D.log(user.id, 'Área do paciente: conta própria do dependente', `paciente=${pid}: retirada (o e-mail novo não é só dele)`);
+  }
 }
 
 // ---------- HTTP ----------
@@ -849,7 +978,9 @@ async function rotas(req, res, url) {
     case 'consultas':
       if (G(!r1)) return consultas(pid);
       if (id && r2 === 'ics' && G()) return ics(pid, id, res);
-      if (id && ['confirmar', 'desmarcar'].includes(r2) && P()) return responder(pid, id, r2, body);
+      if (id && r2 === 'confirmar' && P()) return confirmar(pid, id);
+      if (id && r2 === 'desmarcar' && P()) return desmarcar(pid, id, body, req);
+      if (id && r2 === 'remarcar' && P()) return remarcar(pid, id, body, req);
       break;
     case 'documentos': if (id && !r2 && G()) return documento(pid, id, res); break;
     case 'marcar': if (G(!r1)) return marcarInfo(pid); if (P(!r1)) return marcar(pid, body, req); break;

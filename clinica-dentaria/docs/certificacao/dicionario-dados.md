@@ -179,6 +179,7 @@ Fichas dos pacientes. Para a faturação contam o nome, o NIF e a morada, que s�
 | `alterado_em` | text |  |  | Data e hora da última alteração. |
 | `origem` | text |  |  | Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal. |
 | `responsavel_id` | integer |  |  | Encarregado (→ pacientes.id): a conta dele na Área do paciente vê e gere esta ficha. Só a receção e o administrador o definem; um dependente não é encarregado de ninguém. |
+| `conta_propria` | integer |  | `0` | Dependente com conta própria na Área do paciente (1 = entra com o seu e-mail e vê só a sua ficha). Só a receção e o administrador a permitem, e só com um e-mail que não está noutra ficha ativa. |
 
 ### servicos
 
@@ -409,6 +410,18 @@ O que noutras versões eram ficheiros na pasta de dados: a chave privada de assi
 | `mime` | text |  |  | Tipo de conteúdo (image/png, application/pdf, application/x-pem-file…). |
 | `tamanho` | integer |  |  | Tamanho em bytes. |
 | `criado_em` | text |  |  | Data e hora (com microssegundos) da última gravação; é por ela que as caches sabem que o ficheiro mudou. |
+
+### portal_alteracoes
+
+Área do paciente: desmarcações e mudanças de data feitas pelo paciente (ou pedidas por ele), para os limites de abuso — mudanças por consulta e desmarcações em 30 dias.
+
+| Coluna | Tipo | Obrigatória | Omissão | Descrição |
+|---|---|---|---|---|
+| `id` (chave) | integer | sim |  | Identificador do registo. |
+| `paciente_id` | integer |  |  | Paciente da consulta (→ pacientes.id). |
+| `marcacao_id` | integer |  |  | Consulta alterada (→ marcacoes.id). |
+| `tipo` | text |  |  | 'desmarcar' ou 'remarcar'. |
+| `t` | bigint |  |  | Momento (milissegundos desde 1970). |
 
 ## Triggers (imutabilidade dos documentos emitidos)
 
