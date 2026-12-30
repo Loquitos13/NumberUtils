@@ -25,7 +25,7 @@ const cmRefresh = () => { if (App.current === 'comercial' || App.current === 'pa
 // número de linhas por fazer, no item do menu
 async function comercialContador(n) {
   const a = $('#nav a[data-r="comercial"]'); if (!a) return;
-  if (n === undefined) { try { n = (await GET('comercial/contagem')).n; } catch { return; } }
+  if (n === undefined) { try { n = (await api('GET', 'comercial/contagem', undefined, { fica: true })).n; } catch { return; } } // fica: o número do menu não é de ecrã nenhum
   let b = $('.cm-n', a);
   if (!b) { b = document.createElement('span'); b.className = 'cm-n'; a.appendChild(b); }
   b.textContent = n > 99 ? '99+' : n; b.hidden = !n;
@@ -189,7 +189,7 @@ async function cmContactos(body) {
   body.innerHTML = `<div class="cm-chips" id="cm-funil" role="group" aria-label="Estado no funil"></div>
     <div class="card cm-card"><input id="cm-q" value="${esc(CM.q)}" placeholder="Pesquisar por nome, telemóvel, e-mail ou interesse…" aria-label="Pesquisar contactos" style="margin-bottom:10px"><div id="cm-res"></div></div>`;
   const load = async () => {
-    const r = await GET(`comercial/contactos?estado=${CM.estado}&q=${encodeURIComponent(CM.q)}`);
+    const r = await ultima('contactos', GET(`comercial/contactos?estado=${CM.estado}&q=${encodeURIComponent(CM.q)}`));
     const k = r.contagens, abertos = k.novo + k.contactado + k.agendado, total = abertos + k.compareceu + k.perdido;
     $('#cm-funil').innerHTML = [['abertos', 'Em aberto', abertos], ...Object.entries(CM_ESTADOS).map(([e, [l]]) => [e, l, k[e]]), ['todos', 'Todos', total]]
       .map(([e, l, n]) => `<button class="${CM.estado === e ? 'active' : ''}" data-e="${e}" aria-pressed="${CM.estado === e}">${l} <b>${n}</b></button>`).join('');

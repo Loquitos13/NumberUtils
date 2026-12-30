@@ -33,10 +33,20 @@ function byId(list, id) { return (list || []).find(x => String(x.id) === String(
 function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 // ---------- API ----------
-// navSeq: sobe a cada mudança de ecrã. Uma leitura (GET) pedida pelo ecrã anterior nunca chega a quem a pediu: o código desse ecrã fica
+// navSeq: sobe a cada desenho de ecrã (mudar de ecrã ou redesenhar o mesmo: filtros, depois de gravar). Uma leitura (GET) pedida pelo ecrã anterior nunca chega a quem a pediu: o código desse ecrã fica
 // parado no await e não escreve por cima do ecrã novo. As gravações respondem sempre; fica: true é para leituras que não são de ecrã nenhum.
 let navSeq = 0;
 const NUNCA = new Promise(() => {});
+// O mesmo dentro de um ecrã (dia seguinte na agenda, filtros, pesquisas): de cada zona só chega a leitura pedida por último; a anterior, se responder
+// depois, fica parada no await e não desenha dados antigos por cima dos novos. Uso: const d = await ultima('agenda', GET(…))
+const zonaSeq = {};
+function ultima(zona, p) {
+  const n = zonaSeq[zona] = (zonaSeq[zona] || 0) + 1;
+  // o desenho do ecrã (render) pode estar à espera de uma leitura que foi ultrapassada e nunca chega: quando chega a mais recente, o ecrã está pronto
+  const fim = () => setTimeout(fimRender);
+  return Promise.resolve(p).then(v => { if (zonaSeq[zona] !== n) return NUNCA; fim(); return v; }, e => { if (zonaSeq[zona] !== n) return NUNCA; fim(); throw e; });
+}
+let fimRender = () => {};
 async function api(method, url, body, { fica = false } = {}) {
   const nav = navSeq, velho = () => method === 'GET' && !fica && nav !== navSeq;
   const opt = { method, headers: {} };
@@ -481,12 +491,13 @@ async function render() {
   const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
-  if (location.hash !== lastHash) navSeq++; // mudou de ecrã: o que o anterior ainda esperava ler já não lhe chega
+  navSeq++; // o desenho anterior (outro ecrã, ou este mesmo com outro filtro) já não recebe o que ainda esperava ler: a resposta mais antiga não fica por cima da mais nova
   App.current = name; App.dirty = false; lastHash = location.hash;
   // outro posto pode ter mudado o estado da faturação (produção, bloqueio): renova os lookups de 5 em 5 minutos, sem esperar por eles
   if (App.L && Date.now() - App.L._t > 3e5) { App.L._t = Date.now(); refreshLookups().catch(() => {}); }
   view.setAttribute('aria-busy', 'true');
-  const t = setTimeout(() => bar && bar.classList.add('on'), 300);
+  const t = setTimeout(() => bar && my === renderSeq && bar.classList.add('on'), 300); // um desenho ultrapassado nunca acaba: não pode ligar a barra
+  fimRender = fim; // ver ultima()
   try { await r(view, params.map(decodeURIComponent)); }
   catch (e) {
     if (e.codigo !== 'nao_atribuido') console.error(e);
@@ -496,7 +507,8 @@ async function render() {
       <div class="row"><a class="btn" href="#/pacientes">Os meus pacientes</a><a class="btn" href="#/agenda">Agenda</a></div></div>`;
     else if (my === renderSeq && e.message !== 'Sessão expirada') view.innerHTML = `<div class="alert danger"><h1 style="font-size:inherit;margin:0">${esc(e.message)}</h1></div>`;
   }
-  finally {
+  finally { fim(); }
+  function fim() {
     clearTimeout(t);
     if (my === renderSeq) {
       view.removeAttribute('aria-busy'); if (bar) bar.classList.remove('on');

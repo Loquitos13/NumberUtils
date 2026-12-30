@@ -3,7 +3,8 @@
 
 // ---------- início ----------
 route('inicio', async (view) => {
-  const [d, porCobrar, seg] = await Promise.all([GET('dashboard'), GET('cobranca/pendentes').catch(() => []), podeComercial() ? GET('comercial/contagem').catch(() => null) : null]);
+  const admin = App.user.perfil === 'admin'; // só o administrador pede (e vê) o painel
+  const [d, porCobrar, seg, painel] = await Promise.all([GET('dashboard'), GET('cobranca/pendentes').catch(() => []), podeComercial() ? GET('comercial/contagem').catch(() => null) : null, admin ? GET('admin').catch(() => null) : null]);
   const hoje = d.hoje;
   const ativas = hoje.filter(m => !['INATIVAS', 'FALTAS'].includes(m.estado_categoria));
   const medico = App.user.perfil === 'medico';
@@ -11,8 +12,7 @@ route('inicio', async (view) => {
   const presentes = hoje.filter(m => m.estado_nome === 'Presente').length;
   const anivHref = podeComercial() ? '#/comercial/campanhas/aniversarios' : '#/mensagens/aniversarios';
   view.innerHTML = `<div class="page-head"><h1>Hoje</h1><span class="muted">${dataLonga(isoDate())}</span>
-    ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}
-    ${App.user.perfil === 'admin' ? '<span class="grow"></span><a class="lnk" href="#/config/painel">Painel do administrador</a>' : ''}</div>
+    ${d.feriado ? `<span class="badge danger">Feriado: ${esc(d.feriado.nome)}</span>` : ''}</div>
     <div class="facts">
       <a class="fact" href="#/agenda"><div class="l">Consultas hoje</div><div class="v">${ativas.length}</div><div class="small muted">${pl(presentes, 'presente')}</div></a>
       ${d.recebido_hoje != null ? `<a class="fact" href="#/faturacao/caixa"><div class="l">Recebido hoje</div><div class="v ok">${eur(d.recebido_hoje)}</div><div class="small muted">Faturado ${eur(d.faturado_hoje)}</div></a>`
@@ -40,6 +40,7 @@ route('inicio', async (view) => {
             <span class="muted small">${fmtDate(x.data)} · ${esc(x.descricao)}</span>${x.atraso ? `<br><span class="badge danger" title="Passou o prazo legal para emitir a fatura (5.º dia útil)">${x.dias_uteis} dias úteis · fatura em atraso</span>` : ''}</span>
             <b class="num">${eur(x.valor)}</b> <button class="sm" data-cobrar="${x.marcacao_id || `p${x.paciente_id}:${x.data}`}" aria-label="Cobrar ${esc(x.paciente_nome)}, ${fmtDate(x.data)}">Cobrar</button></li>`).join('')}</ul>
             ${porCobrar.length > 6 ? `<div style="margin-top:6px"><a class="lnk" href="#/listagens/por-cobrar">Ver todos (${porCobrar.length})</a></div>` : ''}` : '<div class="muted">Nada por cobrar. As consultas concluídas sem fatura aparecem aqui.</div>'}</div>
+        ${painel ? painelInicio(painel) : ''}
         ${d.aniversarios.length ? `<div class="card" id="in-aniv"><div class="row between"><h3>Fazem anos hoje</h3><a class="lnk" href="${anivHref}">Dar os parabéns</a></div>
           ${d.aniversarios.map(p => `<div><a href="#/paciente/${p.id}">${esc(p.nome)}</a> <span class="muted small">(${idade(p.data_nasc)} anos)</span></div>`).join('')}</div>` : ''}
         <div class="card" id="in-atalhos"><h3>Balcão</h3><div class="row">
@@ -211,7 +212,7 @@ route('estatisticas', async (view) => {
   const load = async () => {
     const de = $('#es-de').value, ate = $('#es-ate').value;
     view.dataset.p = JSON.stringify({ de, ate });
-    const s = await GET(`estatisticas?de=${de}&ate=${ate}`);
+    const s = await ultima('estatisticas', GET(`estatisticas?de=${de}&ate=${ate}`));
     const k = s.kpi;
     $('#es-body').innerHTML = `<div class="facts">
       <div class="fact"><div class="l">Marcações</div><div class="v">${k.marcacoes}</div><div class="small muted">${k.faltas} faltas (${num(k.taxaFaltas, 1)}%)</div></div>

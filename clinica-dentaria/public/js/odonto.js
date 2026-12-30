@@ -166,6 +166,8 @@ async function odontograma(el, p, opts = {}) {
     const base = { paciente_id: p.id, medico_id: m?.medico_id || App.user.medico_id || p.medico_id || null, servico_id: sv.id, descricao: sv.nome,
       faces: facesStr(), estado, data: isoDate(), preco: sv.preco, iva: sv.iva, iva_id: sv.iva_id, desconto_pct: ent?.desconto_pct || 0, marcacao_id: estado === 'realizado' ? (m?.id || null) : null };
     const alvos = s.length ? (sv.por_dente ? s.map(d => [d]) : [s]) : [[]];
+    // um registo leva no máximo 7 dentes (20 caracteres): com mais, a cobrança dessa consulta deixava de abrir
+    if (alvos.some(d => d.join(',').length > 20)) { toast(`«${sv.nome}» fica num só registo, que leva no máximo 7 dentes. Escolha até 7 dentes, ou limpe a seleção para registar sem dentes.`, true); return; }
     const chq = byId(chqs, st.pago), ids = [];
     let recusa = '';
     await act(async () => {

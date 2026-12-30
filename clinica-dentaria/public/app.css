@@ -208,7 +208,7 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .modal { background: var(--sheet); border-radius: var(--r-lg); width: 100%; max-width: 640px; box-shadow: 0 24px 60px rgba(19, 26, 40, .28); animation: rise .18s cubic-bezier(.2, .8, .2, 1); }
 .modal.lg { max-width: 960px; } .modal.sm { max-width: 420px; }
 .modal header { padding: 10px 14px 10px 16px; border-bottom: 1px solid var(--rule); display: flex; align-items: center; gap: 8px; }
-.modal header h2 { margin: 0; flex: 1; }
+.modal header h2 { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; } /* um nome comprido sem espaços parte em vez de empurrar o X para fora */
 .modal .body { padding: 14px 16px; }
 .modal footer { padding: 10px 16px; border-top: 1px solid var(--rule); display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; background: #f7f8fa; border-radius: 0 0 var(--r-lg) var(--r-lg); }
 @keyframes fade { from { opacity: 0; } }
@@ -537,8 +537,9 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
   button.icon, button.sm.icon { min-width: 32px; justify-content: center; }
   input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
   .check { min-height: 32px; }
-  /* ligações: 32 px de alvo com espaço por cima e por baixo, sem mexer na entrelinha (um nome em duas linhas ficava com 32 px por linha) */
-  #view a[href]:not(.btn):not(.fact) { display: inline-block; padding-block: 7px; min-height: 32px; }
+  /* ligações: 32 px de alvo sem mexer na entrelinha. Numa caixa em linha (inline) o padding vertical aumenta a área que recebe o toque,
+     mas não a altura da linha: uma ligação a meio de uma frase pequena já não afasta as linhas (com inline-block afastava). */
+  #view a[href]:not(.btn):not(.fact) { display: inline; padding-block: 9px; }
   a.lnk { min-height: 32px; }
 }
 
@@ -578,7 +579,7 @@ a.lnk { display: inline-flex; align-items: center; min-height: 24px; white-space
   .fichas-sm tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--rule-2); }
   .fichas-sm tr:last-child { border-bottom: 0; }
   .fichas-sm table.t td { display: block; border: 0; padding: 0; text-align: left; }
-  .fichas-sm table.t td.f-hora { order: 1; min-width: 42px; } .fichas-sm table.t td.f-quem { order: 2; flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+  .fichas-sm table.t td.f-hora { order: 1; min-width: 42px; } .fichas-sm table.t td.f-quem { order: 2; flex: 1 1 9rem; min-width: 0; overflow-wrap: anywhere; } /* 9rem: com dois estados na linha (Em consulta + Por cobrar) os estados descem, em vez de o nome ficar partido sílaba a sílaba */
   .fichas-sm table.t td.f-est { order: 3; } .fichas-sm table.t td.f-sub { order: 4; flex: 1 1 100%; padding-left: 52px; color: var(--graphite); font-size: .92rem; }
   .fichas-sm table.t td.f-acoes { order: 5; flex: 1 1 100%; padding-left: 52px; } .fichas-sm table.t td.f-acoes:empty, .fichas-sm table.t td.f-sub:empty { display: none; }
   .fichas-sm .linha-acoes { justify-content: flex-start; } .fichas-sm .mais-menu { right: auto; left: 0; }
@@ -721,4 +722,37 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 .imp-motivos li { padding: 2px 0; }
 .imp-previa { max-height: 46vh; }
 .imp-fim { margin-top: 10px; }
-#imp-file { width: auto; flex: 1 1 240px; min-width: 0; }
+
+
+/* ---------- cheques-dentista no telemóvel: uma ficha por cheque (quem/estado; n.º, validade e valor; fatura; ações) ---------- */
+@media (max-width: 700px) {
+  .tbl-wrap.chq-l { padding: 0 10px; border: 1px solid var(--rule); }
+  .chq-l table.t td.f-fim { flex: 1 1 100%; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+  .chq-l table.t td.f-fim:empty, .chq-l table.t td.f-linha:empty { display: none; }
+  .chq-l table.t td.f-linha > div { display: inline; margin-left: 6px; }
+  .chq-l .mais-menu { right: auto; left: 0; }
+  .chq-l table.t td { min-width: 0; overflow-wrap: anywhere; white-space: normal; } /* um número de cheque comprido parte em vez de sair do cartão */
+}
+
+/* ---------- Início do administrador: bloco "Painel" ---------- */
+.pn-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px 14px; margin: 8px 0 0; }
+.pn-nums dt { color: var(--muted); font-size: .85rem; } .pn-nums dd { margin: 0; overflow-wrap: anywhere; } .pn-nums dd.num { font-size: 1.15rem; font-weight: 600; }
+.pn-avisos { list-style: none; margin: 10px 0 0; padding: 0; border-top: 1px solid var(--rule-2); }
+.pn-avisos li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0 7px 10px; border-bottom: 1px solid var(--rule-2); border-left: 3px solid var(--red); margin-top: 6px; }
+.pn-avisos li .grow { min-width: 0; overflow-wrap: anywhere; } .pn-avisos li a { white-space: nowrap; }
+.pn-ok { margin-top: 10px; } .pn-atalhos { margin: 10px 0 8px; }
+/* ---------- cobrar no telemóvel: o NIF ocupa a largura toda; na tabela ficam o ato, o dente, o total e a oferta ---------- */
+@media (max-width: 600px) {
+  #cb-nif-box { flex: 1 1 100% !important; max-width: none !important; }
+  #cb table.t th:nth-child(3), #cb table.t th:nth-child(4), #cb table.t td:nth-child(3), #cb table.t td:nth-child(4) { display: none; }
+  #cb table.t td:nth-child(2) { overflow-wrap: anywhere; min-width: 3.4em; }
+}
+/* ---------- importar: botão próprio de escolher ficheiro; no telemóvel o ensaio é uma ficha por linha ---------- */
+.imp-escolher { cursor: pointer; } .row:has(> #imp-file) { position: relative; } #imp-file.sr-only { left: 0; top: 0; } /* o input escondido fica dentro da linha: sem isto, no telemóvel caía fora do ecrã e criava deslize horizontal */ .row:has(#imp-file:focus-visible) .imp-escolher { outline: 2px solid var(--blue); outline-offset: 2px; }
+#imp-nome { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) { .tbl-wrap.imp-previa { padding: 0 10px; border: 1px solid var(--rule); } .imp-previa table.t td:empty { display: none; } .imp-previa table.t td.f-meta { order: 4; } }
+/* avisos com números ou nomes compridos sem espaços (n.º de cheque, e-mail) partem dentro da caixa */
+.alert { overflow-wrap: anywhere; }
+@media (min-width: 701px) { .chq-l table.t td:first-child { max-width: 15em; white-space: normal; overflow-wrap: anywhere; } } /* n.º de cheque comprido não empurra as ações para fora */
+/* lista de pacientes: um nome ou e-mail muito comprido sem espaços parte, em vez de alargar a tabela e esconder as últimas colunas */
+#pl-res table.t td.f-quem, #pl-res table.t td:nth-child(6) { overflow-wrap: anywhere; }

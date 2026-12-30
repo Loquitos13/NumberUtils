@@ -99,7 +99,7 @@ async function drawMiniCal() {
   const el = $('#minical'); if (!el) return;
   const ref = AG.calMonth || AG.date.slice(0, 7);
   const [y, m] = ref.split('-').map(Number);
-  const fer = await loadFeriados(y);
+  const fer = await ultima('minical', loadFeriados(y));
   const first = new Date(y, m - 1, 1);
   const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
   let h = `<div class="hd"><button class="ghost sm icon" data-p aria-label="Mês anterior"><i data-ic="chevron-left"></i></button><span>${MESES[m - 1]} ${y}</span><button class="ghost sm icon" data-n aria-label="Mês seguinte"><i data-ic="chevron-right"></i></button></div>
@@ -155,13 +155,13 @@ async function drawAgenda() {
     cols = meds.filter(m => AG.medicos.has(m.id)).map(m => ({ key: 'm' + m.id, title: m.nome, color: m.cor, date: AG.date, medico_id: m.id, filter: x => x.medico_id === m.id }));
   }
 
-  await Promise.all([...new Set([de, ate].map(d => Number(d.slice(0, 4))))].map(loadFeriados));
+  await ultima('agenda', Promise.all([...new Set([de, ate].map(d => Number(d.slice(0, 4))))].map(loadFeriados)));
   const ferDe = d => AG.feriados[d.slice(0, 4)][d];
   const hol = AG.mode !== 'semana' ? ferDe(AG.date) : null;
   $('#ag-hol').classList.toggle('hidden', !hol); $('#ag-hol').textContent = hol ? 'Feriado: ' + hol : '';
   for (const c of cols) { c.hol = ferDe(c.date); if (c.hol) c.closed = true; }
 
-  const [marc, bloqs] = await Promise.all([GET(`agenda?de=${de}&ate=${ate}`), GET(`bloqueios?de=${de}&ate=${ate}`)]);
+  const [marc, bloqs] = await ultima('agenda', Promise.all([GET(`agenda?de=${de}&ate=${ate}`), GET(`bloqueios?de=${de}&ate=${ate}`)])); // dois cliques seguidos em "dia seguinte": só o último desenha
 
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));

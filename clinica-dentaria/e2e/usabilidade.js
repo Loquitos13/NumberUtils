@@ -891,6 +891,29 @@ async function main() {
     };
     const rec = await sessao('rececao'), ana = await sessao('ana');
     try {
+      await check('Início: o administrador vê o bloco "Painel"; a receção e o médico não o veem nem pedem /api/admin', async () => {
+        await fecharModais(); await page.setViewportSize({ width: 1400, height: 900 }); await nav('#/inicio'); await page.waitForSelector('#in-painel');
+        assert.match(await page.textContent('#in-painel h3'), /^Painel/);
+        assert.match(await page.textContent('#in-painel .pn-nums'), /Faturado este mês.*Marcações este mês.*Pacientes ativos/s);
+        assert.equal(await page.getAttribute('#in-painel a.lnk', 'href'), '#/config/painel', '"Ver tudo" leva ao painel completo');
+        assert.equal(await page.locator('#view .page-head a').count(), 0, 'o atalho antigo "Painel do administrador" saiu do cabeçalho');
+        const avisos = await page.locator('#in-painel .pn-avisos li').count(), porFazer = await page.evaluate(async () => painelLinhas(await GET('admin')).filter(l => l.ok === false).length);
+        assert.equal(avisos, porFazer, 'só o que está por tratar aparece como aviso');
+        assert.equal(await page.locator('#in-painel details.mais-dados').getAttribute('open'), null, 'o que é técnico fica recolhido em "Sistema"');
+        // a 390 px o painel fica por baixo das consultas de hoje e não alarga a página
+        await page.setViewportSize({ width: 390, height: 844 }); await nav('#/inicio'); await page.waitForSelector('#in-painel');
+        const pos = await page.evaluate(() => ({ painel: document.querySelector('#in-painel').getBoundingClientRect().top, hoje: document.querySelector('#in-hoje').getBoundingClientRect().bottom, sobra: document.documentElement.scrollWidth - innerWidth }));
+        assert.ok(pos.painel >= pos.hoje, 'a 390 px o painel vem depois das consultas de hoje'); assert.ok(pos.sobra <= 0, 'sem deslize horizontal a 390 px');
+        await page.setViewportSize({ width: 1366, height: 768 });
+        for (const [nome, s] of [['receção', rec], ['médico', ana]]) {
+          const pedidos = []; const ouve = r => { if (/\/api\/admin(\?|$)/.test(r.url())) pedidos.push(r.url()); }; s.pg.on('request', ouve);
+          await s.nav('#/agenda'); await s.nav('#/inicio'); await s.pg.waitForSelector('#in-hoje');
+          s.pg.off('request', ouve);
+          assert.equal(await s.pg.locator('#in-painel').count(), 0, `${nome}: sem bloco "Painel"`);
+          assert.deepEqual(pedidos, [], `${nome}: não pede /api/admin`);
+        }
+        return `${avisos} avisos por tratar no painel do administrador`;
+      });
       const anaMed = await ana.pg.evaluate(() => App.user.medico_id);
       const daAna = await ana.pg.evaluate(() => GET('pacientes?limit=1000&ativos=0'));
       const idsAna = new Set(daAna.map(p => p.id));
@@ -1097,7 +1120,9 @@ async function main() {
       const csv = 'N.º Processo;Nome do Utente;Dt. Nasc.;Contribuinte;Telemóvel;Saldo\r\n;IMPORTALINA DA CONCEIÇÃO;03/04/1985;;+351 900 000 171;12,5\r\n;Importalina Segunda;;111111111;900000172;\r\n;;01/01/1990;;;\r\n';
       await page.setInputFiles('#imp-file', { name: 'utentes-antigo.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'latin1') });
       await page.waitForSelector('#imp-p2 select[data-col]'); await idle();
-      assert.match(await page.textContent('#imp-fich'), /utentes-antigo\.csv · 3 linhas · CSV separado por ponto e vírgula · Windows-1252/);
+      assert.equal(await page.textContent('#imp-nome'), 'utentes-antigo.csv', 'o nome do ficheiro ao lado do botão');
+      assert.equal(await page.textContent('label[for=imp-file]'), 'Escolher outro', 'botão próprio, em português (não o "Choose File" do browser)');
+      assert.match(await page.textContent('#imp-fich'), /^3 linhas · CSV separado por ponto e vírgula · Windows-1252/);
       assert.deepEqual(await page.$$eval('#imp-p2 select[data-col]', ss => ss.map(x => x.value)), ['numero', 'nome', 'data_nasc', 'nif', 'telemovel', '']);
       await page.click('#imp-sim'); await page.waitForSelector('#imp-go'); await idle();
       assert.deepEqual(await page.$$eval('#imp-p3 .imp-contas b', bs => bs.map(b => b.textContent)), ['2', '0', '1', '1']);
@@ -1167,6 +1192,46 @@ async function main() {
       await nav('#/pacientes'); await page.waitForSelector('#pl-q');
       return `3 sequências de 6 ecrãs, a acabar em ${det.join(', ')}`;
     });
+    await check('Robustez: redesenhar depressa dentro do mesmo ecrã (dia seguinte, filtros, pesquisa) acaba sempre no último pedido', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 });
+      const antes = erros.length, det = [];
+      // a 1.ª leitura de cada zona demora mais do que a 2.ª: sem proteção, a resposta mais antiga desenhava por cima da mais nova
+      let k = 0, re = /./;
+      const lento = async r => { if (r.request().method() !== 'GET' || !re.test(r.request().url())) return r.continue(); const d = k++ < 2 ? 600 : 0; await new Promise(x => setTimeout(x, d)); r.continue().catch(() => {}); };
+      const pronto = async () => { await page.waitForTimeout(900); await idle(); assert.ok(!(await page.evaluate(() => document.querySelector('#view').hasAttribute('aria-busy') || document.querySelector('#busy').classList.contains('on'))), 'o ecrã ficou "a carregar"'); };
+      await page.route('**/api/**', lento);
+      try {
+        // agenda (vista de lista: mostra as marcações do dia pedido): dois cliques seguidos em "dia seguinte"
+        rotaAtual = 'depressa: agenda'; await nav('#/agenda'); await page.click('#ag-modes [data-m=lista]'); await idle(); await page.click('#ag-today'); await idle();
+        const alvo = await page.evaluate(() => addDays(isoDate(), 2)), meio = await page.evaluate(() => addDays(isoDate(), 1));
+        const doDia = d => page.evaluate(async d => (await api('GET', `agenda?de=${d}&ate=${d}`, undefined, { fica: true })).filter(m => AG.medicos.has(m.medico_id)).map(m => m.paciente_nome).sort().join('|'), d);
+        const [nAlvo, nMeio] = [await doDia(alvo), await doDia(meio)];
+        k = 0; re = /\/api\/(agenda|bloqueios)\?/; // as duas leituras do 1.º clique atrasam; as do 2.º respondem logo
+        await page.click('#ag-next'); await page.click('#ag-next'); await pronto();
+        const ag = await page.evaluate(() => ({ data: AG.date, nomes: [...document.querySelectorAll('#ag-body td.f-quem > b')].map(b => b.textContent).sort().join('|') }));
+        assert.equal(ag.data, alvo); assert.equal(ag.nomes, nAlvo, `a agenda mostra as marcações de outro dia${ag.nomes === nMeio ? ' (as do dia anterior ao pedido)' : ''}`);
+        det.push('agenda');
+        await page.click('#ag-today'); await idle(); await page.click('#ag-modes [data-m=dia]'); await idle();
+        // lista de pacientes: a pesquisa antiga não fica por cima da nova
+        rotaAtual = 'depressa: pacientes'; await nav('#/pacientes'); await page.waitForSelector('#pl-q');
+        k = 0; re = /\/api\/pacientes\?.*q=Bel$/;
+        await page.fill('#pl-q', 'Bel'); await page.waitForTimeout(350); await page.fill('#pl-q', 'Clotilde'); await pronto();
+        const nomes = await page.locator('#pl-res td.f-quem').allTextContents();
+        assert.ok(nomes.length && nomes.every(n => /Clotilde/.test(n)), `a lista mostra a pesquisa antiga: ${nomes.slice(0, 3)}`);
+        det.push('pacientes');
+        // cheques-dentista: o filtro redesenha o ecrã inteiro (render) — a 1.ª resposta, mais lenta, não fica por cima
+        rotaAtual = 'depressa: cheques'; await nav('#/cheques'); await page.waitForSelector('#chq-estado');
+        k = 1; re = /\/api\/cheques\?estado=caducado/;
+        await page.selectOption('#chq-estado', 'caducado'); await page.selectOption('#chq-estado', 'por_utilizar'); await pronto();
+        const cq = await page.evaluate(() => ({ filtro: document.querySelector('#chq-estado').value, estados: [...new Set([...document.querySelectorAll('#view table.t tbody tr .badge')].map(b => b.textContent))] }));
+        assert.equal(cq.filtro, 'por_utilizar'); assert.ok(!cq.estados.includes('Caducado'), `a lista mostra os cheques do filtro anterior: ${cq.estados}`);
+        await page.selectOption('#chq-estado', ''); await idle();
+        det.push('cheques');
+      } finally { await page.unroute('**/api/**', lento); }
+      await idle();
+      assert.equal(erros.length, antes, `erros: ${erros.slice(antes, antes + 2).join(' | ')}`);
+      return det.join(', ');
+    });
     await check('Cheque-dentista: ato no odontograma pago pelo cheque → faturar → dar como pago → recibo emitido e fatura saldada', async () => {
       // paciente novo com um cheque por utilizar; a entidade pagadora com um NIF de teste (a aplicação nunca traz um preenchido)
       const { pid, cid } = await page.evaluate(async () => {
@@ -1205,6 +1270,19 @@ async function main() {
       assert.deepEqual(await linha.locator('.mais-menu button').allTextContents(), ['Ver recibo', 'Anular recibo…']);
       await linha.locator('details.mais summary').click();
       return t.t;
+    });
+    await check('Nota de crédito de um documento emitido a uma entidade (fatura do cheque-dentista): abre em nome da entidade, sem pedir paciente', async () => {
+      await fecharModais();
+      const ft = await page.evaluate(async () => { const c = (await GET('cheques')).rows.find(x => x.numero === 'E2E-0001'); return GET('documentos/' + c.documento_id); });
+      assert.equal(ft.paciente_id, null, 'a fatura do cheque não tem paciente');
+      await page.evaluate(id => verDocumento(id), ft.id); await page.waitForSelector('.modal'); await idle();
+      await page.locator('.modal button', { hasText: 'Nota de crédito' }).first().click(); await page.waitForSelector('.modal-bg:last-of-type form'); await idle();
+      const f = page.locator('.modal-bg:last-of-type .modal');
+      assert.equal(await f.locator('input[disabled]').first().inputValue(), ft.cliente_nome, 'o cliente é a entidade da fatura de origem');
+      assert.equal(await f.locator('[name=paciente_id]').count(), 0, 'não pede paciente');
+      assert.match(await f.textContent(), /Total: 45,00/, 'traz as linhas da fatura de origem');
+      await fecharModais();
+      return `NC de ${ft.numero} em nome de ${ft.cliente_nome}`;
     });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';

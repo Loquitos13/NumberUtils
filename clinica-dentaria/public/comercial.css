@@ -87,6 +87,7 @@ select.cm-e-perdido { color: var(--muted); }
   #cm-res tr:last-child { border-bottom: 0; }
   #cm-res td:not(.cm-nao-sm):not(.cm-nao-md) { display: block; border: 0; padding: 0; text-align: left; }
   #cm-res td.cm-nome { flex: 1 1 50%; min-width: 0; order: 1; }
+  #cm-res td.cm-nome, #cm-res .cm-link { overflow-wrap: anywhere; text-align: left; } /* nome ou interesse comprido sem espaços parte em vez de passar por baixo do estado */
   #cm-res td:nth-child(5) { order: 2; }
   #cm-res td:nth-child(2) { flex: 1 1 100%; order: 3; }
   #cm-res td:last-child { flex: 1 1 100%; order: 4; }

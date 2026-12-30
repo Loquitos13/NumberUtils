@@ -30,7 +30,8 @@ async function importarSection(body, admin) {
       Importam-se só as fichas dos pacientes. Marcações e saldos ainda não se importam por ficheiro. Faturas do programa antigo nunca se importam: a faturação certificada não aceita documentos de outro programa (consultam-se lá).</p>
     <div id="imp-ultima"></div>
     <section class="imp-passo"><h3><span class="imp-n">1</span> Ficheiro</h3>
-      <div class="row"><input type="file" id="imp-file" aria-label="Ficheiro de pacientes (CSV ou Excel)" accept=".csv,.txt,.tsv,.xlsx,text/csv">
+      <div class="row"><label class="btn primary imp-escolher" for="imp-file">Escolher ficheiro</label><input type="file" id="imp-file" class="sr-only" aria-label="Escolher ficheiro de pacientes (CSV ou Excel)" accept=".csv,.txt,.tsv,.xlsx,text/csv">
+        <span class="muted" id="imp-nome">Nenhum ficheiro escolhido</span><span class="spacer"></span>
         <a class="btn" id="imp-modelo" href="/api/importar/modelo" download="modelo-pacientes.csv">Descarregar modelo CSV</a></div>
       <p class="muted small">CSV (separado por ponto e vírgula, vírgula ou tabulação) ou Excel .xlsx (lê a 1.ª folha). A 1.ª linha tem os nomes das colunas. Até ${MB} MB e ${impNum(info.limites.linhas)} linhas de cada vez.
         Se o ficheiro de Excel não abrir aqui: no Excel, use Guardar como › CSV.</p>
@@ -62,10 +63,13 @@ async function importarSection(body, admin) {
   const limpar = (...ids) => ids.forEach(id => { const s = $(id); s.hidden = true; s.innerHTML = ''; });
   const pedido = () => ({ ...carga, mapa: $$('#imp-p2 select[data-col]').map(s => s.value), capitalizar: $('#imp-cap').checked, duplicados: $('#imp-dup').value });
 
+  // o botão do browser ("Choose File") não se traduz: o nosso mostra o nome do ficheiro ao lado e passa a secundário depois de escolhido
+  const nomeFich = n => { $('#imp-nome').textContent = n || 'Nenhum ficheiro escolhido'; $('.imp-escolher').classList.toggle('primary', !n); $('.imp-escolher').textContent = n ? 'Escolher outro' : 'Escolher ficheiro'; };
   $('#imp-file').onchange = async e => {
     const f = e.target.files[0]; carga = analise = null; limpar('#imp-p2', '#imp-p3'); $('#imp-fich').innerHTML = '';
+    nomeFich(f && f.name);
     if (!f) return;
-    const recusar = msg => { e.target.value = ''; $('#imp-fich').innerHTML = `<div class="alert danger">${esc(msg)}</div>`; };
+    const recusar = msg => { e.target.value = ''; nomeFich(''); $('#imp-fich').innerHTML = `<div class="alert danger">${esc(msg)}</div>`; };
     if (f.size > info.limites.bytes) return recusar(`O ficheiro tem mais de ${MB} MB. Divida-o em partes (por exemplo, por letra do nome) e importe uma de cada vez.`);
     const c = await impCarga(new Uint8Array(await f.arrayBuffer()));
     // o pedido tem de caber no limite do servidor (um Excel já vem comprimido e não encolhe mais)
@@ -73,7 +77,7 @@ async function importarSection(body, admin) {
     c.nome = f.name;
     let a; try { a = await POST('importar/analisar', c); } catch (err) { return recusar(err.message); }
     carga = c; analise = a;
-    $('#imp-fich').innerHTML = `<b>${esc(f.name)}</b> · ${impPl(a.total, 'linha', 'linhas')} · ${a.tipo === 'xlsx' ? 'Excel (1.ª folha)' : `CSV separado por ${IMP_SEP[a.separador] || a.separador} · ${esc(a.codificacao)}`}`;
+    $('#imp-fich').innerHTML = `${impPl(a.total, 'linha', 'linhas')} · ${a.tipo === 'xlsx' ? 'Excel (1.ª folha)' : `CSV separado por ${IMP_SEP[a.separador] || a.separador} · ${esc(a.codificacao)}`}`;
     colunas();
   };
 
@@ -118,10 +122,10 @@ async function importarSection(body, admin) {
       ${r.avisos ? '<p class="small">Linhas com avisos entram, mas o valor que não se percebeu fica vazio. As rejeitadas não entram.</p>' : ''}
       ${motivos(r)}
       <p class="small muted" style="margin:10px 0 4px">${r.total > r.previa.length ? `Primeiras ${r.previa.length} de ${impNum(r.total)} linhas` : 'Linhas do ficheiro'}, como ficam depois de lidas:</p>
-      <div class="tbl-wrap imp-previa">${table(r.previa, [{ h: 'Linha', f: l => l.linha, cls: 'right' },
-        { h: 'Resultado', f: l => `<span class="badge ${IMP_RES[l.resultado][1]}">${IMP_RES[l.resultado][0]}</span>${l.avisos ? ' <span class="badge warn">aviso</span>' : ''}` },
-        { h: 'Nome', f: l => esc(l.nome) }, { h: 'Nascimento', f: l => /^\d{4}-/.test(l.data_nasc) ? fmtDate(l.data_nasc) : esc(l.data_nasc) }, { h: 'NIF', f: l => esc(l.nif) }, { h: 'Telemóvel', f: l => esc(l.telemovel) },
-        { h: 'Motivo', f: l => esc(l.motivo) }])}</div>
+      <div class="tbl-wrap imp-previa fichas-sm fichas-linhas">${table(r.previa, [{ h: 'Linha', f: l => `<span class="f-rot">linha </span>${l.linha}`, cls: 'right f-meta' },
+        { h: 'Resultado', cls: 'f-est', f: l => `<span class="badge ${IMP_RES[l.resultado][1]}">${IMP_RES[l.resultado][0]}</span>${l.avisos ? ' <span class="badge warn">aviso</span>' : ''}` },
+        { h: 'Nome', cls: 'f-quem', f: l => esc(l.nome) }, { h: 'Nascimento', cls: 'f-meta', f: l => /^\d{4}-/.test(l.data_nasc) ? fmtDate(l.data_nasc) : esc(l.data_nasc) }, { h: 'NIF', cls: 'f-meta', f: l => l.nif ? '<span class="f-rot">NIF </span>' + esc(l.nif) : '' }, { h: 'Telemóvel', cls: 'f-meta', f: l => esc(l.telemovel) },
+        { h: 'Motivo', cls: 'f-linha', f: l => esc(l.motivo) }])}</div>
       <div class="row imp-fim"><button id="imp-rel">Descarregar relatório do ensaio</button><div class="spacer"></div>
         <button class="primary" id="imp-go" ${fazer ? '' : 'disabled'}>${fazer ? `Importar ${impPl(fazer, 'ficha', 'fichas')}` : 'Nada para importar'}</button></div>`;
     $('#imp-rel').onclick = () => impDescarregar('ensaio-importacao.csv', r.relatorio);
@@ -130,7 +134,7 @@ async function importarSection(body, admin) {
       if (!await confirmDlg(`Importar agora? Vai ${frase}.`, 'Importar')) return;
       const f = await act(() => POST('importar/pacientes', pedido()), 'Importação concluída');
       // o ficheiro sai da memória; fica o resultado, o relatório e a possibilidade de desfazer
-      carga = analise = null; $('#imp-file').value = ''; $('#imp-fich').innerHTML = ''; limpar('#imp-p2');
+      carga = analise = null; $('#imp-file').value = ''; nomeFich(''); $('#imp-fich').innerHTML = ''; limpar('#imp-p2');
       p3.innerHTML = `<h3>Importação concluída</h3>${contas(f)}${motivos(f)}
         <div class="row imp-fim"><button id="imp-rel">Descarregar relatório</button><div class="spacer"></div><a class="btn primary" href="#/pacientes">Ver pacientes</a></div>`;
       $('#imp-rel').onclick = () => impDescarregar(`importacao-${f.id}.csv`, f.relatorio);
