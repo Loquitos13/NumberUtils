@@ -443,3 +443,9 @@ test('migração: base antiga fica com as atribuições semeadas; reabrir não d
     assert.equal(JSON.parse(pares()).length, 6, 'e não volta a correr');
   } finally { fs.rmSync(d2, { recursive: true, force: true }); }
 });
+
+test('tratamento com mais de 20 caracteres em "dente" é recusado ao gravar e não parte o Início', async () => {
+  const r = await pedido('POST', 't/tratamentos', { ck: ck.admin, corpo: { paciente_id: P1, descricao: 'Branqueamento', estado: 'realizado', data: HOJE, preco: 10, dente: '11,12,13,14,15,16,17,18' } });
+  assert.equal(r.status, 400);
+  assert.equal((await pedido('GET', 'dashboard', { ck: ck.admin })).status, 200);
+});

@@ -240,6 +240,8 @@ function crud(method, table, id, query, body, user) {
   // as notas clínicas só se escrevem por /api/notas (quem criou fica registado; apagar só o admin)
   if (table === 'notas_clinicas') throw new HttpError(405, 'Use as notas clínicas da ficha');
   if (table === 'pacientes' && method === 'DELETE') throw new HttpError(409, 'Os pacientes não se apagam (o histórico clínico é obrigatório). Desative a ficha.');
+  // o dente vai para as linhas dos documentos, que só aceitam 20 caracteres: recusa-se ao gravar, senão a leitura (Início, Agenda, cobrança) passa a dar erro
+  if (table === 'tratamentos' && (method === 'POST' || method === 'PUT') && String(body?.dente ?? '').length > 20) throw new HttpError(400, 'Dente(s): no máximo 20 caracteres. Registe o ato em grupos de dentes mais pequenos.');
   if (table === 'tratamentos' && id && (method === 'DELETE' || method === 'PUT')) {
     const t = get("SELECT d.numero FROM tratamentos t JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?", id);
     const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => k === 'notas'); // num ato faturado nem a marcação se troca (tirava a consulta da cobrança)
