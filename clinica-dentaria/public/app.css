@@ -223,14 +223,14 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .badge.est { color: var(--ink); } .badge.est::before { background: var(--st, var(--graphite)); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; flex-shrink: 0; }
 
-.tabs { display: flex; flex-wrap: wrap; gap: 0 4px; border-bottom: 1px solid var(--rule); margin-bottom: 20px; }
-.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 7px 10px; color: var(--graphite); font-weight: 400; margin-bottom: -1px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0 24px; border-bottom: 1px solid var(--rule); margin-bottom: 20px; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 0; color: var(--graphite); font-weight: 400; margin-bottom: -1px; }
 .tabs button:hover { color: var(--ink); background: none; }
 .tabs button.active { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; }
-@media (max-width: 1100px) { .tabs button, .tabs a { padding-left: 6px; padding-right: 6px; } }
+@media (max-width: 1100px) { .tabs, .subnav { column-gap: 18px; } }
 /* .subnav é navegação entre secções: mesmo traço que .tabs. Na agenda (Vista) é um seletor e mantém a caixa. */
-.subnav { display: flex; flex-wrap: wrap; gap: 0 4px; border-bottom: 1px solid var(--rule); margin-bottom: 20px; }
-.subnav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 7px 10px; color: var(--graphite); font-weight: 400; margin-bottom: -1px; }
+.subnav { display: flex; flex-wrap: wrap; gap: 0 24px; border-bottom: 1px solid var(--rule); margin-bottom: 20px; }
+.subnav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 0; color: var(--graphite); font-weight: 400; margin-bottom: -1px; }
 .subnav button:hover { color: var(--ink); background: none; }
 .subnav button.active { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; }
 #ag-modes { display: flex; width: fit-content; max-width: 100%; border: 1px solid #c4c9d2; border-radius: var(--r); background: var(--sheet); overflow: hidden; margin-bottom: 0; gap: 0; }
@@ -286,8 +286,37 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 }
 
 /* ---------- ficha ---------- */
-.avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: var(--blue-wash); color: var(--blue-ink); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 1.05rem; border: 1px solid var(--rule); }
-#pf-foto:hover .avatar { border-color: var(--blue); }
+/* fotografia tipo passe, como a que se cola numa ficha em papel; sem foto, as iniciais */
+.avatar { width: 50px; height: 62px; border-radius: 3px; object-fit: cover; background: var(--paper); color: var(--graphite); display: flex; align-items: center; justify-content: center; font-weight: 500; font-size: 1.15rem; border: 1px solid var(--rule); }
+#pf-foto { padding: 0; border-radius: 3px; flex-shrink: 0; } #pf-foto:hover .avatar { border-color: var(--navy); }
+.ficha-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 24px; align-items: start; margin-bottom: 18px; }
+.ficha-id { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
+.ficha-quem { min-width: 0; }
+.ficha-quem h1 { margin: -3px 0 5px; font-size: 2.15rem; line-height: 1.12; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.ficha-quem h1 .badge { font-size: 1rem; letter-spacing: 0; vertical-align: middle; }
+.ficha-dados { color: var(--graphite); } .ficha-medicos { margin-top: 2px; }
+.ficha-lado { display: flex; align-items: center; gap: 18px; }
+.ficha-conta { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; text-align: right; }
+button.ficha-conta { padding: 2px 6px; margin-right: -6px; }
+.ficha-valor { font-size: 1.54rem; font-weight: 500; letter-spacing: -.01em; }
+.ficha-avisos { grid-column: 1 / -1; } .ficha-avisos > .alert { margin: 0 0 6px; } .ficha-avisos > .alert:last-child, .ficha-avisos:empty { margin-bottom: 0; }
+.ficha-rosto { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 56px; align-items: start; }
+.ficha-rosto .kv, .ficha-rosto + .ficha-notas { margin-bottom: 20px; }
+.ficha-rosto .kv { grid-template-columns: 132px minmax(0, 1fr); gap: 0 14px; }
+.ficha-rosto .kv dt, .ficha-rosto .kv dd { padding: 6px 0; border-bottom: 1px solid var(--rule-2); }
+.ficha-rosto .kv dt { color: var(--graphite); }
+.ficha-rosto .kv dd button.sm { margin-left: 6px; vertical-align: 1px; }
+.ficha-rosto h2.h-card, .ficha-notas h2.h-card { color: var(--graphite); margin: 0 0 4px; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
+.ficha-obs { white-space: pre-wrap; padding: 6px 0 0; margin-bottom: 20px; }
+.ficha-plano > .row { padding: 6px 0; border-bottom: 1px solid var(--rule-2); flex-wrap: nowrap; align-items: baseline; } .ficha-plano > .ficha-plano-tot { border-bottom: 0; }
+.ficha-notas { margin-top: 4px; } .ficha-notas .nota:last-child { border-bottom: 0; }
+@media (max-width: 900px) { .ficha-rosto { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  .ficha-head { grid-template-columns: minmax(0, 1fr); }
+  .ficha-quem h1 { font-size: 1.7rem; }
+  .ficha-lado { justify-content: space-between; } .ficha-conta { align-items: flex-start; text-align: left; } button.ficha-conta { margin: 0 0 0 -6px; }
+  .ficha-rosto .kv { grid-template-columns: 108px minmax(0, 1fr); }
+}
 
 /* ---------- agenda ---------- */
 .agenda-side #ag-modes { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
@@ -384,9 +413,9 @@ details.mais[open] > summary { background: var(--hover); border-color: #bfc5ce; 
 
 /* Configuração: os grupos de secções são menus na linha dos separadores */
 .cfg-sec { font-weight: 400; color: var(--graphite); }
-.cfg-nav > details.mais > summary { cursor: pointer; padding: 7px 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--graphite); user-select: none; }
+.cfg-nav > details.mais > summary { cursor: pointer; padding: 8px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--graphite); user-select: none; }
 .cfg-nav > details.mais > summary::after { content: "▾"; margin-left: 5px; font-size: .8em; }
-.cfg-nav > details.mais > summary:hover, .cfg-nav > details.mais[open] > summary { color: var(--ink); background: var(--hover); }
+.cfg-nav > details.mais > summary:hover, .cfg-nav > details.mais[open] > summary { color: var(--ink); }
 .cfg-nav > details.mais.active > summary { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; }
 .cfg-nav .mais-menu { left: 0; right: auto; top: 100%; min-width: 210px; }
 .cfg-nav .mais-menu > button { margin: 0; border: 0; border-radius: var(--r); color: var(--ink); white-space: nowrap; text-align: left; }
@@ -425,7 +454,7 @@ details.mais[open] > summary { background: var(--hover); border-color: #bfc5ce; 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* ---------- separadores como links ---------- */
-.tabs a { padding: 7px 10px; color: var(--graphite); font-weight: 400; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.tabs a { padding: 8px 0; color: var(--graphite); font-weight: 400; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs a:hover { color: var(--ink); }
 .tabs a.active { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; }
 .grow { flex: 1; min-width: 0; }
@@ -832,3 +861,4 @@ table.t td a:not(.btn):not(.lnk):hover, .od-hist a:not(.btn):not(.lnk):hover { c
 #in-hoje td.f-hora b { font-size: 1.08rem; font-weight: 600; }
 /* agenda: abaixo de 1500 px o "Compacto" vai para o "Mais ⋯" (a barra cabe numa linha com a data) */
 @media (max-width: 1500px) { .agenda-main > .page-head > #ag-compacto { display: none; } .mais-menu > .ag-tel[data-clica="ag-compacto"] { display: flex !important; } }
+#pl-res td.f-hora { color: var(--muted); } #pl-q { margin-bottom: 14px; }
