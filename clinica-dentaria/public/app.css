@@ -541,6 +541,7 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
      mas não a altura da linha: uma ligação a meio de uma frase pequena já não afasta as linhas (com inline-block afastava). */
   #view a[href]:not(.btn):not(.fact) { display: inline; padding-block: 9px; }
   a.lnk { min-height: 32px; }
+  #view a.lnk { display: inline-flex; justify-content: center; min-width: 32px; padding-block: 0; }
 }
 
 /* barra de carregamento: só aparece se a página demorar mais de 300 ms (core.js render) */
@@ -756,6 +757,5 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 @media (min-width: 701px) { .chq-l table.t td:first-child { max-width: 15em; white-space: normal; overflow-wrap: anywhere; } } /* n.º de cheque comprido não empurra as ações para fora */
 /* lista de pacientes: um nome ou e-mail muito comprido sem espaços parte, em vez de alargar a tabela e esconder as últimas colunas */
 #pl-res table.t td.f-quem, #pl-res table.t td:nth-child(6) { overflow-wrap: anywhere; }
-#imp-file { width: auto; flex: 1 1 240px; min-width: 0; }
 /* histórico de mensagens: um e-mail comprido na coluna Destino parte-se, em vez de empurrar a tabela para fora do ecrã a 1024 px */
 td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
