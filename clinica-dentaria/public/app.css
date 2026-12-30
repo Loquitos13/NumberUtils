@@ -635,6 +635,7 @@ table.perio tr.ant td, table.perio tr.ni td { color: var(--muted); }
      mas não a altura da linha: uma ligação a meio de uma frase pequena já não afasta as linhas (com inline-block afastava). */
   #view a[href]:not(.btn):not(.fact) { display: inline; padding-block: 9px; }
   a.lnk { min-height: 32px; }
+  #view a.lnk { display: inline-flex; justify-content: center; min-width: 32px; padding-block: 0; }
 }
 
 /* barra de carregamento: só aparece se a página demorar mais de 300 ms (core.js render) */
@@ -877,3 +878,5 @@ table.t td a:not(.btn):not(.lnk):hover, .od-hist a:not(.btn):not(.lnk):hover { c
 .od-wrap, .consulta-grid, .consulta-side { gap: 22px 32px; }
 /* toque: os estados de passagem do rato não ficam presos depois do toque */
 @media (hover: none) { button:hover, .btn:hover { background: transparent; border-color: #c4c9d2; } button.primary:hover, .btn.primary:hover { background: var(--navy); border-color: var(--navy); } button.ghost:hover { border-color: transparent; background: transparent; } }
+/* histórico de mensagens: um e-mail comprido na coluna Destino parte-se, em vez de empurrar a tabela para fora do ecrã a 1024 px */
+td:has(+ td.msg-txt) { overflow-wrap: anywhere; }

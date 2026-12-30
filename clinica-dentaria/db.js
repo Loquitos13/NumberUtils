@@ -785,14 +785,18 @@ function seedDemo() {
   const base = new Date(hoje); base.setHours(0, 0, 0, 0);
   const slots = ['09:00', '09:30', '10:30', '11:15', '14:00', '15:00', '16:30', '17:30'];
   let k = 0;
+  // duração dos serviços e marcações já feitas de cada médico em memória: cada ida à base de dados é uma ida à rede num Postgres remoto
+  const duracoes = Object.fromEntries(all('SELECT id, duracao_min FROM servicos WHERE id IN (1, 4, 7, 10, 3, 13)').map(s => [s.id, s.duracao_min]));
+  const ocupado = { 1: [], 2: [], 3: [], 4: [] };
+  const feriadosFixos = new Set(all('SELECT data FROM feriados WHERE fixo=1 AND ativo=1').map(f => f.data)); // 'MM-DD': não se marca em feriados
   for (let d = -2; d <= 5; d++) {
     const day = new Date(base); day.setDate(day.getDate() + d);
-    if (day.getDay() === 0) continue;
+    if (day.getDay() === 0 || feriadosFixos.has(iso(day).slice(5))) continue;
     for (let m = 1; m <= 4; m++) {
       for (let s = 0; s < 3; s++) {
         const slot = slots[(m + s * 3 + d + 10) % slots.length];
         const p = (k % nomes.length) + 1; const serv = [1, 4, 7, 10, 3, 13][k % 6];
-        const dur = get('SELECT duracao_min FROM servicos WHERE id=?', serv).duracao_min;
+        const dur = duracoes[serv];
         const ini = `${iso(day)}T${slot}`;
         const [h, mi] = slot.split(':').map(Number);
         const f = new Date(day); f.setHours(h, mi + dur);
@@ -800,7 +804,8 @@ function seedDemo() {
         const estado = d < 0 ? [11, 11, 7, 12][k % 4] : d === 0 ? [4, 2, 1, 3][k % 4] : [1, 2, 3][k % 3];
         // evita sobreposições do mesmo médico
         // o paciente 22 tem um cheque-dentista a caducar e nenhuma consulta marcada: é o caso que aparece em Comercial › Hoje
-        const clash = (d > 0 && p === 22) || get('SELECT id FROM marcacoes WHERE medico_id=? AND inicio < ? AND fim > ?', m, fim, ini);
+        const clash = (d > 0 && p === 22) || ocupado[m].some(([i0, f0]) => i0 < fim && f0 > ini);
+        if (!clash) ocupado[m].push([ini, fim]);
         if (!clash) run('INSERT INTO marcacoes (paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id) VALUES (?,?,?,?,?,?,?)',
           p, m, m, serv, ini, fim, estado);
         k++;
@@ -834,6 +839,8 @@ function seedDemo() {
   run("UPDATE entidades SET portal=1 WHERE nome IN ('Médis','Multicare','AdvanceCare')");
   // uma encarregada (n.º 3) com dois filhos menores (n.º 21 e 22, os dois com cheque-dentista): a conta dela vê as três fichas
   run('UPDATE pacientes SET responsavel_id=(SELECT id FROM pacientes WHERE numero=3) WHERE numero IN (21,22)');
+  // o resto da demonstração (mais pacientes, três meses de agenda e de atos, stocks, funil, mensagens): demo-dados.js, na mesma transação
+  require('./demo-dados')({ run, all });
 }
 
 // Cheques-dentista de demonstração, um por estado que a receção encontra: por utilizar e quase a caducar, em tratamento, concluído por faturar e caducado.
@@ -857,7 +864,9 @@ function seedDemoCheques() {
 // uma falta sem remarcação, uma vaga para a lista de espera e uma campanha com resultados. Mesmas regras: nomes inventados, 9000001xx, example.com.
 function seedDemoComercial() {
   const p2 = n => String(n).padStart(2, '0');
-  const dia = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); if (d.getDay() === 0) d.setDate(d.getDate() + (n > 0 ? 1 : -1)); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
+  const feriadosFixos = new Set(all('SELECT data FROM feriados WHERE fixo=1 AND ativo=1').map(f => f.data)); // 'MM-DD'
+  // o dia a n dias de hoje; se calhar a um domingo ou a um feriado, o dia de trabalho seguinte (ou o anterior, no passado)
+  const dia = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); while (n && (d.getDay() === 0 || feriadosFixos.has(`${p2(d.getMonth() + 1)}-${p2(d.getDate())}`))) d.setDate(d.getDate() + (n > 0 ? 1 : -1)); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
   const em = (n, hora = '10:20:00') => `${dia(n)} ${hora}`;
   const est = n => get('SELECT id FROM estados WHERE nome=?', n).id;
   const rececao = get("SELECT id FROM users WHERE login='rececao'")?.id || get('SELECT MIN(id) id FROM users').id;
@@ -1161,3 +1170,7 @@ function log(userId, acao, detalhe) {
 
 module.exports = { ISENCOES, AUTOMATISMOS, db, DB_FILE, DATA_DIR, remoto, faltaAdmin, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas,
   lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, gravarConfig, estadoSegredos, SEGREDOS_CFG, log, addDays, validarNif, validarDataNasc };
+
+// Faturação de demonstração (DEMO=1, base acabada de semear por esta versão): só aqui, com o módulo completo, porque emite pelo núcleo fiscal,
+// que precisa de db.js inteiro. Transação própria; um erro fica registado e não impede o arranque (demo-faturacao.js).
+if (process.env.DEMO === '1' && !faltaAdmin) require('./demo-faturacao').correr();
