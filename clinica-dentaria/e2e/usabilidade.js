@@ -248,7 +248,7 @@ async function main() {
     await check('Teclado: marcação só com teclado', async () => {
       await nav('#/inicio'); await toasts();
       await page.evaluate(() => document.activeElement?.blur());
-      const n1 = await tabAte(a => a.id === 'btn-new-marc', 100);
+      const n1 = await tabAte(a => a.id === 'btn-new-marc', 300); // o foco parte de onde o teste anterior o deixou e dá a volta: o Início da demonstração tem um dia de agenda cheio
       await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} [data-pac]`); await page.waitForTimeout(60);
       assert.ok((await ativo()).inModal, 'o foco não entrou no modal');
       await page.keyboard.type('Deolindo'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');

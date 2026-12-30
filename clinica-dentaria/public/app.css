@@ -722,3 +722,5 @@ details.mais-dados > .form-grid { margin-top: 8px; }
 .imp-previa { max-height: 46vh; }
 .imp-fim { margin-top: 10px; }
 #imp-file { width: auto; flex: 1 1 240px; min-width: 0; }
+/* histórico de mensagens: um e-mail comprido na coluna Destino parte-se, em vez de empurrar a tabela para fora do ecrã a 1024 px */
+td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
