@@ -26,4 +26,5 @@ bin/
 .vscode/
 
 ### Mac OS ###
-.DS_Store.claude/
+.DS_Store
+.claude/worktrees/
