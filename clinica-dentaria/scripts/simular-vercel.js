@@ -132,7 +132,8 @@ async function passo(nome, f) {
     const porSerie = Map.groupBy(docs, d => d.serie_id);
     for (const [, ds] of porSerie) assert.deepEqual(ds.map(d => d.seq), ds.map((_, i) => ds[0].seq + i), 'sequência com falhas ou repetidos');
     assert.equal(new Set(docs.map(d => d.numero)).size, docs.length, 'números repetidos');
-    assert.equal(new Set(docs.map(d => d.hash)).size, docs.length, 'hashes repetidos');
+    const assinados = docs.filter(d => d.hash); // os recibos (RG) não são assinados: a demonstração já traz dois
+    assert.equal(new Set(assinados.map(d => d.hash)).size, assinados.length, 'hashes repetidos');
     for (const i of [A, B]) {
       const v = await pedir(i, 'POST', '/api/fiscal/verificar', {}, { origin: 'https://' + HOST });
       assert.equal(v.status, 200, v.txt); assert.equal(v.json.ok, true, JSON.stringify(v.json.problemas).slice(0, 300));

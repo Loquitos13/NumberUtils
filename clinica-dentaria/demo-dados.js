@@ -1,0 +1,367 @@
+'use strict';
+// Dados de demonstração alargados (DEMO=1): corre no fim de seedDemo (db.js), dentro da mesma transação — tudo ou nada, só numa base vazia.
+// Acrescenta DEPOIS do que seedDemo já criou (5 médicos, pacientes 1 a 35, a semana de marcações, o funil): não muda ids nem nomes.
+// Regras de sempre: pessoas que não existem (nomes inventados e incomuns), sem NIF, telemóveis 90000xxxx (prefixo não atribuído),
+// e-mails em example.com, moradas inventadas. Tudo com datas relativas a hoje.
+// Cada instrução é uma ida à rede num Postgres remoto: os registos entram em INSERT de várias linhas (≈40 instruções para tudo).
+// Não depende de db.js (que ainda está a carregar quando isto corre): recebe run/all.
+// A faturação de demonstração é um segundo passo (demo-faturacao.js), porque emite pelo núcleo fiscal.
+
+// gerador com semente fixa (mulberry32): os mesmos dados em todas as bases, para os testes não oscilarem
+function gerador(semente) {
+  let a = semente >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const p2 = n => String(n).padStart(2, '0');
+const isoL = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+const hm = min => `${p2(Math.floor(min / 60))}:${p2(min % 60)}`;
+// domingo de Páscoa (o mesmo cálculo do server.js, que daqui não se alcança: db.js carrega antes dele)
+function pascoa(ano) {
+  const a = ano % 19, b = Math.floor(ano / 100), c = ano % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  return new Date(ano, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1, 12);
+}
+
+// [nome, género, ano de nascimento (ou -idade para menores), encarregado (índice nesta lista) ou null]
+const PESSOAS = [
+  ['Arnaldina Quintãs', 'F', 1948], ['Baltasar Ferrolho', 'M', 1955], ['Cesaltina Mourisco', 'F', 1962], ['Dinis Albuquerque-Lemos', 'M', 1979],
+  ['Ermelinda Bacelar', 'F', 1941], ['Firmino Catarro', 'M', 1950], ['Guilhermina Paçô', 'F', 1971], ['Honorato Valdigem', 'M', 1968],
+  ['Isaltina Corujo', 'F', 1984], ['Jacinto Malafaia', 'M', 1990], ['Lucrécia Bandarra', 'F', 1977], ['Modesto Pragana', 'M', 1959],
+  ['Noémia Farinhote', 'F', 1996], ['Otília Guardado', 'F', 1936], ['Policarpo Seixal', 'M', 1946], ['Querubina Ladeiro', 'F', 1988],
+  ['Remígio Trancoso', 'M', 1973], ['Salomé Vidigal-Roque', 'F', 1999], ['Tibúrcio Almada', 'M', 1964], ['Umbelina Carrasqueira', 'F', 1952],
+  ['Viriato Penedo', 'M', 1981], ['Zulmiro Gandarela', 'M', 1992], ['Balbina Folgado', 'F', 1969], ['Bonifácio Regalado', 'M', 1957],
+  ['Custódia Varandas', 'F', 1986], ['Lourenço Varandas', 'M', -9, 24], ['Mafalda Varandas', 'F', -6, 24], ['Domitília Espargo', 'F', 1975],
+  ['Evaristo Maçarico', 'M', 1983], ['Íris Maçarico', 'F', -12, 28], ['Tomé Maçarico', 'M', -8, 28], ['Florbela Cangalhas', 'F', 2003],
+  ['Gualter Pinhanços', 'M', 1997], ['Henriqueta Alvarenga', 'F', 1944], ['Ildefonso Barrocas', 'M', 1939], ['Jerónima Tavira', 'F', 1966],
+  ['Ludovico Sampaio-Brito', 'M', 2001], ['Marcelina Outeiro', 'F', 1991], ['Nicolau Fragoso', 'M', 1978], ['Ofélia Rebordão', 'F', 1960],
+  ['Pascoal Cintra', 'M', -16], ['Rosária Benfeito', 'F', 1987], ['Simão Benfeito', 'M', -5, 41], ['Teotónio Marvão', 'M', 1953],
+  ['Úrsula Gaifém', 'F', 1993], ['Xavier Lousada-Reis', 'M', 1970],
+];
+const RUAS = ['Rua das Camélias Bravas', 'Travessa do Moinho Velho', 'Rua do Pinhal Manso', 'Avenida dos Navegantes de Gaia', 'Rua da Fonte Seca', 'Largo do Cruzeiro Novo',
+  'Rua do Monte Grande', 'Rua da Azenha de Baixo', 'Travessa das Hortênsias', 'Rua do Salgueiral', 'Rua da Bela Sombra', 'Alameda do Rio Frio'];
+const PROFISSOES = ['Professora', 'Motorista', 'Enfermeira', 'Reformado', 'Contabilista', 'Estudante', 'Cozinheiro', 'Eletricista', 'Administrativa', 'Comerciante', 'Engenheiro', 'Cabeleireira'];
+const ORIGENS = ['Recomendação de paciente', 'Google', 'Instagram', 'Telefone', 'Site', 'Presencial', 'Facebook', null, null];
+// fichas novas (índice em PESSOAS) que nasceram de um contacto do funil: a origem é a do contacto
+const DO_FUNIL = { 31: 'Instagram', 32: 'Google', 35: 'Recomendação de paciente', 37: 'Site', 39: 'Facebook', 43: 'Telefone', 44: 'Instagram' };
+const NOTAS = {
+  C: ['Avaliação inicial. Higiene razoável, cálculo supragengival nos incisivos inferiores. Pedida ortopantomografia.', 'Controlo sem queixas. Mantém boa higiene. Volta daqui a seis meses.',
+    'Dor à percussão no dente referido. Prescrito analgésico; marcar tratamento.', 'Revisão anual. Sem cáries novas. Reforçadas as instruções de escovagem.'],
+  H: ['Destartarização com ultrassons e polimento. Gengivas com ligeira hemorragia à sondagem.', 'Higiene oral completa. Aplicado flúor. Recomendado escovilhão interdentário.',
+    'Selante aplicado sem intercorrências. Criança colaborante.'],
+  R: ['Restauração a compósito sob anestesia local. Oclusão verificada e ajustada.', 'Removida cárie, restauração A2. Sensibilidade ao frio esperada nos primeiros dias.'],
+  E: ['Abertura coronária e instrumentação dos canais. Medicação intracanalar; obturação na próxima sessão.', 'Obturação dos canais com guta-percha. RX final satisfatório. Indicada coroa.'],
+  X: ['Extração simples sem complicações. Dadas as instruções pós-operatórias por escrito.', 'Extração do siso com odontosecção. Sutura 4/0; retirar pontos dentro de uma semana.'],
+  I: ['Colocação de implante sob anestesia local. Boa estabilidade primária. Controlo em 10 dias.', 'Impressão para coroa sobre implante. Escolhida a cor A3.'],
+  O: ['Ativação do aparelho, troca de arco superior. Higiene a melhorar junto aos brackets.', 'Controlo mensal. Evolução dentro do previsto. Reforçado o uso de elásticos.'],
+  P: ['Prova da estrutura. Ajuste oclusal ligeiro. Enviado ao laboratório para acabamento.', 'Preparo para coroa e impressão. Colocado provisório.'],
+};
+const TEXTO_SMS = {
+  confirmacao: 'A sua consulta ficou marcada. Para confirmar ou avisar que não pode vir: https://clinica.example/c/…',
+  lembrete: 'Lembrete: tem consulta amanhã na OralSaúde. Para confirmar ou avisar que não pode vir: https://clinica.example/c/…',
+  falta: 'Sentimos a sua falta na consulta de hoje. Ligue-nos para remarcar.',
+  posconsulta: 'Obrigado pela sua visita. Se tiver alguma dúvida sobre o tratamento, responda a este e-mail.',
+};
+
+module.exports = function semearDemoAlargado({ run, all }) {
+  const rnd = gerador(20260517), int = n => Math.floor(rnd() * n), de = l => l[int(l.length)];
+  const agora = new Date(), hojeD = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate(), 12), agoraMin = agora.getHours() * 60 + agora.getMinutes();
+  const dia = n => { const d = new Date(hojeD); d.setDate(d.getDate() + n); return d; };
+  const data = n => isoL(dia(n));
+  // INSERT de várias linhas (aos lotes de 300); devolve os ids pela ordem das linhas
+  const inserir = (tabela, cols, linhas, comId = true) => {
+    const ids = [];
+    for (let i = 0; i < linhas.length; i += 300) {
+      const lote = linhas.slice(i, i + 300);
+      const sql = `INSERT INTO ${tabela} (${cols.join(',')}) VALUES ${lote.map(() => `(${cols.map(() => '?').join(',')})`).join(',')}`;
+      if (comId) ids.push(...all(sql + ' RETURNING id', ...lote.flat()).map(r => r.id)); else run(sql, ...lote.flat());
+    }
+    return ids;
+  };
+
+  // ---------- o que já existe ----------
+  const SV = Object.fromEntries(all('SELECT id, codigo, nome, preco, duracao_min, por_dente FROM servicos').map(s => [s.codigo, s]));
+  const svId = Object.fromEntries(Object.values(SV).map(s => [s.id, s]));
+  const EST = Object.fromEntries(all('SELECT id, nome FROM estados').map(e => [e.nome, e.id]));
+  const rececao = all("SELECT id FROM users WHERE login='rececao'")[0]?.id || null;
+  const antigos = all('SELECT id, numero, data_nasc, medico_id, entidade_id, telemovel, email FROM pacientes ORDER BY id');
+  let numero = Math.max(0, ...antigos.map(p => p.numero || 0));
+  const feriados = new Set();
+  {
+    const cfg = Object.fromEntries(all("SELECT chave, valor FROM config WHERE chave LIKE 'feriado\\_%'").map(c => [c.chave, c.valor]));
+    const fixos = all('SELECT data, fixo FROM feriados WHERE ativo=1');
+    for (const ano of new Set([dia(-90).getFullYear(), dia(20).getFullYear()])) {
+      for (const f of fixos) feriados.add(f.fixo ? `${ano}-${f.data}` : f.data);
+      const p = pascoa(ano), mais = n => { const d = new Date(p); d.setDate(d.getDate() + n); return isoL(d); };
+      if (cfg.feriado_sexta_santa === '1') feriados.add(mais(-2));
+      if (cfg.feriado_carnaval === '1') feriados.add(mais(-47));
+      if (cfg.feriado_corpo_deus === '1') feriados.add(mais(60));
+    }
+  }
+  const bloqueios = all('SELECT medico_id, inicio, fim FROM bloqueios');
+
+  // ---------- pacientes ----------
+  const anoHoje = hojeD.getFullYear();
+  const P = PESSOAS.map(([nome, genero, ano, enc], i) => {
+    const menor = ano < 0, idade = menor ? -ano : anoHoje - ano;
+    // a 13.ª faz anos hoje (aparece no Início); 1996 é bissexto, serve para qualquer dia
+    const nasc = i === 12 ? `1996-${p2(hojeD.getMonth() + 1)}-${p2(hojeD.getDate())}` : `${menor ? anoHoje - idade - 1 : ano}-${p2(1 + int(12))}-${p2(1 + int(28))}`;
+    const recente = i >= 30; // as últimas 16 fichas abriram nas últimas 12 semanas
+    const desde = recente ? -(80 - (i - 30) * 5) : -(120 + int(600));
+    const seguro = !menor && rnd() < 0.38 ? 2 + int(5) : 1;
+    return { i, nome, genero, nasc, menor, idade, enc: enc ?? null, desde, recente, entidade: seguro,
+      medico: menor ? 1 : [1, 1, 2, 3, 4, 5, 1, 2][int(8)], semEmail: i % 6 === 3, origem: DO_FUNIL[i] || (recente ? ORIGENS[(i - 30) % 7] : de(ORIGENS)) };
+  });
+  const semAcentos = t => t.normalize('NFD').replace(/[^a-z]/gi, '').toLowerCase();
+  const idsP = inserir('pacientes', ['numero', 'nome', 'data_nasc', 'genero', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id',
+    'entidade_id', 'num_beneficiario', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'origem', 'criado_em'],
+  P.map(p => [++numero, p.nome, p.nasc, p.genero, p.menor && p.enc != null ? null : '9000003' + p2(p.i + 1), p.semEmail || (p.menor && p.enc != null) ? null : semAcentos(p.nome.split(' ')[0]) + '@example.com',
+    `${RUAS[p.i % RUAS.length]}, ${12 + p.i * 3}`, `${['4400', '4410', '4430'][p.i % 3]}-${String(140 + p.i * 7).padStart(3, '0')}`, 'Vila Nova de Gaia',
+    p.menor ? 'Estudante' : p.idade >= 67 ? 'Reformado' : PROFISSOES[p.i % PROFISSOES.length], 1 + int(9), p.medico, p.entidade, p.entidade > 1 ? 'B' + (48000 + p.i * 173) : null,
+    1, data(p.desde), p.i === 7 || p.i === 19 ? 0 : 1, 1, p.origem, `${data(p.desde)} ${p2(9 + int(9))}:${p2(int(60))}:00`]));
+  P.forEach((p, i) => { p.id = idsP[i]; });
+  // agregados: os menores com encarregado ficam ligados à ficha dele (contactos e conta da Área do paciente são os do encarregado)
+  for (const enc of new Set(P.filter(p => p.enc != null).map(p => p.enc))) {
+    run(`UPDATE pacientes SET agregado_id=?, responsavel_id=? WHERE id IN (${P.filter(p => p.enc === enc).map(p => p.id).join(',')})`, P[enc].id, P[enc].id);
+  }
+  // anamnese: preenchida em dois terços das fichas novas
+  const comAnamnese = P.filter(p => p.i % 3 !== 2);
+  inserir('anamnese', ['paciente_id', 'alergias', 'doencas', 'medicacao', 'fumador', 'hipertensao', 'diabetes', 'cardiaco', 'anticoagulantes', 'observacoes', 'atualizado_em'], comAnamnese.map(p => {
+    const idoso = p.idade >= 62, hip = idoso && p.i % 2 === 0 ? 1 : 0, dia_ = idoso && p.i % 5 === 0 ? 1 : 0, card = idoso && p.i % 7 === 0 ? 1 : 0, anti = card;
+    return [p.id, p.i % 8 === 1 ? 'Látex' : p.i % 9 === 4 ? 'Penicilina' : p.i % 11 === 6 ? 'Anti-inflamatórios (AINE)' : '',
+      [hip && 'Hipertensão arterial', dia_ && 'Diabetes tipo 2', card && 'Arritmia', p.menor && p.i % 2 && 'Asma'].filter(Boolean).join(', '),
+      [hip && 'Losartan 50 mg', dia_ && 'Metformina 850 mg', anti && 'Varfarina'].filter(Boolean).join(', '), p.menor ? 'Não' : p.i % 6 === 0 ? 'Sim' : 'Não', hip, dia_, card, anti,
+      p.i % 10 === 3 ? 'Ansiedade nas consultas: explicar cada passo.' : anti ? 'Pedir INR antes de extrações.' : '', `${data(Math.min(-1, p.desde + 2))} 10:00:00`];
+  }), false);
+  const perguntas = all('SELECT id FROM anamnese_perguntas WHERE ativo=1 ORDER BY ordem, id').map(r => r.id);
+  if (perguntas.length) inserir('anamnese_respostas', ['paciente_id', 'pergunta_id', 'valor'],
+    comAnamnese.slice(0, 18).flatMap(p => perguntas.map((q, k) => [p.id, q, p.idade >= 70 && k === (p.i % perguntas.length) ? 'sim' : 'não'])), false);
+
+  // ---------- agenda: 12 semanas de histórico, hoje e os próximos 10 dias úteis ----------
+  // todos os pacientes que podem ter consultas novas; ficam de fora os casos que o Comercial mostra tal como estão: o 22 (cheque-dentista a
+  // caducar sem consulta marcada) e os 25 a 35 (revisões em atraso, falta sem remarcação, contactos do funil)
+  const pool = [...antigos.filter(p => p.id <= 24).map(p => ({ id: p.id, medico: p.medico_id, entidade: p.entidade_id || 1, desde: -400, tel: p.telemovel, email: p.email,
+    menor: p.data_nasc > `${anoHoje - 17}`, antigo: true })),
+  ...P.map(p => ({ id: p.id, medico: p.medico, entidade: p.entidade, desde: p.desde, tel: p.menor && p.enc != null ? '9000003' + p2(p.enc + 1) : '9000003' + p2(p.i + 1),
+    email: p.semEmail || p.menor ? null : semAcentos(p.nome.split(' ')[0]) + '@example.com', menor: p.menor, recente: p.recente, campanha: !p.recente && !p.menor && p.i % 5 !== 0 }))];
+  const porId = new Map(pool.map(p => [p.id, p]));
+  const ocup = new Map(); // 'm<médico>|<dia>' e 'g<gabinete>|<dia>' → [[início, fim] em minutos]
+  const ocupar = (k, a, b) => { if (!ocup.has(k)) ocup.set(k, []); ocup.get(k).push([a, b]); };
+  const choque = (k, a, b) => (ocup.get(k) || []).reduce((m, [x, y]) => (x < b && y > a ? Math.max(m, y) : m), 0);
+  const noDia = new Map(), futuras = new Map(), ultimaAtiva = new Map();
+  const marcar = (pid, dt) => { if (!noDia.has(dt)) noDia.set(dt, new Set()); noDia.get(dt).add(pid); };
+  const min = t => Number(t.slice(11, 13)) * 60 + Number(t.slice(14, 16));
+  const INATIVOS = [EST.Faltou, EST.Desmarcada, EST.Cancelada];
+  const hojeIso = data(0);
+  for (const m of all('SELECT paciente_id, medico_id, gabinete_id, inicio, fim, estado_id FROM marcacoes')) {
+    const dt = m.inicio.slice(0, 10);
+    ocupar(`m${m.medico_id}|${dt}`, min(m.inicio), min(m.fim)); if (m.gabinete_id) ocupar(`g${m.gabinete_id}|${dt}`, min(m.inicio), min(m.fim));
+    marcar(m.paciente_id, dt);
+    if (dt > hojeIso) futuras.set(m.paciente_id, (futuras.get(m.paciente_id) || 0) + 1);
+    if (!INATIVOS.includes(m.estado_id) && m.inicio > (ultimaAtiva.get(m.paciente_id) || '')) ultimaAtiva.set(m.paciente_id, m.inicio);
+  }
+  // quem trabalha em que dias (1 = segunda … 6 = sábado, só de manhã) e em que gabinete; a higienista usa o gabinete 4 nos dias em que o Dr. Deodato não está
+  const DIAS = { 1: [1, 2, 3, 4, 5], 2: [1, 2, 4, 6], 3: [2, 3, 5], 4: [1, 3, 5], 5: [2, 4, 6] }, GAB = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 4 };
+  const ATOS = { // serviços de cada médico, com o peso de cada um
+    1: [['C001', 3], ['C003', 3], ['R001', 3], ['R002', 3], ['R003', 1], ['X001', 2], ['C002', 1], ['D002', 1]],
+    2: [['I001', 2], ['I002', 2], ['C001', 2], ['P001', 3], ['X002', 2], ['C003', 2]],
+    3: [['O003', 7], ['O001', 2], ['O002', 1]],
+    4: [['E001', 3], ['E002', 3], ['E003', 2], ['C003', 2], ['D002', 1]],
+    5: [['H001', 6], ['H002', 2], ['PE01', 2], ['H003', 1]],
+  };
+  const escolher = lista => { let r = rnd() * lista.reduce((a, [, w]) => a + w, 0); for (const [c, w] of lista) if ((r -= w) < 0) return c; return lista[0][0]; };
+  const DENTES = ['16', '15', '14', '24', '25', '26', '27', '36', '35', '34', '44', '45', '46', '47', '11', '21', '37', '17'];
+  // (a ficha n.º 1 é a que os testes de usabilidade usam para faturar a partir dos tratamentos: fica com os atos que já tinha, sem histórico novo;
+  //  pela mesma razão nenhum nome novo vem antes de "Anselmo" na ordem alfabética — os testes pegam nas primeiras fichas da lista)
+  const novas = []; // marcações a criar
+  const vistos = new Set(); // pacientes recentes que já tiveram a 1.ª consulta
+  const uteis = []; // dias de trabalho: -84 … hoje … até ao 10.º dia útil
+  for (let d = -84, depois = 0; depois < 10; d++) {
+    const dt = dia(d), sem = dt.getDay();
+    if (sem === 0 || feriados.has(isoL(dt))) continue;
+    uteis.push(d); if (d > 0 && sem !== 6) depois++;
+  }
+  const amanha = uteis.find(d => d > 0);
+  for (const d of uteis) {
+    const dt = dia(d), iso = isoL(dt), sem = dt.getDay();
+    for (const med of [1, 2, 3, 4, 5]) {
+      if (!DIAS[med].includes(sem)) continue;
+      if (bloqueios.some(b => (b.medico_id == null || b.medico_id === med) && b.inicio < iso + 'T23:59' && b.fim > iso + 'T00:00')) continue;
+      const gab = GAB[med];
+      for (const [abre, fecha, tarde] of sem === 6 ? [[540, 780, false]] : [[540, 780, false], [840, 1110, true]]) {
+        for (let t = abre; t < fecha;) {
+          // buracos: a manhã quase cheia, a tarde mais folgada; no histórico um pouco menos de tudo
+          // (com 80 fichas, três meses de agenda cheia davam dezenas de consultas a cada paciente: antes da última semana a agenda é mais leve)
+          if (rnd() < (d < -7 ? (tarde ? 0.9 : 0.8) : d > 0 ? (tarde ? 0.55 : 0.1) : (tarde ? 0.34 : 0.12))) { t += 15 * (1 + int(3)); continue; }
+          let cod = escolher(ATOS[med]);
+          const cands = pool.filter(p => p.desde <= d && !(noDia.get(iso)?.has(p.id)) && !(p.menor && (med === 2 || med === 4))
+            && (d <= 0 || (p.id !== 22 && (futuras.get(p.id) || 0) < 4)) && (p.medico === med || rnd() < 0.2));
+          if (!cands.length) { t += 15; continue; }
+          const p = de(cands);
+          if (p.menor && med === 1) cod = 'OP01'; else if (p.menor && med === 5) cod = rnd() < 0.5 ? 'H002' : 'H003';
+          const primeira = p.recente && !vistos.has(p.id);
+          if (primeira && med !== 5 && med !== 3) cod = 'C001';
+          const dur = Math.ceil(SV[cod].duracao_min / 15) * 15, fim = t + dur;
+          if (fim > fecha) break;
+          const livre = Math.max(choque(`m${med}|${iso}`, t, fim), choque(`g${gab}|${iso}`, t, fim));
+          if (livre) { t = Math.ceil(livre / 15) * 15; continue; }
+          let estado, atos = false, fecho = null;
+          const r = rnd(), r2 = rnd(); // sempre dois sorteios por consulta: a sequência não depende da hora a que a base é criada
+          if (d < 0) { estado = r < 0.055 ? EST.Faltou : r < 0.1 ? EST.Desmarcada : r < 0.115 ? EST.Cancelada : EST['Concluída']; atos = estado === EST['Concluída'] && r2 < 0.78 && p.id !== 1; }
+          else if (d === 0) estado = fim <= agoraMin ? EST['Concluída'] : t <= agoraMin ? EST['Em consulta'] : t - agoraMin <= 25 ? EST.Presente : r < 0.5 ? EST.Confirmada : r < 0.75 ? EST.Marcada : EST['A Confirmar'];
+          else estado = d === amanha ? (r < 0.8 ? EST.Confirmada : r < 0.9 ? EST.Marcada : EST['A Confirmar']) : r < 0.45 ? EST.Marcada : r < 0.8 ? EST.Confirmada : EST['A Confirmar'];
+          // quando foi marcada. As campanhas contam quem marcou nos 30 dias seguintes: os destinatários da campanha que já existia (fichas 1 a 8;
+          // só a 2 e a 5 marcaram depois dela) e os das duas campanhas novas (fichas novas mais antigas; uma em cada cinco marcou) têm as
+          // outras consultas marcadas antes de a campanha sair
+          const k1 = int(14), k2 = int(18), k3 = int(6);
+          let criada = d > 0 ? -(1 + k1) : d - (2 + k2);
+          if ([1, 3, 4, 6, 7, 8].includes(p.id)) criada = Math.min(criada, -(21 + k3));
+          else if (p.campanha && d <= 0) criada = Math.min(d, -(77 + k3));
+          novas.push({ p, med, gab, cod, d, iso, t, fim, estado, atos, fecho, primeira, dente: SV[cod].por_dente ? de(DENTES) : null, criada: `${data(Math.max(criada, p.desde))} ${p2(9 + int(9))}:${p2(int(60))}:00` });
+          if (primeira) vistos.add(p.id);
+          ocupar(`m${med}|${iso}`, t, fim); ocupar(`g${gab}|${iso}`, t, fim); marcar(p.id, iso);
+          if (d > 0) futuras.set(p.id, (futuras.get(p.id) || 0) + 1);
+          t = fim;
+        }
+      }
+    }
+  }
+  // hoje: até seis consultas já terminadas ficam com o ato feito e por cobrar (o médico fechou, a receção ainda não cobrou) — é o que a
+  // cobrança mostra; a faturação de demonstração (demo-faturacao.js) cobra depois quase todas e passa-as a Concluída
+  novas.filter(m => m.d === 0 && m.estado === EST['Concluída'] && m.p.id !== 1).slice(0, 6).forEach(m => { m.atos = true; m.estado = EST['Em consulta']; m.fecho = `${m.iso} ${hm(m.fim)}`; });
+  // faltas do último mês: só três ficam sem nova marcação (a lista "Hoje" do Comercial não deve encher-se de faltas)
+  for (const m of novas) if (!INATIVOS.includes(m.estado)) { const k = `${m.iso}T${hm(m.t)}`; if (k > (ultimaAtiva.get(m.p.id) || '')) ultimaAtiva.set(m.p.id, k); }
+  let semRemarcar = 0;
+  for (const m of novas) if (m.estado === EST.Faltou && m.d >= -30 && !((ultimaAtiva.get(m.p.id) || '') > `${m.iso}T${hm(m.t)}`) && ++semRemarcar > 3) { m.estado = EST['Concluída']; m.atos = m.p.id !== 1; }
+  const idsM = inserir('marcacoes', ['paciente_id', 'medico_id', 'gabinete_id', 'servico_id', 'inicio', 'fim', 'estado_id', 'primeira', 'criado_por', 'criado_em', 'fecho_clinico', 'notas'],
+    novas.map(m => [m.p.id, m.med, m.gab, SV[m.cod].id, `${m.iso}T${hm(m.t)}`, `${m.iso}T${hm(m.fim)}`, m.estado, m.primeira ? 1 : 0, rececao, m.criada, m.fecho,
+      m.estado === EST.Desmarcada ? de(['Avisou por telefone que não podia vir.', 'Desmarcou pela ligação da mensagem.', 'Pediu para passar para a semana seguinte.']) : null]));
+  novas.forEach((m, i) => { m.id = idsM[i]; });
+
+  // ---------- atos feitos (o histórico das fichas e das estatísticas), notas clínicas ----------
+  const feitas = novas.filter(m => m.atos);
+  const idsT = inserir('tratamentos', ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'marcacao_id', 'criado_em'], feitas.map(m => {
+    const s = SV[m.cod];
+    return [m.p.id, m.med, s.id, s.nome, m.dente, /^R00/.test(m.cod) ? ['O', 'OM', 'MOD'][Number(m.cod.slice(-1)) - 1] : null, 'realizado', m.iso, s.preco, m.p.entidade > 1 ? 10 : 0, m.id, `${m.iso} ${hm(m.fim)}:00`];
+  }));
+  feitas.forEach((m, i) => { m.tratamento = idsT[i]; });
+  inserir('notas_clinicas', ['paciente_id', 'medico_id', 'user_id', 'data', 'texto', 'marcacao_id'], feitas.filter((m, i) => m.d < 0 && i % 3 === 0).map(m =>
+    [m.p.id, m.med, null, `${m.iso} ${hm(m.fim)}`, de(NOTAS[m.cod[0]] || NOTAS.C), m.id]), false);
+
+  // ---------- odontograma: condições e atos planeados em 18 fichas ----------
+  const comOdonto = [2, 3, 4, 6, 8, 11, ...P.filter(p => !p.menor).slice(0, 12).map(p => p.id)];
+  const conds = [], planeados = [];
+  comOdonto.forEach((pid, k) => {
+    const dentes = [...DENTES].sort(() => rnd() - 0.5), med = porId.get(pid)?.medico || 1, quando = data(-(20 + int(200)));
+    conds.push([pid, dentes[0], 'restauracao', de(['O', 'OD', 'MO']), quando], [pid, dentes[1], 'carie', de(['O', 'M', 'D']), quando]);
+    if (k % 2 === 0) conds.push([pid, dentes[2], 'ausente', null, quando]);
+    if (k % 3 === 0) conds.push([pid, dentes[3], 'endodontia', null, quando], [pid, dentes[3], 'coroa', null, quando]);
+    if (k % 5 === 1) conds.push([pid, dentes[4], 'implante', null, quando]);
+    if (k % 4 === 3) conds.push([pid, dentes[5], 'fratura', null, quando]);
+    const plano = (cod, dente, faces, m = med) => planeados.push([pid, m, SV[cod].id, SV[cod].nome, dente, faces, 'planeado', data(-int(15)), SV[cod].preco, porId.get(pid)?.entidade > 1 ? 10 : 0, null, `${data(-int(15))} 11:00:00`]);
+    plano('R002', dentes[1], 'OM');
+    if (k % 2 === 0) plano('I001', dentes[2], null, 2);
+    if (k % 4 === 3) plano('P001', dentes[5], null, 2);
+    if (k % 3 === 1) plano('H001', null, null, 5);
+  });
+  inserir('dentes_condicoes', ['paciente_id', 'dente', 'condicao', 'faces', 'data'], conds, false);
+  inserir('tratamentos', ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'marcacao_id', 'criado_em'], planeados, false);
+
+  // ---------- orçamentos, próteses, lista de espera ----------
+  const A = n => P[n].id; // ficha nova pelo índice na lista
+  const ORC = [[A(0), -70, 'aceite', [['P003', 1]]], [A(3), -45, 'aceite', [['I001', 1], ['I002', 1]]], [A(10), -18, 'aceite', [['O001', 1], ['O002', 1]]], [A(16), -33, 'recusado', [['P004', 4]]],
+    [A(22), -6, 'aberto', [['E002', 1], ['P001', 1]]], [A(27), -2, 'aberto', [['B001', 1], ['H001', 1]]], [A(8), -52, 'aceite', [['R002', 2], ['H001', 1]]], [A(18), -27, 'recusado', [['I001', 2], ['I002', 2]]]];
+  const idsO = inserir('orcamentos', ['paciente_id', 'medico_id', 'data', 'validade', 'estado', 'total'],
+    ORC.map(([pid, n, estado, ls]) => [pid, porId.get(pid).medico === 5 ? 1 : porId.get(pid).medico, data(n), data(n + 90), estado, ls.reduce((a, [c, q]) => a + SV[c].preco * q, 0)]));
+  run("UPDATE orcamentos SET numero='Rascunho ' || id WHERE numero IS NULL");
+  inserir('orcamento_linhas', ['orcamento_id', 'servico_id', 'descricao', 'qtd', 'preco'], ORC.flatMap(([, , , ls], i) => ls.map(([c, q]) => [idsO[i], SV[c].id, SV[c].nome, q, SV[c].preco])), false);
+  inserir('proteses', ['paciente_id', 'medico_id', 'laboratorio_id', 'tipo', 'descricao', 'dentes', 'cor', 'referencia', 'data_emissao', 'data_prevista', 'data_envio', 'data_rececao', 'data_entrega', 'fase', 'custo'], [
+    [A(0), 2, 2, 'Prótese esquelética', 'Esquelética inferior, 4 dentes', '35 36 45 46', 'A3', 'PL-2291', data(-16), data(4), data(-15), null, null, 'em_prova', 320],
+    [A(3), 2, 1, 'Coroa sobre implante', 'Coroa aparafusada em zircónia', '46', 'A2', 'LDN-0874', data(-12), data(-1), data(-11), data(-1), null, 'recebido', 210],
+    [A(5), 2, 1, 'Prótese total', 'Prótese total superior acrílica', null, 'A3,5', 'LDN-0851', data(-40), data(-22), data(-39), data(-24), data(-21), 'entregue', 260],
+    [A(14), 1, 2, 'Goteira', 'Goteira de relaxamento', null, null, null, data(-9), data(-2), null, null, null, 'pedido', 75],
+    [A(19), 2, 2, 'Ponte', 'Ponte de 3 elementos metalocerâmica', '24 25 26', 'A3', 'PL-2304', data(-5), data(9), data(-4), null, null, 'enviado', 390],
+  ], false);
+  inserir('lista_espera', ['paciente_id', 'medico_id', 'servico_id', 'preferencia', 'notas', 'criado_em'], [
+    [A(6), 2, SV.I001.id, 'Tardes, depois das 17h', 'Quer antecipar a cirurgia', `${data(-6)} 15:10:00`], [A(12), 5, SV.H001.id, 'Sábados', null, `${data(-3)} 10:40:00`],
+    [A(20), 4, SV.E002.id, 'Qualquer hora', 'Com dores — ligar logo que haja vaga', `${data(-1)} 09:20:00`]], false);
+
+  // ---------- stocks: mais produtos e três meses de movimentos (os três alertas da demonstração continuam a ser os mesmos) ----------
+  const PROD = [['BROC', 'Brocas diamantadas sortidas (cx 10)', 'Rotatórios', 'cx', 2, 5, 14.5, 9], ['ANE-LID', 'Lidocaína 2% 1:80.000 (cx 50)', 'Anestésicos', 'cx', 2, 4, 29, 6],
+    ['AGU', 'Agulhas curtas 30G (cx 100)', 'Descartáveis', 'cx', 2, 5, 8.9, 7], ['BAB', 'Babetes descartáveis (pac 500)', 'Descartáveis', 'pac', 1, 3, 12, 4],
+    ['FLU', 'Verniz de flúor 10ml', 'Prevenção', 'un', 2, 4, 31, 5], ['SEL', 'Selante de fissuras seringa', 'Prevenção', 'un', 2, 5, 18, 6],
+    ['BRK', 'Brackets metálicos (kit arcada)', 'Ortodontia', 'kit', 2, 6, 42, 8], ['IMP-41', 'Implante 4.1 x 10 mm', 'Implantologia', 'un', 2, 6, 145, 7]];
+  const idsPr = inserir('produtos', ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor'], PROD.map(p => [...p.slice(0, 7), de(['Dentalmédica Fictícia, Lda.', 'Gaia Dental (exemplo)'])]));
+  const mov = [];
+  PROD.forEach((p, i) => { // entrada há três meses, consumo semanal, reposição a meio: ficam todos acima do ideal
+    const lote = 'L' + (2500 + i), val = data(300 + i * 40);
+    mov.push([idsPr[i], 1, 'entrada', p[7], lote, val, data(-85), 'Encomenda', rececao], [idsPr[i], 1, 'entrada', 4, lote, val, data(-38), 'Reposição', rececao]);
+    for (const n of [-70, -49, -28, -9]) mov.push([idsPr[i], 1, 'saida', 1, lote, val, data(n), 'Consumo em consulta', rececao]);
+  });
+  for (let i = 1; i <= 9; i++) { // os nove produtos iniciais: um lote antigo que entretanto se gastou (as existências de hoje não mudam)
+    const lote = 'L' + (2300 + i), val = data(120);
+    mov.push([i, 1, 'entrada', 6, lote, val, data(-88), 'Encomenda', rececao]);
+    for (const [n, q] of [[-74, 2], [-51, 2], [-30, 1], [-12, 1]]) mov.push([i, 1, 'saida', q, lote, val, data(n), 'Consumo em consulta', rececao]);
+  }
+  inserir('movimentos_stock', ['produto_id', 'armazem_id', 'tipo', 'qtd', 'lote', 'validade', 'data', 'motivo', 'user_id'], mov, false);
+
+  // ---------- Comercial: mais contactos no funil (a maioria já fechados), duas campanhas antigas ----------
+  const CONSENT = 'Autorizou ser contactado pela clínica por telefone, SMS e e-mail (marcações, lembretes e informações).';
+  const primeiraDe = pid => novas.find(m => m.p.id === pid && m.primeira);
+  // [nome, origem, interesse, estado, criado (dias), motivo de perda | índice da ficha nova que nasceu deste contacto, interações [[dias, tipo, texto, resultado, entrada]]]
+  const CT = [
+    ['Florbela Cangalhas', 'Instagram', 'Branqueamento', 'compareceu', -82, 31, [[-81, 'chamada', 'Pediu preços e marcou avaliação.', 'Atendeu', 0]]],
+    ['Gualter Pinhanços', 'Google', 'Dor de dentes', 'compareceu', -77, 32, [[-77, 'chamada', 'Ligou com dores; marcada urgência.', 'Atendeu', 1]]],
+    ['Jerónima Tavira', 'Recomendação de paciente', 'Prótese removível', 'compareceu', -62, 35, [[-61, 'chamada', 'Recomendada por uma paciente. Marcada avaliação.', 'Atendeu', 0]]],
+    ['Marcelina Outeiro', 'Site', 'Higiene oral', 'compareceu', -52, 37, [[-52, 'email', 'Pedido de marcação pelo formulário do site.', null, 1], [-51, 'chamada', 'Marcada higiene.', 'Atendeu', 0]]],
+    ['Ofélia Rebordão', 'Facebook', 'Implantes', 'compareceu', -42, 39, [[-41, 'chamada', 'Explicado o plano de tratamento por telefone.', 'Atendeu', 0]]],
+    ['Teotónio Marvão', 'Telefone', 'Extração', 'compareceu', -22, 43, [[-22, 'chamada', 'Marcou consulta de avaliação.', 'Atendeu', 1]]],
+    ['Úrsula Gaifém', 'Instagram', 'Alinhadores invisíveis', 'agendado', -16, 44, [[-15, 'sms', 'Respondeu à mensagem; ficou marcada.', null, 1]]],
+    ['Anatólio Varziela', 'Google', 'Implante unitário', 'perdido', -74, 'Preço', [[-73, 'chamada', 'Pediu orçamento por telefone.', 'Atendeu', 1], [-66, 'chamada', 'Achou caro.', 'Sem interesse', 0]]],
+    ['Bernardina Coxo', 'Site', 'Aparelho fixo', 'perdido', -58, 'Não atende', [[-57, 'chamada', null, 'Não atendeu', 0], [-55, 'chamada', null, 'Não atendeu', 0]]],
+    ['Celestino Abrantes-Sá', 'Facebook', 'Branqueamento', 'perdido', -47, 'Foi a outra clínica', [[-46, 'chamada', 'Já tinha marcado noutro sítio.', 'Atendeu', 0]]],
+    ['Deolinda Parracho', 'Instagram', 'Facetas', 'perdido', -31, 'Preço', [[-30, 'email', 'Enviado o preço das facetas.', null, 0], [-24, 'chamada', 'Vai pensar; não quer que voltemos a ligar.', 'Sem interesse', 0]]],
+    ['Eleutério Sarzedas', 'Telefone', 'Prótese total', 'contactado', -8, null, [[-8, 'chamada', 'Ligou a pedir informações para a mãe.', 'Atendeu', 1]], 2, 'Ligar para marcar a avaliação da mãe'],
+    ['Filomena Regadas', 'Recomendação de paciente', 'Ortodontia para o filho', 'contactado', -4, null, [[-4, 'presencial', 'Passou na clínica; levou o folheto.', null, 1]], 5, 'Ligar quando sair o horário da escola'],
+    ['Gaudêncio Pião', 'Google', 'Coroa partida', 'novo', -1, null, []],
+  ];
+  let telC = 0;
+  const idsC = inserir('contactos', ['nome', 'telemovel', 'email', 'origem', 'interesse', 'responsavel_id', 'proxima_data', 'proxima_acao', 'consent_data', 'consent_texto', 'estado', 'perdido_motivo', 'paciente_id', 'marcacao_id', 'criado_por', 'criado_em'],
+    CT.map(([nome, origem, interesse, estado, n, x, , prox, acao]) => {
+      const pid = typeof x === 'number' ? A(x) : null, m = pid && (primeiraDe(pid) || novas.find(k => k.p.id === pid));
+      return [nome, pid ? '9000003' + p2(x + 1) : '9000004' + p2(++telC), semAcentos(nome).slice(0, 12) + '@example.com', origem, interesse, rececao, prox != null ? data(prox) : null, acao || null,
+        estado !== 'perdido' ? data(n) : null, estado !== 'perdido' ? CONSENT : null, pid && !m ? 'contactado' : estado, typeof x === 'string' ? x : null, pid, m ? m.id : null, rececao, `${data(n)} ${p2(9 + int(8))}:${p2(int(60))}:00`];
+    }));
+  inserir('interacoes', ['contacto_id', 'paciente_id', 'tipo', 'direcao', 'texto', 'resultado', 'user_id', 'data'],
+    CT.flatMap(([, , , , , x, ints], i) => ints.map(([n, tipo, texto, res, entrada]) => [idsC[i], typeof x === 'number' ? A(x) : null, tipo, entrada ? 'entrada' : 'saida', texto, res, rececao, `${data(n)} ${p2(10 + int(7))}:${p2(int(60))}:00`])), false);
+
+  const modelo = all("SELECT id FROM sms_modelos WHERE nome='Revisão anual'")[0]?.id || null;
+  const alvo = pool.filter(p => !p.antigo && !p.recente && !p.menor); // as fichas novas mais antigas, adultos
+  const CAMP = [['Higiene oral: lembrete semestral', -48, 'sms', { publico: 'pacientes', sem_consulta_meses: 6 }, alvo.filter(p => p.tel).slice(0, 18)],
+    ['Alinhadores invisíveis: sessão de esclarecimento', -76, 'email', { publico: 'pacientes', idade_de: 18, idade_ate: 45 }, alvo.filter(p => p.email).slice(4, 20)]];
+  const idsK = inserir('campanhas', ['nome', 'segmento', 'modelo_id', 'canais', 'excluidos', 'user_id', 'criado_em'], CAMP.map(([nome, n, canal, seg], i) => [nome, JSON.stringify(seg), modelo, canal, 1 + i, rececao, `${data(n)} 09:${p2(20 + i * 15)}:00`]));
+  const dest = [], sms = [];
+  CAMP.forEach(([nome, n, canal, , lista], i) => lista.forEach((p, k) => {
+    const destino = canal === 'sms' ? p.tel : p.email, estado = k === 5 ? 'erro' : 'enviado';
+    if (!destino) return;
+    dest.push([idsK[i], p.id, canal, destino, estado]);
+    sms.push([p.id, destino, canal === 'sms' ? 'Olá! Está na altura da sua higiene oral semestral. Ligue-nos para marcar. Para não receber mais: https://clinica.example/c/…'
+      : `${nome}\n\nVenha conhecer os alinhadores invisíveis numa sessão sem compromisso.`, `${data(n)} 09:${p2(20 + i * 15)}:00`, estado, rececao, canal, estado === 'erro' ? (canal === 'sms' ? 'Número inválido' : 'Caixa de correio cheia') : null, null, 'campanha', 0, null]);
+  }));
+  inserir('campanha_destinatarios', ['campanha_id', 'paciente_id', 'canal', 'destino', 'estado'], dest, false);
+
+  // ---------- mensagens: confirmações, lembretes, faltas e pós-consulta das últimas semanas; uma falhada e uma a tentar de novo ----------
+  novas.filter(m => m.d >= -45 && m.d <= 0 && m.p.tel).forEach((m, i) => {
+    if (i % 4 === 0) sms.push([m.p.id, m.p.tel, TEXTO_SMS.lembrete, `${data(m.d - 1)} 10:00:00`, 'enviado', null, 'sms', null, m.id, 'lembrete', 0, null]);
+    else if (i % 9 === 1) sms.push([m.p.id, m.p.tel, TEXTO_SMS.confirmacao, m.criada, 'enviado', rececao, 'sms', null, m.id, 'confirmacao', 0, null]);
+    if (m.estado === EST.Faltou) sms.push([m.p.id, m.p.tel, TEXTO_SMS.falta, `${m.iso} 19:00:00`, 'enviado', null, 'sms', null, m.id, 'falta', 0, null]);
+    else if (m.atos && m.d < 0 && i % 11 === 2 && m.p.email) sms.push([m.p.id, m.p.email, 'Como correu a sua consulta?\n\n' + TEXTO_SMS.posconsulta, `${data(m.d + 1)} 09:30:00`, 'enviado', null, 'email', null, m.id, 'posconsulta', 0, null]);
+  });
+  const seguinte = novas.filter(m => m.d === amanha && m.p.tel);
+  if (seguinte[0]) sms.push([seguinte[0].p.id, seguinte[0].p.tel, TEXTO_SMS.lembrete, `${data(0)} 08:05:00`, 'erro', null, 'sms', 'Saldo de SMS insuficiente', seguinte[0].id, 'lembrete', 3, null]);
+  if (seguinte[1]) sms.push([seguinte[1].p.id, seguinte[1].p.tel, TEXTO_SMS.lembrete, `${data(0)} 08:05:00`, 'erro', null, 'sms', 'Sem resposta do fornecedor', seguinte[1].id, 'lembrete', 1, `${data(1)} 08:00:00`]);
+  sms.sort((a, b) => a[3].localeCompare(b[3])); // o histórico lista do mais recente para o mais antigo pela ordem de registo
+  inserir('sms_historico', ['paciente_id', 'telefone', 'texto', 'data', 'estado', 'user_id', 'canal', 'erro', 'marcacao_id', 'origem', 'reenvios', 'proxima_em'], sms, false);
+
+  // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
+  run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
+};
