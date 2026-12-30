@@ -451,6 +451,8 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
 | `gabinetes` | Gabinetes. | id, nome, ativo |
+| `importacao_fichas` | Fichas que cada importação criou ou completou (com os campos preenchidos): é o que permite desfazer a última importação. | id, importacao_id, paciente_id, campos |
+| `importacoes` | Importações de fichas a partir de um ficheiro de outro programa: quem, quando, as contagens, as colunas escolhidas e o relatório linha a linha. O ficheiro carregado não fica guardado. | id, tipo, user_id, criado_em, ficheiro, mapa, criados, atualizados, duplicados, avisos, rejeitadas, relatorio, desfeita_em, desfeita_por |
 | `interacoes` | Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente. | id, contacto_id, paciente_id, tipo, direcao, texto, resultado, user_id, data |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |

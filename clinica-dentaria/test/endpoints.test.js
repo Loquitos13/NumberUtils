@@ -65,6 +65,7 @@ ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
 ep('admin', 'GET', 'admin'); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
 ep('admin', 'POST', 'importar/pacientes', {});
+ep('admin', 'GET', 'importar'); ep('admin', 'GET', 'importar/modelo'); ep('admin', 'GET', `importar/relatorio/${N}`); ep('admin', 'POST', 'importar/analisar', {}); ep('admin', 'POST', 'importar/desfazer', {});
 const TABELAS = { especialidades: 1, medicos: 1, gabinetes: 1, estados: 1, razoes_visita: 1, feriados: 1, entidades: 1, servicos: 1, laboratorios: 0, armazens: 1,
   produtos: 0, sms_modelos: 1, pacientes: 0, tratamentos: 0, dentes_condicoes: 0, notas_clinicas: 0, proteses: 0, ivas: 1, bloqueios: 0, lista_espera: 0,
   anamnese_perguntas: 1, anexos: 0, movimentos_stock: 0 };

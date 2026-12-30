@@ -688,3 +688,30 @@ details.mais-dados > .form-grid { margin-top: 8px; }
   #cr-q { max-width: none !important; flex: 1 1 100%; }
 }
 #cf-fer td:nth-child(2) { white-space: nowrap; }
+
+/* ---------- Configuração › Importar ---------- */
+.imp-intro { max-width: 78ch; }
+.imp-passo { border-top: 1px solid var(--rule-2); padding-top: 10px; margin-top: 12px; }
+.imp-passo h3 { font-size: .95rem; display: flex; align-items: center; gap: 7px; }
+.imp-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--blue); color: #fff; font-size: .8rem; }
+.imp-ult { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.imp-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 4px 18px; margin: 8px 0 10px; }
+.imp-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--rule-2); }
+.imp-cab { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.imp-cab .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-col select { width: 100%; min-width: 0; }
+.imp-col select.imp-sem { color: var(--muted); }
+.imp-ops { gap: 8px 16px; }
+.imp-dup { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.imp-dup select { width: auto; max-width: 100%; }
+.imp-contas { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 8px; }
+.imp-contas > div { flex: 1 1 90px; border: 1px solid var(--rule); border-radius: var(--r); padding: 5px 10px; background: var(--sheet); color: var(--graphite); }
+.imp-contas b { display: block; font-size: 1.25rem; line-height: 1.2; }
+.imp-contas span { font-size: .85rem; }
+.imp-contas > .ok { border-color: #c8d4ef; background: var(--blue-wash); color: var(--blue-ink); }
+.imp-contas > .danger { border-color: #ecc3c6; background: var(--red-wash); color: var(--red-ink); }
+.imp-motivos { margin: 0 0 8px; padding: 0; list-style: none; font-size: .9rem; }
+.imp-motivos li { padding: 2px 0; }
+.imp-previa { max-height: 46vh; }
+.imp-fim { margin-top: 10px; }
+#imp-file { width: auto; flex: 1 1 240px; min-width: 0; }

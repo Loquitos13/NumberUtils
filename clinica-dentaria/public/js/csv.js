@@ -1,12 +1,18 @@
 'use strict';
 // Leitor de CSV partilhado: servidor (importar.js) e browser (pré-visualização da importação).
 
-// Lê CSV para uma lista de linhas (listas de campos). Separador ';' ou ',' pelo que aparece mais na 1.ª linha (fora de aspas).
+// Separador pelo que aparece mais na 1.ª linha (fora de aspas): ';' (o do Excel em português), ',' ou tabulação.
+function separadorCsv(texto) {
+  const cab = texto.replace(/^\uFEFF/, '').replace(/"(?:[^"]|"")*"/g, '').split(/\r?\n/, 1)[0];
+  const n = c => cab.split(c).length - 1;
+  return [';', ',', '\t'].reduce((m, c) => n(c) > n(m) ? c : m);
+}
+
+// Lê CSV para uma lista de linhas (listas de campos). O separador é detetado (separadorCsv).
 // As aspas só abrem um campo no início dele; a meio são texto. Aspas por fechar no fim → erro.
 function parseCsv(texto) {
-  texto = texto.replace(/^﻿/, '');
-  const cab = texto.replace(/"(?:[^"]|"")*"/g, '').split(/\r?\n/, 1)[0];
-  const sep = (cab.match(/;/g) || []).length >= (cab.match(/,/g) || []).length ? ';' : ',';
+  texto = texto.replace(/^\uFEFF/, '');
+  const sep = separadorCsv(texto);
   const linhas = []; let linha = [], campo = '', aspas = false, inicio = true;
   for (let i = 0; i < texto.length; i++) {
     const c = texto[i];
@@ -27,4 +33,4 @@ function parseCsv(texto) {
   return linhas;
 }
 
-if (typeof module !== 'undefined') module.exports = { parseCsv };
+if (typeof module !== 'undefined') module.exports = { parseCsv, separadorCsv };
