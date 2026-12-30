@@ -182,7 +182,7 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
       const box = $('#rc-docs', c.body);
       if (!sel0.size) docs.forEach(d => sel0.add(d.id));
       box.innerHTML = docs.length ? `<label class="f">Documentos em aberto</label><div class="tbl-wrap" style="max-height:220px">${table(docs, [
-        { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>` },
+        { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <span class="cod">${esc(d.numero)}</span>` },
         { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Total', cls: 'right', f: d => eur(d.total) }, { h: 'Em dívida', cls: 'right', f: d => `<b class="danger">${eur(d.em_divida)}</b>` }])}</div>`
         : '<div class="alert info">Sem faturas em aberto. Para receber dinheiro antes do tratamento, emita uma fatura-recibo de adiantamento. <button type="button" class="sm" id="rc-adiant">Receber adiantamento</button></div>';
       const ad = $('#rc-adiant', box); if (ad) ad.onclick = () => adiant(pid);
@@ -264,7 +264,7 @@ async function verDocumento(id) {
   const facto = (l, v) => `<div><dt class="muted small">${l}</dt><dd style="margin:0">${v}</dd></div>`;
   body.innerHTML = `<dl class="row" style="gap:6px 22px;margin:0 0 10px;align-items:flex-start">
     ${facto('Situação', docSituacao(d) + docMarcas(d))}
-    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="num">${esc(d.atcud || '—')}</span>`)}
+    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="cod">${esc(d.atcud || '—')}</span>`)}
     ${facto('Assinatura', h4 ? `<span class="num" title="1.º, 11.º, 21.º e 31.º caracteres da assinatura">${esc(h4)}</span>` : '<span class="muted">os recibos não são assinados</span>')}
     ${facto('Série', `<span class="num">${esc(serie)}</span>`)}
     ${facto('Ambiente', d.ambiente === 'producao' ? 'Produção' : 'Preparação <span class="muted small">(sem validade fiscal)</span>')}`}
@@ -294,15 +294,13 @@ async function verDocumento(id) {
 // ---------- conta corrente (ficha do paciente) ----------
 async function tabContaCorrente(el, p) {
   const cc = await GET(`pacientes/${p.id}/contacorrente`);
-  el.innerHTML = `<div class="facts">
-    <div class="fact"><div class="l">Faturado</div><div class="v">${eur(cc.faturado)}</div></div>
-    <div class="fact"><div class="l">Notas de crédito</div><div class="v">${eur(cc.creditos)}</div></div>
-    <div class="fact"><div class="l">Pago</div><div class="v ok">${eur(cc.pago)}</div></div>
-    <div class="fact"><div class="l">Saldo</div><div class="v ${cc.saldo > 0 ? 'danger' : ''}">${eur(cc.saldo)}</div></div></div>
-    <div class="card"><div class="row" style="margin-bottom:10px"><button class="primary" id="cc-fr">Novo documento</button><button id="cc-rc">Receber pagamento</button>
-      <div class="spacer"></div><button id="cc-print">Extrato</button></div>
+  // a conta numa frase: o saldo é o único número grande, e só a vermelho quando há dívida
+  el.innerHTML = `<div class="row between cc-topo"><p class="cc-resumo">${cc.movimentos.length ? `<span class="cc-saldo"><span class="muted">${cc.saldo > 0 ? 'Em dívida' : cc.saldo < 0 ? 'Crédito' : 'Saldo'}</span> <b class="num ${cc.saldo > 0 ? 'danger' : cc.saldo < 0 ? 'ok' : ''}">${eur(Math.abs(cc.saldo))}</b></span>
+      <span class="muted">Faturado <span class="num">${eur(cc.faturado)}</span> · pago <span class="num">${eur(cc.pago)}</span>${cc.creditos ? ` · notas de crédito <span class="num">${eur(cc.creditos)}</span>` : ''}</span>` : '<span class="muted">Ainda sem movimentos nesta conta.</span>'}</p>
+    <div class="row"><button id="cc-print">Extrato</button><button id="cc-rc">Receber pagamento</button><button class="primary" id="cc-fr">Novo documento</button></div></div>
+    <div class="card">
     <div class="fichas-sm fichas-linhas">${table(cc.movimentos, [
-      { h: 'Data', cls: 'f-meta f-data', f: m => fmtDate(m.data) }, { h: 'Documento', cls: 'f-quem', f: m => `<a href="#" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
+      { h: 'Data', cls: 'f-meta f-data', f: m => fmtDate(m.data) }, { h: 'Documento', cls: 'f-quem', f: m => `<a href="#" class="cod" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
       { h: 'Descrição', cls: 'f-linha', f: m => esc(m.descricao) + (m.anulado ? ' <span class="badge danger">anulado</span>' : '') },
       { h: 'Débito', cls: 'right f-meta', f: m => m.debito ? '<span class="f-rot">Débito </span>' + eur(m.debito) : '' }, { h: 'Crédito', cls: 'right f-meta', f: m => m.credito ? '<span class="f-rot">Crédito </span>' + eur(m.credito) : '' },
       { h: 'Saldo', cls: 'right bold f-val', f: m => '<span class="f-rot">Saldo </span>' + eur(m.saldo) },
@@ -371,7 +369,7 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
   await load();
 });
 const DOC_COLS = [
-  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>${docMarcas(d)}`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
+  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <span class="cod">${esc(d.numero)}</span>${docMarcas(d)}`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
   { h: 'Cliente', f: d => esc(d.cliente_nome || d.paciente_nome), csv: d => d.cliente_nome || d.paciente_nome },
   { h: 'NIF', f: d => d.legado ? esc(d.paciente_nif) : d.cliente_nif === '999999990' ? '<span class="muted">Consumidor final</span>' : esc(d.cliente_nif), csv: d => d.legado ? d.paciente_nif : d.cliente_nif },
   { h: 'Total', cls: 'right', f: d => eur(d.total), csv: d => String(d.total).replace('.', ',') },
