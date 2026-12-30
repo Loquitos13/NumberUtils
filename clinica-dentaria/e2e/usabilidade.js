@@ -947,13 +947,13 @@ async function main() {
         await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
         assert.match(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'não aparece na lista do modal');
         await pg.keyboard.press('Escape'); await rec.idle();
-        const cab = await pg.locator('#view .card').first().innerText();
+        const cab = await pg.locator('#view .ficha-head').first().innerText();
         assert.ok(cab.includes(nome) && cab.includes('Ortodontia e2e'), `cabeçalho sem "${nome} (Ortodontia e2e)": ${cab.slice(0, 200)}`);
         await pg.click('#pf-medicos'); await pg.waitForSelector('#am-lista');
         await pg.click(`#am-lista [data-ret="${mid}"]`); await rec.idle();
         assert.doesNotMatch(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'Retirar não tirou da lista');
         await pg.keyboard.press('Escape'); await rec.idle();
-        assert.doesNotMatch(await pg.locator('#view .card').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
+        assert.doesNotMatch(await pg.locator('#view .ficha-head').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
         return `${nome} (Ortodontia e2e) atribuído e retirado`;
       });
 

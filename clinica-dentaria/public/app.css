@@ -142,15 +142,16 @@ h1 { font-size: 1.85rem; line-height: 1.15; letter-spacing: -.018em; } h2 { font
 .fact .small { color: var(--muted); }
 /* Início: número ao lado da legenda (uma linha de leitura, não mosaicos); o que está a zero é uma frase */
 .resumo-hoje { align-items: center; }
-.resumo-hoje .fact { display: flex; align-items: center; gap: 10px; padding: 0 24px; }
+.resumo-hoje .fact { display: flex; align-items: center; gap: 2px 10px; padding: 0 24px; min-height: 36px; }
 .resumo-hoje .fact:first-child { padding-left: 0; }
-.resumo-hoje .fact .t { display: flex; flex-direction: column; line-height: 1.3; }
+.resumo-hoje .fact .t { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
 .resumo-hoje .fact .l { color: var(--ink); }
 .fact-nada { margin: 0; padding: 0 0 0 24px; border-left: 1px solid var(--rule); align-self: stretch; display: flex; align-items: center; flex-wrap: wrap; gap: 0 .35em; }
 .fact-nada a { color: inherit; text-decoration-color: rgba(95, 102, 114, .35); }
 @media (max-width: 900px) {
   .resumo-hoje { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
-  .resumo-hoje .fact, .resumo-hoje .fact:first-child { padding: 0; border: 0; }
+  .resumo-hoje .fact, .resumo-hoje .fact:first-child { padding: 0; border: 0; flex-wrap: wrap; }
+  .resumo-hoje .fact .v { font-size: 1.54rem; overflow-wrap: anywhere; }
   .fact-nada { grid-column: 1 / -1; padding: 0; border: 0; display: block; }
 }
 .inicio-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 22px 44px; align-items: start; }
@@ -253,7 +254,7 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--rule); border-b
 .modal .body { padding: 10px 22px 18px; }
 .modal footer { padding: 12px 22px; border-top: 1px solid var(--rule-2); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; border-radius: 0 0 6px 6px; }
 @keyframes fade { from { opacity: 0; } }
-@keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 #toasts { position: fixed; bottom: 16px; right: 16px; z-index: 200; display: flex; flex-direction: column; gap: 6px; }
 .toast { background: var(--ink); color: #fff; padding: 9px 14px; border-radius: var(--r); box-shadow: var(--shadow-pop); max-width: 380px; animation: rise .2s var(--ease-out); }
 .toast.err { background: var(--red); }
