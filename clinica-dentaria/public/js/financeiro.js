@@ -469,6 +469,7 @@ async function verOrcamento(id) {
     } });
     if (o.estado === 'aberto') {
       buttons.push({ label: 'Recusado pelo paciente', onClick: async () => { await POST(`orcamentos/${id}/recusar`); toast('Orçamento recusado'); render(); } });
+      if (o.documento_id) buttons.push(orcAssinarBtn(o)); // o paciente assina a aceitação (consentimentos.js)
       buttons.push({ label: 'Aceite (criar plano)', cls: 'primary', onClick: async () => {
         await POST(`orcamentos/${id}/aceitar`); toast('Orçamento aceite: tratamentos adicionados ao plano'); go(`#/paciente/${o.paciente_id}/tratamentos`);
       } });

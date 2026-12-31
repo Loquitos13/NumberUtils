@@ -46,7 +46,7 @@ async function check(nome, fn) {
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
   '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
-const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'documentos', 'cc', 'proteses', 'anexos', 'contactos'];
 
 async function main() {
   const { base, proc, dataDir } = await startServer();
@@ -1546,6 +1546,59 @@ async function main() {
         await page.evaluate(c => PUT('config', c), antes).catch(() => {});
         smtp.close();
       }
+    });
+    // ---------- documentos para assinar (consentimentos) ----------
+    await check('Documentos: ficha sem RGPD avisa no cabeçalho e leva ao separador; «Em falta» propõe o pedido', async () => {
+      await page.setViewportSize({ width: 1366, height: 768 }); await fecharModais(); await nav('#/paciente/5');
+      await page.waitForSelector('#pf-docs .alert:has-text("Sem consentimento RGPD")', { timeout: 3000 });
+      await page.click('#pf-docs .alert a'); await page.waitForSelector('#dc-novo', { timeout: 3000 });
+      assert.equal(await page.evaluate(() => location.hash), '#/paciente/5/documentos');
+      assert.ok(await page.locator('.docs-falta li', { hasText: 'Consentimento RGPD' }).count(), 'o RGPD devia aparecer em falta');
+      assert.equal(await page.locator('#dc-novo.primary').count(), 1, 'um botão principal no separador');
+      return 'aviso → separador Documentos';
+    });
+    await check('Documentos: pedir assinatura abre um ecrã de página inteira; sem assinatura não grava; assinado fica imutável (1366 e 390 px)', async () => {
+      const det = [];
+      for (const [w, hh, ficha] of [[1366, 768, 5], [390, 844, 6]]) {
+        await page.setViewportSize({ width: w, height: hh }); await fecharModais(); await nav(`#/paciente/${ficha}/documentos`); await page.waitForSelector('#dc-novo');
+        await page.click('#dc-novo'); await page.waitForSelector('.modal select[name=doc]');
+        await page.selectOption('.modal select[name=doc]', await page.evaluate(() => [...document.querySelectorAll('.modal select[name=doc] option')].find(o => /RGPD/.test(o.textContent)).value));
+        await page.click('.modal footer button.primary'); await page.waitForSelector('.assinar-ecra .ass-tela');
+        // o ecrã tapa a aplicação toda: no canto de cima e no de baixo o que se vê é o ecrã de assinatura
+        assert.ok(await page.evaluate(() => [[5, 5], [innerWidth - 5, innerHeight - 5], [innerWidth / 2, 40]].every(([x, y]) => document.elementFromPoint(x, y).closest('.assinar-ecra'))), 'a aplicação não devia ficar à vista');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.assinar-ecra').scrollWidth <= innerWidth), `scroll horizontal a ${w} px`);
+        assert.match(await page.textContent('.assinar-nota'), /Não é uma assinatura eletrónica qualificada/);
+        await page.click('.assinar-acoes button.primary');
+        assert.match(await page.textContent('#as-erro'), /Falta a assinatura/);
+        const c = page.locator('.assinar-ecra .ass-tela'); await c.scrollIntoViewIfNeeded(); const b = await c.boundingBox();
+        await page.mouse.move(b.x + 20, b.y + b.height / 2); await page.mouse.down();
+        for (let i = 1; i <= 20; i++) await page.mouse.move(b.x + 20 + i * (b.width - 40) / 20, b.y + b.height / 2 + Math.sin(i / 2) * b.height / 4);
+        await page.mouse.up();
+        await page.click('.assinar-acoes button.primary'); await page.waitForSelector('.assinar-ecra h1:has-text("Assinado")', { timeout: 4000 });
+        await page.click('.assinar-acoes button.primary'); await page.waitForSelector('.assinar-ecra', { state: 'detached' }); await idle();
+        const d = await page.evaluate(async id => { const r = await GET('consentimentos?paciente_id=' + id), x = r.docs.find(y => y.tipo === 'rgpd' && y.estado === 'assinado'), v = x && await GET('consentimentos/' + x.id); return { rgpd: r.avisos.rgpd_falta, id: x && x.id, integro: v && v.integro, img: v && v.assinatura.length }; }, ficha);
+        assert.ok(d.id && d.integro === true && d.rgpd === false, `devia ficar assinado e o RGPD deixar de faltar: ${JSON.stringify(d)}`);
+        assert.ok(d.img > 500 && d.img < 280e3, `imagem da assinatura com ${d.img} caracteres`);
+        aceita409 = true;
+        const apagar = await page.evaluate(id => fetch('/api/consentimentos/' + id, { method: 'DELETE' }).then(r => r.status), d.id); aceita409 = false;
+        assert.equal(apagar, 409, 'um documento assinado não se apaga');
+        assert.equal(await page.locator('#pf-docs .alert:has-text("Sem consentimento RGPD")').count(), 0, 'o aviso do cabeçalho devia sair');
+        await page.locator('.docs-lista .docs-abrir').first().click(); await page.waitForSelector('.modal .doc-assinaturas img');
+        assert.equal(await page.locator('.modal footer button:has-text("Retirar"), .modal footer button:has-text("Eliminar"), .modal footer button:has-text("Editar")').count(), 0, 'assinado: sem editar nem apagar');
+        await fecharModais(); det.push(`${w} px: ${Math.round(d.img / 1024)} KB`);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return det.join(' · ');
+    });
+    await check('Documentos: os modelos de fábrica estão assinalados «a rever pela clínica» e abrem com os campos e a estrutura da norma', async () => {
+      await fecharModais(); await nav('#/config/documentos'); await page.waitForSelector('#dm-cfg');
+      const n = await page.locator('#cf-body table tbody tr').count(), rever = await page.locator('#cf-body .dm-rever').count();
+      assert.ok(n >= 7 && rever >= 7, `${n} modelos, ${rever} assinalados`);
+      await page.locator('#cf-body table tbody tr', { hasText: 'implante' }).click(); await page.waitForSelector('.modal .dm-texto');
+      const t = await page.inputValue('.modal .dm-texto');
+      for (const parte of ['{paciente}', '{tratamento}', '# Riscos e complicações possíveis', '# Alternativas', '# Declaração do utente']) assert.ok(t.includes(parte), parte);
+      await fecharModais();
+      return `${n} modelos`;
     });
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });

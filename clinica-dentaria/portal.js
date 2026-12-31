@@ -930,7 +930,8 @@ function emailMudadoPelaClinica(pid, user) {
 // ---------- HTTP ----------
 const CAB = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-const ESTATICOS = { '/portal/portal.css': ['portal.css', 'text/css; charset=utf-8'], '/portal/portal.js': ['portal.js', 'text/javascript; charset=utf-8'] };
+const ESTATICOS = { '/portal/portal.css': ['portal.css', 'text/css; charset=utf-8'], '/portal/portal.js': ['portal.js', 'text/javascript; charset=utf-8'],
+  '/portal/docs.js': ['docs.js', 'text/javascript; charset=utf-8'], '/portal/assinatura.js': ['../js/assinatura.js', 'text/javascript; charset=utf-8'] };
 const json = (res, status, corpo, extra = {}) => { res.writeHead(status, { ...CAB, 'Content-Type': 'application/json; charset=utf-8', ...extra }); res.end(JSON.stringify(corpo)); };
 const ficheiro = (res, nome, tipo, extra = {}) => { res.writeHead(200, { ...CAB, 'Cache-Control': 'no-cache', 'Content-Type': tipo, ...extra }); res.end(fs.readFileSync(path.join(PUB, nome))); };
 
@@ -951,7 +952,7 @@ async function rotas(req, res, url) {
   const foto = r0 === 'perfil' && r1 === 'foto';
   // pedidos que alteram dados: só da própria página (Origin e Sec-Fetch-Site), e o corpo é JSON (um formulário de outro site não passa)
   if (!leitura && (!S.origemOk(req) || !['same-origin', undefined].includes(req.headers['sec-fetch-site']))) throw erro(403, 'Origem do pedido não permitida');
-  const body = m === 'POST' && !foto ? await S.readBody(req, res, 20e3) : {};
+  const body = m === 'POST' && !foto ? await S.readBody(req, res, r0 === 'assinar' ? 700e3 : 20e3) : {}; // assinar: o pedido leva a imagem da assinatura
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw erro(400, 'Pedido inválido');
   const G = (cond = true) => leitura && cond, P = (cond = true) => m === 'POST' && cond;
 
@@ -983,6 +984,9 @@ async function rotas(req, res, url) {
       if (id && r2 === 'remarcar' && P()) return remarcar(pid, id, body, req);
       break;
     case 'documentos': if (id && !r2 && G()) return documento(pid, id, res); break;
+    // documentos para assinar (consentimentos.js): só os da pessoa do pedido
+    case 'assinar': return require('./consentimentos').portalRota(m, partes.slice(3), pid, body, s, S.ipDe(req),
+      html => { res.writeHead(200, { ...IMP.CABECALHOS, 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' }); res.end(html); });
     case 'marcar': if (G(!r1)) return marcarInfo(pid); if (P(!r1)) return marcar(pid, body, req); break;
     case 'vagas': if (G(!r1)) return vagasApi(pid, q); break;
     case 'pedido': if (P(!r1)) return pedir(pid, body); break;

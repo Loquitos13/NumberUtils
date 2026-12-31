@@ -945,3 +945,59 @@ td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
 .rc-ficha-tarefas { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding-left: 12px; border-left: 3px solid var(--rule); margin-top: 6px; }
 .rc-ficha-tarefas .rc-tarefas { flex: 1; min-width: 220px; } .rc-ficha-tarefas .rc-tarefas li { padding: 3px 0; border: 0; }
 @media (pointer: coarse) { .rc-saida-b button, .rc-lista button, .rc-lista .btn, .rc-topo-b, #rc-in-nova { min-height: 32px; } }
+/* ===== CONSENTIMENTOS: documentos para assinar (ficha › Documentos, ecrã de assinatura, Configuração) ===== */
+.st-cin { color: var(--muted); } .st-cin::before { background: #9aa1ad; }
+.docs-topo { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 6px; } .docs-topo p { margin: 0; max-width: 62ch; }
+.docs-sec { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 14px; }
+.docs-falta { list-style: none; margin: 0; padding: 0; } .docs-falta li { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--rule-2); min-height: 32px; }
+.docs-falta li:last-child { border-bottom: 0; } .docs-falta .docs-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; } .docs-falta .st { flex: none; }
+.docs-lista { list-style: none; margin: 0; padding: 0; }
+.docs-lista li { display: grid; grid-template-columns: 150px minmax(0, 1fr) minmax(0, 220px) 118px 112px; gap: 2px 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--rule-2); min-height: 36px; }
+.docs-lista li:last-child { border-bottom: 0; } .docs-lista li:hover { background: var(--hover); }
+.docs-abrir { all: unset; cursor: pointer; min-width: 0; overflow-wrap: anywhere; padding: 4px 0; } .docs-abrir .docs-tit { color: var(--navy); font-weight: 500; text-decoration: underline; text-decoration-color: rgba(43, 58, 115, .32); text-underline-offset: 2px; }
+.docs-abrir:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 2px; }
+.docs-quem { min-width: 0; overflow-wrap: anywhere; } .docs-acao { text-align: right; }
+.dm-rever { color: var(--amber); } .dm-texto { font-family: inherit; line-height: 1.5; min-height: 300px; }
+.doc-meta { margin: 0 0 10px; }
+.doc-texto { max-width: 74ch; line-height: 1.55; } .doc-texto h2 { font-size: 1.02rem; margin: 16px 0 4px; } .doc-texto p { margin: 0 0 8px; overflow-wrap: anywhere; } .doc-texto ul { margin: 0 0 8px; padding-left: 20px; } .doc-texto li { margin-bottom: 2px; }
+.doc-assinaturas { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.doc-ass { margin: 0; min-width: 200px; } .doc-ass img { display: block; height: 76px; max-width: 280px; object-fit: contain; object-position: left bottom; border-bottom: 1px solid var(--ink); margin: 2px 0 3px; }
+.doc-rodape { margin: 12px 0 0; overflow-wrap: anywhere; }
+/* caixa de assinatura (assinatura.js) */
+.ass-pad { max-width: 560px; }
+.ass-tela { display: block; width: 100%; height: 170px; background: #fff; border: 1px solid #8a919c; border-radius: var(--r); touch-action: none; cursor: crosshair;
+  background-image: linear-gradient(var(--rule), var(--rule)); background-size: calc(100% - 32px) 1px; background-position: 16px calc(100% - 38px); background-repeat: no-repeat; }
+.ass-tela:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.ass-barra { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; min-height: 32px; } .ass-dica { color: var(--muted); font-size: .92rem; }
+.ass-pad.com-traco .ass-dica { visibility: hidden; }
+.ass-limpar { min-height: 32px; }
+/* ecrã de página inteira para entregar ao paciente: nada da aplicação à vista, texto maior, alvos de toque grandes */
+body.a-assinar { overflow: hidden; }
+.assinar-ecra { position: fixed; inset: 0; z-index: 180; background: var(--paper); overflow: auto; font-size: 16px; line-height: 1.55; -webkit-overflow-scrolling: touch; }
+.assinar-folha { max-width: 760px; margin: 0 auto; background: var(--sheet); min-height: 100%; padding: 14px 28px 36px; border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); }
+.assinar-topo { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 10px; margin-bottom: 18px; border-bottom: 1px solid var(--rule); }
+.assinar-clinica { font-weight: 600; color: var(--navy); min-width: 0; overflow-wrap: anywhere; }
+.assinar-ecra h1 { font-size: 1.5rem; margin: 0 0 6px; outline: none; overflow-wrap: anywhere; } .assinar-sub { color: var(--graphite); margin: 0 0 18px; }
+.assinar-ecra .doc-texto { max-width: none; } .assinar-ecra .doc-texto h2 { font-size: 1.06rem; margin-top: 20px; }
+.assinar-quem { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 16px; margin: 22px 0 14px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.assinar-campo label, .assinar-rot { display: block; font-weight: 600; font-size: .92rem; margin-bottom: 4px; }
+.assinar-campo input { width: 100%; min-height: 44px; font-size: 16px; padding: 8px 10px; }
+.assinar-caixa .ass-tela { height: 200px; } .assinar-caixa .ass-limpar { min-height: 40px; padding: 6px 14px; font-size: 15px; }
+.assinar-nota { color: var(--muted); font-size: .88rem; margin: 10px 0 0; }
+.assinar-erro { color: var(--red-ink); font-weight: 600; border-left: 3px solid var(--red); padding: 4px 0 4px 12px; margin: 16px 0 0; }
+.assinar-acoes { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 20px; } .assinar-acoes button { min-height: 46px; padding: 10px 22px; font-size: 16px; }
+.assinar-topo button { min-height: 36px; }
+.an-form .an-rot { display: block; font-weight: 600; margin: 16px 0 4px; } .an-form textarea { width: 100%; font-size: 16px; min-height: 60px; padding: 8px 10px; }
+.an-sn { border: 0; border-bottom: 1px solid var(--rule-2); margin: 0; padding: 10px 0; min-width: 0; }
+.an-sn legend { padding: 0 0 6px; font-weight: 600; } .an-ops { display: flex; flex-wrap: wrap; gap: 8px; }
+.an-sn label { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 16px; border: 1px solid #8a919c; border-radius: 20px; cursor: pointer; background: #fff; }
+.an-sn input { width: 18px; height: 18px; margin: 0; accent-color: var(--navy); } .an-sn label:has(input:checked) { border-color: var(--navy); background: var(--navy-wash); font-weight: 600; }
+@media (max-width: 700px) {
+  .docs-lista li { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 0; } .docs-lista .docs-abrir { grid-column: 1 / -1; grid-row: 1; padding: 6px 0; }
+  .docs-lista .docs-est { grid-row: 2; } .docs-lista .docs-acao { grid-row: 2; grid-column: 2; } .docs-lista .docs-quem { grid-column: 1 / -1; } .docs-lista .docs-data { grid-column: 1 / -1; }
+  .docs-lista .docs-quem:empty, .docs-lista .docs-acao:empty { display: none; }
+  .docs-topo { flex-direction: column; } .docs-falta li { flex-wrap: wrap; } .docs-falta .docs-txt { flex-basis: calc(100% - 100px); }
+  .assinar-folha { padding: 10px 16px 28px; border: 0; } .assinar-acoes button { flex: 1 1 140px; } .assinar-ecra h1 { font-size: 1.3rem; }
+  .doc-assinaturas { gap: 14px; } .doc-ass { min-width: 0; flex: 1 1 100%; }
+}
+@media print { .assinar-ecra { display: none; } }

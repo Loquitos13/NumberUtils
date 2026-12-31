@@ -131,7 +131,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
     ${alertasHtml(p)}<div id="pf-portal"></div>
     ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
     ${p.anamnese?.atualizado_em ? '' : `<div class="alert">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
-    ${!p.rgpd_consent ? '<div class="alert">Sem consentimento RGPD registado.</div>' : ''}
+    <div id="pf-docs"></div>
     </div>
   </header>
   ${fichaTabs(id, tab, p)}
@@ -145,10 +145,11 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   $('#pf-print').onclick = () => imprimirFicha(p);
   if ($('#pf-foto-rm')) $('#pf-foto-rm').onclick = () => act(async () => { await PUT('t/pacientes/' + p.id, { foto: null }); render(); }, 'Foto removida');
   portalNaFicha(p);
+  docsNaFicha(p); // RGPD em falta e documentos por assinar (consentimentos.js)
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, documentos: tabDocumentos, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -400,7 +401,7 @@ function editTratamento(t, p, onSaved) {
       if (antes) await POST(`cheques/${antes}/atos`, { desligar: [tid] });
       if (novoChq) await POST(`cheques/${novoChq}/atos`, { ligar: [tid] });
     }
-    toast('Tratamento guardado'); onSaved();
+    toast('Tratamento guardado'); onSaved(); avisoConsentimento(p.id, f.servico_id, f.estado);
   } }], onOpen: c => {
     const form = $('form', c.body);
     if (faturado) $$('input, select', form).forEach(x => { if (x.name !== 'notas') x.disabled = true; });

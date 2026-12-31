@@ -114,7 +114,7 @@ function exigirPaciente(u, pid) {
     throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
 }
 // rota/:id → tabela de onde se tira o paciente
-const DONO = { cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const DONO = { consentimentos: 'consent_docs', cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
 const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
 // o único leitor de listas de ids do corpo: quem verifica e quem usa leem o mesmo (um texto "12" não passa a ser os ids 1 e 2)
 const lista = v => Array.isArray(v) ? v : [];
@@ -861,6 +861,8 @@ function origemOk(req) {
 const PORTAL = require('./portal').ligar({ guardarMarcacao, feriadosAno, baseDe, ipDe, origemOk, readBody, TABLES,
   seguro: req => HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') });
 
+const CONSENT = require('./consentimentos').ligar({ orcamentoCompleto, aceitarOrcamento, TABLES });
+
 // envio manual (ecrãs Agenda e Comunicação). canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
 const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.modelo_id ?? 0, canais: body.canais, marcacao_ids: body.marcacao_ids, paciente_ids: body.paciente_ids, enviar: body.enviar, origem: 'manual', user, base });
 
@@ -1340,6 +1342,7 @@ async function api(req, res, url) {
       requireAdmin(user);
       return IMPORTAR.rota(m, r1, r2_, body, user, (texto, cab) => { send(res, 200, texto, cab); });
     case 'rececao': return RECECAO.rota(m, parts, body, user, q); // sala de espera, lista de saída, ontem ficou por fazer, tarefas
+    case 'consentimentos': return CONSENT.rota(m, parts, body, user, q, html => send(res, 200, html, IMP.CABECALHOS)); // documentos para assinar (consentimentos, RGPD, anamnese, orçamento)
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {

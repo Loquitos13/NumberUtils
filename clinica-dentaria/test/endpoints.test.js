@@ -116,6 +116,13 @@ ep('todos', 'GET', 'rececao/resumo'); ep('todos', 'GET', 'rececao/equipa'); ep('
 ep('todos', 'POST', `rececao/marcacoes/${N}/sair`, {}); ep('todos', 'GET', `rececao/saida/${N}`); ep('todos', 'POST', `rececao/saida/${N}/dispensar`, {});
 ep('todos', 'GET', 'rececao/tarefas'); ep('todos', 'POST', 'rececao/tarefas', {}); ep('todos', 'PUT', `rececao/tarefas/${N}`, {}); ep('todos', 'DELETE', `rececao/tarefas/${N}`);
 
+// Documentos para assinar (consentimentos.js): todos pedem, assinam e veem (o médico só os dos seus pacientes); os modelos e a anulação são só do administrador
+ep('todos', 'GET', 'consentimentos'); ep('todos', 'GET', 'consentimentos?paciente_id=1'); ep('todos', 'GET', 'consentimentos/modelos'); ep('todos', 'POST', 'consentimentos', {});
+ep('admin', 'POST', 'consentimentos/modelos', {}); ep('admin', 'PUT', `consentimentos/modelos/${N}`, {}); ep('admin', 'DELETE', `consentimentos/modelos/${N}`);
+ep('todos', 'GET', `consentimentos/${N}`); ep('todos', 'GET', `consentimentos/${N}/html`); ep('todos', 'DELETE', `consentimentos/${N}`);
+for (const a of ['assinar', 'recusar', 'validar']) ep('todos', 'POST', `consentimentos/${N}/${a}`, {});
+ep('admin', 'POST', `consentimentos/${N}/anular`, {});
+
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
   if (perfil === 'nenhuma' || perfil === 'expirada') return 401;
