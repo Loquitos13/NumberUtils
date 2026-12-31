@@ -38,6 +38,7 @@ route('inicio', async (view) => {
         ${(d.pedidos_desmarcacao || []).length ? `<div class="card" id="in-desmarcar"><div class="row between"><h3>Pediram para desmarcar <span class="badge danger n">${d.pedidos_desmarcacao.length}</span></h3><a class="lnk" href="#/listagens/pedidos-desmarcacao">Ver todos</a></div>
           <ul class="od-hist">${d.pedidos_desmarcacao.slice(0, 5).map(x => `<li><span class="grow"><a href="#" data-marc="${x.id}">${esc(x.paciente_nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span><br>
             <span class="muted small">${fmtDT(x.inicio)}${x.motivo ? ' · ' + esc(x.motivo) : ''}</span></span></li>`).join('')}</ul></div>` : ''}
+        ${vagasInicio(d)}
         <div class="card" id="in-cobrar"><div class="row between"><h3>Por cobrar${porCobrar.length ? ` <span class="badge n ${porCobrar.some(x => x.atraso) ? 'danger' : ''}">${porCobrar.length}</span>` : ''}</h3>
           ${porCobrar.length ? `<b class="num danger">${eur(porCobrar.reduce((s, x) => s + x.valor, 0))}</b>` : ''}</div>
           ${porCobrar.length ? `<ul class="od-hist">${porCobrar.slice(0, 6).map(x => `<li><span class="grow"><a href="#/paciente/${x.paciente_id}/tratamentos">${esc(x.paciente_nome)}</a><br>

@@ -1484,18 +1484,18 @@ async function main() {
       await fecharModais();
       return `ensaio: ${n} pessoas`;
     });
-    await check('Vaga → lista de espera: a vaga avisada mostra «Aviso enviado a N» na agenda e diz quem falta responder; Relatórios › Avaliações com média e comentários', async () => {
+    await check('Vaga → lista de espera: a vaga com um pedido mostra «1 pedido por validar» na agenda e abre a fila; Relatórios › Avaliações com média e comentários', async () => {
       const v = await page.evaluate(async () => (await GET(`automacoes/vagas?de=${isoDate()}&ate=${addDays(isoDate(), 14)}`))[0]);
       assert.ok(v && v.n >= 1, 'a demonstração traz uma vaga avisada');
       for (const w of [1366, 390]) {
         await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 }); await nav('#/agenda/' + v.inicio.slice(0, 10)); await page.waitForSelector('.vaga-aviso');
-        assert.equal(await page.textContent('.vaga-aviso'), `Aviso enviado a ${v.n}`);
+        assert.equal(await page.textContent('.vaga-aviso'), '1 pedido por validar', 'a demonstração traz um pedido de vaga por validar');
         const cx = await page.$eval('.vaga-aviso', e => { const r = e.getBoundingClientRect(), c = e.parentElement.getBoundingClientRect(); return { dentro: r.left >= c.left - 1 && r.right <= c.right + 1, alt: r.height }; });
         assert.ok(cx.dentro, 'o aviso cabe na coluna do médico'); if (w < 500) assert.ok(cx.alt >= 32, `alvo de toque: ${cx.alt} px`);
       }
       await page.$eval('.vaga-aviso', e => e.click());
       const m = page.locator('.modal-bg:last-of-type .modal'); await m.waitFor();
-      assert.match(await m.textContent(), /Ainda ninguém aceitou/); await fecharModais();
+      assert.match(await m.textContent(), /Validar vaga[\s\S]*Pediram esta vaga, por ordem de chegada \(1\)[\s\S]*Recusar[\s\S]*Aceitar/); await fecharModais();
       await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
       assert.match(await page.textContent('.au-media'), /Média \d,\d em 5/); assert.ok(await page.locator('td.au-com:not(:empty)').count() >= 1, 'comentários das notas baixas');
@@ -1503,6 +1503,120 @@ async function main() {
       // a página pública não diz se a ligação existiu: resposta igual para qualquer token errado, sem sessão e em português
       const r = await ctx.request.get(base + '/r/vAAAAAAAAAAAAAAAAAAAAAA'); assert.equal(r.status(), 404); assert.match(await r.text(), /já não é válida/);
       return `vaga de ${v.inicio.replace('T', ' ')} avisada a ${v.n}`;
+    });
+    // ---------- ronda 5: valor alterado ao cobrar, avaliações revistas, vagas por validar ----------
+    await check('Cobrar: alterar o valor de uma linha (valor ou desconto) com motivo opcional; acima do preço é recusado junto ao campo; o motivo aparece na ficha; 390 e 1366 px', async () => {
+      await fecharModais(); await nav('#/inicio');
+      const a = await page.evaluate(async () => {
+        const lk = await GET('lookups'), sv = lk.servicos.find(x => x.ativo && x.preco >= 40 && !x.iva), med = lk.medicos.find(m => m.ativo).id;
+        const pac = await POST('t/pacientes', { nome: 'Gaudêncio Valoralterado', data_nasc: '1979-03-09', telemovel: '900000184' });
+        const t = await POST('t/tratamentos', { paciente_id: pac.id, medico_id: med, servico_id: sv.id, descricao: sv.nome, estado: 'realizado', data: isoDate(), preco: 50, iva: 0 });
+        return { pid: pac.id, tid: t.id, data: isoDate() };
+      });
+      for (const w of [390, 1366]) {
+        await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 });
+        await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+        assert.ok(await page.locator(`${modalTopo} [data-ajrow]`).first().isHidden(), 'fechado por omissão: a janela de todos os dias não muda');
+        const bt = page.locator(`${modalTopo} [data-aj]`).first(); await bt.click();
+        if (w < 500) assert.ok((await bt.boundingBox()).height >= 32, 'alvo de toque');
+        await page.locator(`${modalTopo} [data-aj-v]`).first().fill('40');
+        assert.equal(await page.locator(`${modalTopo} [data-aj-d]`).first().inputValue(), '20', 'o desconto acompanha o valor');
+        assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), /A pagar\s+40,00\s€/);
+        await page.locator(`${modalTopo} [data-aj-u]`).first().selectOption('eur'); await page.locator(`${modalTopo} [data-aj-d]`).first().fill('15');
+        assert.equal(await page.locator(`${modalTopo} [data-aj-v]`).first().inputValue(), '35.00', 'desconto em euros');
+        assert.equal(await page.evaluate(() => { const m = document.querySelector('.modal-bg:last-of-type .modal'); return document.documentElement.scrollWidth <= innerWidth && m.getBoundingClientRect().right <= innerWidth + 1; }), true, `sem scroll horizontal a ${w} px`);
+        await fecharModais();
+      }
+      await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+      await page.locator(`${modalTopo} [data-aj]`).first().click();
+      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('60'); await page.locator(`${modalTopo} footer button.primary`).click();
+      assert.match(await page.locator(`${modalTopo} .cb-aj .field-erro`).innerText(), /Não pode passar o preço do ato \(50,00\s€\)/);
+      assert.equal(await page.locator(`${modalTopo} #cb`).count(), 1, 'a janela continua aberta e nada foi emitido');
+      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('40'); await page.locator(`${modalTopo} [data-aj-m]`).first().fill('Desconto familiar');
+      await page.click(`${modalTopo} [data-meio="Numerário"]`);
+      assert.equal(await page.locator(`${modalTopo} #cb-pv-0`).inputValue(), '40.00', 'o meio de pagamento propõe o valor alterado');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      const t = await page.evaluate(id => GET('t/tratamentos/' + id), a.tid);
+      assert.deepEqual([t.preco, t.desconto_pct, t.ajuste_motivo, !!t.documento_id], [50, 20, 'Desconto familiar', true]);
+      assert.equal((await page.evaluate(pid => GET(`pacientes/${pid}/contacorrente`), a.pid)).saldo, 0, 'conta corrente certa');
+      await nav(`#/paciente/${a.pid}/tratamentos`); await page.waitForSelector('.cb-motivo');
+      assert.equal(await page.textContent('.cb-motivo'), 'Valor alterado: Desconto familiar');
+      return 'de 50,00 € para 40,00 € · motivo na ficha';
+    });
+    await check('Cobrar: ato de convenção com repartição oferece «Cobrar só a parte do paciente», que preenche o valor e o motivo (não é automático)', async () => {
+      await fecharModais(); await nav('#/inicio');
+      const a = await page.evaluate(async () => {
+        const lk = await GET('lookups'), med = lk.medicos.find(m => m.ativo).id;
+        for (const e of (await GET('convencoes')).entidades) {
+          const regra = ((await GET('convencoes/' + e.id)).precos || []).find(r => r.paciente_eur > 0 && r.entidade_eur > 0);
+          if (!regra) continue;
+          const pac = await POST('t/pacientes', { nome: 'Florípedes Convencionada', data_nasc: '1968-10-11', telemovel: '900000185', entidade_id: e.id, num_beneficiario: 'E2E-0185' });
+          const sv = lk.servicos.find(x => x.id === regra.servico_id);
+          await POST('t/tratamentos', { paciente_id: pac.id, medico_id: med, servico_id: sv.id, descricao: sv.nome, estado: 'realizado', data: isoDate(), preco: sv.preco, iva: sv.iva, iva_id: sv.iva_id });
+          const c = await GET(`pacientes/${pac.id}/cobranca?data=${isoDate()}`);
+          return { pid: pac.id, data: isoDate(), nome: e.nome, total: c.total, conv: c.linhas[0].conv };
+        }
+        return null;
+      });
+      assert.ok(a && a.conv, 'a demonstração tem uma convenção com repartição');
+      await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+      const eur = v => v.toFixed(2).replace('.', ',');
+      assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(a.total)}\\s€`), 'por omissão cobra-se o valor do ato');
+      const bt = page.locator(`${modalTopo} [data-aj-conv]`);
+      assert.match(await bt.innerText(), new RegExp(`^Cobrar só a parte do paciente \\(${eur(a.conv.paciente)}\\s€\\)$`));
+      await bt.click();
+      assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(a.conv.paciente)}\\s€`));
+      assert.equal(await page.locator(`${modalTopo} [data-aj-m]`).first().inputValue(), `Parte do paciente — ${a.nome}`);
+      await fecharModais();
+      return `${a.nome}: ${eur(a.conv.paciente)} € do paciente de ${eur(a.total)} €`;
+    });
+    await check('Avaliações: todas as notas com estado; o administrador aceita, filtra por estado e regista uma à mão; 390 px sem scroll horizontal', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      const antes = await page.evaluate(() => GET('automacoes/avaliacoes'));
+      assert.ok(antes.por_rever >= 1 && antes.aceites.n >= 1, 'a demonstração traz avaliações por rever e aceites');
+      assert.ok(antes.linhas.some(l => l.nota <= 3) && antes.linhas.some(l => l.nota >= 4), 'aparecem as notas baixas e as altas');
+      assert.match(await page.locator('.au-medias').innerText(), /todas as \d+ respostas[\s\S]*Só as aceites\s+\d,\d[\s\S]*por rever/);
+      await page.locator('#view [data-av][data-para="aceite"]').first().click(); await idle();
+      const depois = await page.evaluate(() => GET('automacoes/avaliacoes'));
+      assert.deepEqual([depois.por_rever, depois.aceites.n], [antes.por_rever - 1, antes.aceites.n + 1]);
+      await page.selectOption('#av-estado', 'por_rever'); await idle();
+      const estados = await page.locator('#view table tbody tr td:nth-child(6) .st').allInnerTexts();
+      assert.ok(estados.length === depois.por_rever && estados.every(e => e === 'Por rever'), `filtro por estado: ${estados.join(', ')}`);
+      await page.selectOption('#av-estado', 'respondidas'); await idle();
+      await page.click('#av-novo'); await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
+      await page.locator(`${modalTopo} [data-pac="paciente_id"]`).fill('Clotilde'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
+      await page.selectOption(`${modalTopo} [name=nota]`, '4'); await page.selectOption(`${modalTopo} [name=origem]`, 'telefone');
+      await page.fill(`${modalTopo} [name=comentario]`, 'Ligou a agradecer a rapidez.');
+      await page.locator(`${modalTopo} footer button.primary`).click(); await idle();
+      const linha = page.locator('#view table tbody tr', { hasText: 'Ligou a agradecer a rapidez.' });
+      assert.match(await linha.innerText(), /Clotilde[\s\S]*Registada por Administrador · telefone[\s\S]*4 · Bem[\s\S]*Aceite/);
+      await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      const baixos = await page.$$eval('#view .au-f select, #view .au-f input, #view [data-av], #av-novo', els => els.filter(e => e.offsetParent && e.getBoundingClientRect().height < 31.5).length);
+      assert.equal(baixos, 0, 'alvos de 32 px');
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return `${depois.respostas + 1} respostas · ${depois.aceites.n + 1} aceites`;
+    });
+    await check('Vagas por validar: o pedido aparece no Início; aceitar cria a marcação Confirmada e o cartão desaparece; 390 px', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/inicio'); await page.waitForSelector('#in-vagas');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      assert.match(await page.locator('#in-vagas h3').innerText(), /^Vagas por validar\s+1$/);
+      const [v] = await page.evaluate(() => GET('automacoes/vagas/pedidos'));
+      const antes = await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10));
+      assert.equal(antes.some(m => m.inicio === v.inicio && m.medico_id === v.medico_id && m.estado_categoria !== 'INATIVAS'), false, 'pedir não marcou nada');
+      await page.click('#in-vagas [data-vaga-validar]'); await page.waitForSelector(`${modalTopo} .au-fila`);
+      assert.ok((await page.locator(`${modalTopo} [data-recusar]`).first().boundingBox()).height >= 31.5, 'alvo de toque');
+      assert.equal(await page.evaluate(() => document.querySelector('.modal-bg:last-of-type .modal').getBoundingClientRect().right <= innerWidth + 1), true, 'a janela cabe a 390 px');
+      await toasts();
+      await page.locator(`${modalTopo} footer button.primary`).click(); await idle(); await idle();
+      assert.ok((await toasts()).some(t => /^Consulta marcada para /.test(t.t) && !t.err), 'confirmação');
+      const marc = (await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10))).filter(m => m.inicio === v.inicio && m.medico_id === v.medico_id);
+      assert.deepEqual(marc.map(m => [m.paciente_id, m.estado_nome]), [[v.pedidos[0].paciente_id, 'Confirmada']]);
+      assert.equal(await page.locator('#in-vagas').count(), 0, 'sem pedidos, o cartão não aparece');
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return `${v.pedidos[0].nome} → ${v.inicio.replace('T', ' ')}`;
     });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';

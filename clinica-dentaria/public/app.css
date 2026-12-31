@@ -1178,3 +1178,28 @@ table.perio-q input.perio-num { width: 100%; max-width: 44px; min-height: 36px; 
   .perio-leg-pc { display: none; } .perio-topo .field { flex: 1 1 44%; min-width: 0; } .perio-topo .spacer { display: none; } .perio-topo #pe-save { flex: 1 1 100%; }
 }
 @media print { .perio-doc table.perio-t { min-width: 0; font-size: 7pt; } .perio-doc table.perio-t th:first-child { width: 84px; } .perio-doc svg.perio-graf { height: 70px; } }
+
+/* ===== Ronda 5: valor alterado ao cobrar, avaliações revistas, pedidos de vaga por validar ===== */
+.cb-ops { white-space: nowrap; } .cb-ops button { margin-left: 8px; }
+.cb-aj { gap: 6px 8px; align-items: center; }
+.cb-aj input[type=number] { width: 104px; } .cb-aj [data-aj-d] { width: 84px; }
+.cb-aj .field { flex: 1 1 200px; min-width: 160px; }
+.cb-aj .field-erro { flex: 1 1 100%; }
+.cb-aj-conv { margin-top: 6px; } .cb-aj-nota { margin-top: 4px; }
+.cb-motivo { white-space: normal; max-width: 22em; margin-left: auto; }
+.vaga-aviso.tem-pedidos { border-style: solid; background: var(--red-wash); font-weight: 600; }
+.au-fila li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--rule-2); } .au-fila li:last-child { border-bottom: 0; }
+.au-fila .grow { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.au-medias { display: flex; flex-wrap: wrap; gap: 4px 36px; align-items: baseline; }
+.au-media2 b { font-size: 1.35rem; }
+.au-dist-h { display: grid; grid-template-columns: 1.2em 1fr auto; gap: 8px; }
+.au-dist > div { grid-template-columns: 1.2em 1fr 4.2em; }
+.au-filtros { gap: 6px 14px; margin: 12px 0 6px; align-items: center; }
+.au-f { display: inline-flex; align-items: center; gap: 6px; margin: 0; } .au-f select, .au-f input { width: auto; }
+.au-pag { gap: 12px; margin: 10px 0 0; align-items: center; }
+@media (max-width: 700px) {
+  .au-f { flex: 1 1 46%; min-width: 0; } .au-f select, .au-f input { min-height: 32px; flex: 1 1 auto; min-width: 0; width: 100%; } .cb-aj input[type=number] { width: 96px; }
+  #av-novo, #view [data-av], #view .au-pag button, .au-fila button, #in-vagas button, td.f-acoes details.mais > summary.sm { min-height: 32px; }
+  .cb-ops { white-space: normal; } .cb-ops button { display: block; margin: 6px 0 0; min-height: 32px; }
+  .cb-aj-td > * { max-width: calc(100vw - 76px); } .cb-aj .field { flex: 1 1 100%; } .cb-aj button { min-height: 32px; white-space: normal; text-align: left; }
+}

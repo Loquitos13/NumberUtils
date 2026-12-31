@@ -305,6 +305,14 @@ test('automações (lista de espera, avaliações, chamadas de retorno): o médi
     assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
   assert.equal((await pedido('POST', 'automacoes/vaga', { ck: ck.medA, corpo: { medico_id: MA, inicio: '2031-06-02T10:00', fim: '2031-06-02T10:30' } })).status, 403);
   assert.equal((await pedido('GET', 'automacoes/avaliacoes', { ck: ck.rececao })).status, 200);
+  // validar pedidos de vaga: só receção e administrador; aceitar e registar avaliações: só o administrador
+  for (const quem of ['medA', 'medB', 'assistente']) {
+    assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck[quem] })).status, 403, quem);
+    for (const url of ['automacoes/vaga-aceitar/1', 'automacoes/vaga-recusar/1', 'automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck[quem], corpo: {} })).status, 403, `${quem} ${url}`);
+    assert.deepEqual((await pedido('GET', 'dashboard', { ck: ck[quem] })).json.vagas_por_validar, [], `${quem}: o Início não mostra pedidos de vaga`);
+  }
+  assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck.rececao })).status, 200);
+  for (const url of ['automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck.rececao, corpo: { estado: 'aceite' } })).status, 403, `receção ${url}`);
 });
 
 // ---------- atribuir / retirar ----------

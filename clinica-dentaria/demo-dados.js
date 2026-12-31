@@ -460,4 +460,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
   require('./demo-clinico')({ run, all }); // registo clínico: implantes com lote, periodontogramas, imagens, alternativas
   // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
   run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
+  // ronda 5: uma das pessoas avisadas da vaga já a pediu (Início › Vagas por validar) e o administrador já aceitou algumas avaliações
+  run("UPDATE vaga_convites SET pedido_estado='pendente', pedido_ordem=1, pedido_em=? WHERE id=(SELECT MIN(id) FROM vaga_convites)", `${data(0)}T09:40`);
+  run("UPDATE avaliacoes SET estado='aceite', revisto_por=1, revisto_em=? WHERE nota IS NOT NULL AND id % 3 <> 0", `${data(0)}T08:50`);
 };
