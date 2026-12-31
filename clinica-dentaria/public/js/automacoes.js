@@ -221,8 +221,8 @@ async function vagaValidar(avisoId) {
     <h3 class="au-h">Lista de espera de ${esc(v.medico_nome || 'este médico')} (${v.espera.length})</h3>
     ${v.espera.length ? `<ul class="au-quem au-fila" id="au-espera">${v.espera.map(esperaLi).join('')}</ul>` : '<p class="empty" style="padding:4px 0">Mais ninguém à espera deste médico.</p>'}
     <p class="small muted" style="margin:10px 0 0">${v.ocupada ? '«Voltar para pendente» apaga a consulta marcada (se ninguém lhe mexeu), reabre a vaga e devolve os pedidos fechados à fila; o paciente recebe uma mensagem a dizer que a clínica volta a contactar.'
-      : 'Aceitar ou dar a vaga cria a marcação, já confirmada, e avisa o paciente por SMS/e-mail; os outros pedidos são fechados com uma mensagem a dizer que a vaga foi ocupada. Recusar avisa o paciente e passa ao seguinte.'}</p>`,
-  buttons: [{ label: 'Fechar' }, ...(livre ? [{ label: 'Avisar mais pessoas', onClick: () => { avisarVaga({ medico_id: v.medico_id, inicio: v.inicio, fim: v.fim }); } }] : []),
+      : 'Aceitar ou dar a vaga cria a marcação, já confirmada, e avisa o paciente por SMS/e-mail; os outros pedidos são fechados com uma mensagem a dizer que a vaga foi ocupada. Recusar avisa o paciente e passa ao seguinte. «Deixar pendente» não decide nada nem avisa ninguém: o pedido continua na fila.'}</p>`,
+  buttons: [pend.length ? { label: 'Deixar pendente', onClick: () => { toast(`${pl(pend.length, 'pedido fica', 'pedidos ficam')} por validar: continua em «Vagas por validar»`); } } : { label: 'Fechar' }, ...(livre ? [{ label: 'Avisar mais pessoas', onClick: () => { avisarVaga({ medico_id: v.medico_id, inicio: v.inicio, fim: v.fim }); } }] : []),
     ...(livre && primeiro ? [{ label: `Aceitar ${primeiro.nome.split(' ')[0]}`, cls: 'primary', onClick: c => aceitar(c, primeiro) }] : [])],
   onOpen: c => {
     const de = (sel, lista, k, fn) => $$(`[data-${sel}]`, c.body).forEach(b => b.onclick = () => act(() => fn(c, lista.find(x => x[k] === Number(b.dataset[sel])), b)));

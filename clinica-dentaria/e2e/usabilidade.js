@@ -1750,6 +1750,10 @@ async function main() {
       assert.equal((await naHora()).length, 0, 'a consulta foi desfeita');
       assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${antes + 1}$`));
       assert.ok(await page.locator(`${modalTopo} [data-atribuir]`).count() >= 2, 'a lista de espera do médico está no mesmo modal, com «Dar a vaga»');
+      // deixar pendente antes de decidir: fecha sem aceitar nem recusar e o pedido continua por validar
+      await toasts(); await page.locator(`${modalTopo} footer button`, { hasText: 'Deixar pendente' }).click(); await esperaToast(/fica por validar/, 5000);
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${antes + 1}$`)); assert.equal((await naHora()).length, 0);
+      await page.click(`#in-vagas [data-vaga-validar="${dec.aviso_id}"]`); await page.waitForSelector(`${modalTopo} #au-fila li.au-seg`);
       // recusar sem sair da janela: o motivo escreve-se na própria linha
       await page.click(`${modalTopo} [data-recusar]`);
       const mot = page.locator(`${modalTopo} .au-rec input`); await mot.waitFor(); assert.equal(await cabe(), true, 'recusa em linha cabe a 390 px');
