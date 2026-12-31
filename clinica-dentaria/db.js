@@ -507,6 +507,12 @@ const MIGRACOES = [
   'ALTER TABLE avaliacoes ALTER COLUMN marcacao_id DROP NOT NULL',
   // «Quero esta vaga» passa a ser um pedido que a receção valida: pedido_estado NULL (só convidado), 'pendente', 'aceite', 'recusado', 'fechado' (a vaga foi para outra pessoa)
   ...['pedido_estado TEXT', 'pedido_em TEXT', 'pedido_ordem INTEGER', 'decidido_por INTEGER', 'decidido_em TEXT', 'recusa_motivo TEXT'].map(c => 'ALTER TABLE vaga_convites ADD COLUMN ' + c),
+  // vaga: «voltar para pendente» (quem e quando) e vaga atribuída pela receção a alguém da lista de espera sem pedido (direto; sem aviso enviado, enviado_em fica NULL);
+  // decisao_avisada: a mensagem da decisão chegou a sair (só então se avisa de que a decisão foi desfeita)
+  ...['direto INTEGER DEFAULT 0', 'decisao_avisada INTEGER', 'reaberto_por INTEGER', 'reaberto_em TEXT'].map(c => 'ALTER TABLE vaga_convites ADD COLUMN ' + c),
+  'ALTER TABLE vaga_convites ALTER COLUMN enviado_em DROP NOT NULL',
+  // cobrar acima do preço do ato (cobranca.js): o preço do ato sobe nesse momento e o que tinha fica aqui, para a auditoria
+  'ALTER TABLE tratamentos ADD COLUMN preco_original DOUBLE PRECISION',
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],

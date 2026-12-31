@@ -605,10 +605,10 @@ test('ao cobrar pode alterar-se o valor de uma linha (com motivo opcional): entr
   assert.equal((await ok('GET', `t/tratamentos/${ts[0]}`)).desconto_pct, 20);
 });
 
-test('valor personalizado: negativo, zero, acima do preço ou sem número → 400 com mensagem clara, e nada fica gravado', async () => {
+test('valor personalizado: negativo, zero, absurdo ou sem número → 400 com mensagem clara, e nada fica gravado', async () => {
   const { mid, ts } = await consulta({ precos: [50] });
   const tenta = async (valor, quem) => cobrar(mid, { linhas: [{ tratamento_id: ts[0], valor, motivo: 'x' }], pagamentos: [] }, quem);
-  for (const [valor, re] of [[-5, /não pode ser negativo/], [0, /Oferta/], [50.01, /não pode passar o preço do ato \(50,00 €\)/], ['abc', /Valor a cobrar inválido/], [1e9, /não pode passar o preço/]]) {
+  for (const [valor, re] of [[-5, /não pode ser negativo/], [0, /Oferta/], ['abc', /Valor a cobrar inválido/], [1e9, /Valor a cobrar inválido/]]) {
     const r = await tenta(valor);
     assert.equal(r.status, 400, `${valor}: ${JSON.stringify(r.body)}`); assert.match(r.body.erro, re);
   }
@@ -672,4 +672,102 @@ test('valor personalizado com entidade: desconto da entidade respeitado; conven�
   assert.equal(rb2.documentos[0].total, 50);
   const tb2 = await ok('GET', `t/tratamentos/${b.ts[0]}`);
   assert.deepEqual([tb2.desconto_pct, tb2.ajuste_motivo], [0, null]);
+});
+
+// ---------- cobrar acima do preço do ato; juntar e tirar tratamentos da mesma cobrança ----------
+test('cobrar ACIMA do preço do ato: o preço do ato sobe (o de tabela fica guardado); documento, conta corrente, ficha e auditoria batem certo; mais do dobro pede confirmação', async () => {
+  const { mid, pid, ts } = await consulta({ precos: [50, 30] });
+  const r = await ok('POST', `consultas/${mid}/cobrar`, { linhas: [{ tratamento_id: ts[0], valor: 60, motivo: 'Material especial' }, { tratamento_id: ts[1] }], pagamentos: [{ mecanismo: 'NU', valor: 90 }] });
+  assert.equal(r.estado, 'cobrada');
+  const doc = r.documentos[0];
+  assert.equal(doc.total, 90);
+  assert.deepEqual(doc.linhas.map(l => [l.preco, l.desconto_pct, l.total]), [[60, 0, 60], [30, 0, 30]]);
+  assert.deepEqual(doc.pagamentos.map(p => p.valor), [90]);
+  assert.equal(await saldo(pid), 0);
+  const t = await ok('GET', `t/tratamentos/${ts[0]}`);
+  assert.deepEqual([t.preco, t.desconto_pct, t.preco_original, t.ajuste_motivo], [60, 0, 50, 'Material especial']);
+  const log = (await ok('GET', 'logs')).find(l => l.acao === 'cobrança: valor alterado' && l.detalhe.includes(`ato=${ts[0]} `));
+  assert.match(log.detalhe, /de 50,00 € para 60,00 € \(acima do preço de tabela, 50,00 €\) motivo=Material especial/);
+  assert.deepEqual((await comissoes(pid)).map(x => x[1]).sort(), [30, 60], 'as estatísticas leem o valor cobrado');
+  // anulada a fatura, o ato volta a por cobrar pelo valor que tinha; a janela continua a saber o preço de tabela e pode voltar-se a ele
+  await ok('POST', `documentos/${doc.id}/anular`, { motivo: 'engano' });
+  const v = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.deepEqual(v.linhas.map(l => [l.total, l.maximo]), [[60, 50], [30, 30]]);
+  const r2_ = await ok('POST', `consultas/${mid}/cobrar`, { linhas: [{ tratamento_id: ts[0], valor: 45 }, { tratamento_id: ts[1] }], pagamentos: [{ mecanismo: 'NU', valor: 75 }] });
+  assert.deepEqual(r2_.documentos[0].linhas.map(l => [l.preco, l.desconto_pct, l.total]), [[50, 10, 45], [30, 0, 30]]);
+  const t2 = await ok('GET', `t/tratamentos/${ts[0]}`);
+  assert.deepEqual([t2.preco, t2.desconto_pct, t2.preco_original], [50, 10, null]);
+  // mais do dobro: 409 valor_acima sem confirmação (nada gravado); com confirmação passa
+  const b = await consulta({ precos: [40] });
+  const semConf = await cobrar(b.mid, { linhas: [{ tratamento_id: b.ts[0], valor: 80.01 }], pagamentos: [{ mecanismo: 'NU', valor: 80.01 }] });
+  assert.equal(semConf.status, 409); assert.equal(semConf.body.codigo, 'valor_acima'); assert.match(semConf.body.erro, /mais do dobro do preço de tabela \(40,00 €\)/);
+  assert.deepEqual([(await ok('GET', `t/tratamentos/${b.ts[0]}`)).preco, await estado(b.mid)], [40, 'por_cobrar']);
+  assert.equal((await ok('POST', `consultas/${b.mid}/cobrar`, { linhas: [{ tratamento_id: b.ts[0], valor: 80 }], pagamentos: [{ mecanismo: 'NU', valor: 80 }] })).documentos[0].total, 80, 'o dobro exato não pede confirmação');
+  const c = await consulta({ precos: [40] });
+  const comConf = await ok('POST', `consultas/${c.mid}/cobrar`, { linhas: [{ tratamento_id: c.ts[0], valor: 100 }], confirmar_acima: true, pagamentos: [{ mecanismo: 'NU', valor: 100 }] });
+  assert.equal(comConf.documentos[0].total, 100); assert.equal(await saldo(c.pid), 0);
+  // com IVA: o valor escrito é o que o paciente paga; o preço do ato fica com a base
+  const d = await consulta({});
+  const td = (await ok('POST', 't/tratamentos', { paciente_id: d.pid, medico_id: MED, servico_id: SV23, descricao: 'Branqueamento', preco: 100, iva: 23, estado: 'realizado', data: HOJE, marcacao_id: d.mid })).id;
+  const rd = await ok('POST', `consultas/${d.mid}/cobrar`, { linhas: [{ tratamento_id: td, valor: 147.6 }], pagamentos: [{ mecanismo: 'MB', valor: 147.6 }] });
+  assert.deepEqual([rd.documentos[0].total, rd.documentos[0].linhas[0].preco], [147.6, 120]); assert.equal(await saldo(d.pid), 0);
+  assert.deepEqual((({ preco, preco_original }) => [preco, preco_original])(await ok('GET', `t/tratamentos/${td}`)), [120, 100]);
+  // pagamento parcial de um valor acima: a dívida é sobre o valor cobrado
+  const e = await consulta({ precos: [50] });
+  const re = await ok('POST', `consultas/${e.mid}/cobrar`, { linhas: [{ tratamento_id: e.ts[0], valor: 70 }], pagamentos: [{ mecanismo: 'NU', valor: 20 }], parcial: true });
+  assert.deepEqual(re.documentos.map(x => [x.tipo, x.total]), [['FT', 70], ['RG', 20]]); assert.equal(await saldo(e.pid), 50);
+  // com desconto ou comparticipação da entidade não se cobra acima (o preço mexia na parte da entidade): mensagem clara
+  const ent = (await ok('POST', 't/entidades', { nome: 'Seguro Acima', desconto_pct: 10, ativo: 1 })).id;
+  const f = await consulta({ precos: [50], entidade_id: ent });
+  const nao = await cobrar(f.mid, { linhas: [{ tratamento_id: f.ts[0], valor: 60 }], pagamentos: [] });
+  assert.equal(nao.status, 400); assert.match(nao.body.erro, /desconto de Seguro Acima.*acima do preço de tabela/);
+});
+
+test('a mesma cobrança junta atos de outros dias e tratamentos novos, e deixa linhas de fora (ficam por cobrar); o documento sai com todas as linhas', async () => {
+  const { mid, pid, ts } = await consulta({ precos: [50, 30] });
+  const ontem = iso(new Date(Date.now() - 864e5));
+  const antigo = (await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Ato de ontem', preco: 25, iva: 0, estado: 'realizado', data: ontem })).id;
+  const v = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.deepEqual(v.outros.map(l => [l.tratamento_id, l.total, l.data]), [[antigo, 25, ontem]]);
+  // a linha de um tratamento novo, com o preço que o servidor vai usar (ainda não existe ato nenhum)
+  const { linha } = await ok('GET', `pacientes/${pid}/cobranca?servico_id=${SV}&dente=36&medico_id=${MED2}`);
+  assert.deepEqual([linha.descricao, linha.total, linha.maximo, linha.dente, linha.medico_nome, linha.tratamento_id], ['Consulta de avaliação', 40, 40, '36', 'Dr. Beta', null]);
+  assert.equal((await ok('GET', `pacientes/${pid}/tratamentos`)).length, 3);
+  assert.equal((await api('GET', `pacientes/${pid}/cobranca?servico_id=999999`)).status, 400);
+  assert.equal((await api('GET', `pacientes/999999/cobranca?servico_id=${SV}`)).status, 404);
+  assert.equal((await api('GET', `pacientes/${pid}/cobranca?servico_id=${SV}&dente=${'1'.repeat(21)}`)).status, 400);
+  // cobra-se o 1.º ato da consulta (o 2.º fica de fora), o de ontem, um tratamento novo com dente e outro médico e outro novo acima da tabela
+  const r = await ok('POST', `consultas/${mid}/cobrar`, { linhas: [{ tratamento_id: ts[0] }, { tratamento_id: antigo }, { novo: true, servico_id: SV, dente: '36', medico_id: MED2 },
+    { novo: true, servico_id: SV23, valor: 130, motivo: 'Kit de manutenção' }], pagamentos: [{ mecanismo: 'NU', valor: 245 }] });
+  const doc = r.documentos[0];
+  assert.equal(r.estado, 'por_cobrar', 'a consulta continua com um ato por cobrar');
+  assert.deepEqual(doc.linhas.map(l => [l.descricao, l.dente || null, l.total]), [['Ato 50', null, 50], ['Ato de ontem', null, 25], ['Consulta de avaliação', '36', 40], ['Branqueamento', null, 130]]);
+  assert.equal(doc.total, 245); assert.deepEqual(doc.pagamentos.map(p => p.valor), [245]);
+  assert.equal(await saldo(pid), 0);
+  const atos = await ok('GET', `pacientes/${pid}/tratamentos`);
+  assert.equal(atos.length, 5);
+  const novo36 = atos.find(t => t.dente === '36'), novoKit = atos.find(t => t.descricao === 'Branqueamento');
+  assert.deepEqual([novo36.estado, novo36.medico_id, novo36.marcacao_id, novo36.data, novo36.preco, novo36.documento_id], ['realizado', MED2, mid, HOJE, 40, doc.id]);
+  assert.deepEqual([novoKit.medico_id, novoKit.preco_original, novoKit.ajuste_motivo, novoKit.documento_id], [MED, 100, 'Kit de manutenção', doc.id]);
+  assert.equal(atos.find(t => t.id === ts[1]).documento_id, null, 'a linha tirada da cobrança não foi apagada: fica por cobrar');
+  // o que ficou de fora cobra-se depois, sozinho
+  const v2 = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.deepEqual([v2.linhas.map(l => l.tratamento_id), v2.total, v2.outros.length], [[ts[1]], 30, 0]);
+  const r2_ = await ok('POST', `consultas/${mid}/cobrar`, { pagamentos: [{ mecanismo: 'NU', valor: 30 }] });
+  assert.equal(r2_.estado, 'cobrada'); assert.equal(await saldo(pid), 0);
+  // um pedido com um tratamento inválido não cria nada
+  const x = await consulta({ precos: [10] });
+  const mau = await cobrar(x.mid, { linhas: [{ tratamento_id: x.ts[0] }, { novo: true, servico_id: 999999 }], pagamentos: [{ mecanismo: 'NU', valor: 10 }] });
+  assert.equal(mau.status, 400); assert.match(mau.body.erro, /Tratamento inválido/);
+  assert.equal((await ok('GET', `pacientes/${x.pid}/tratamentos`)).length, 1); assert.equal(await estado(x.mid), 'por_cobrar');
+  // atos da ficha (sem marcação): também se junta um tratamento novo, que fica nesse dia e sem marcação
+  const y = (await ok('POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Sem Marcação Junta' })).id;
+  const ty = (await ok('POST', 't/tratamentos', { paciente_id: y, medico_id: MED, servico_id: SV, descricao: 'Ato da ficha', preco: 20, iva: 0, estado: 'realizado', data: HOJE })).id;
+  const ry = await ok('POST', `pacientes/${y}/cobrar?data=${HOJE}`, { linhas: [{ tratamento_id: ty }, { novo: true, servico_id: SV }], pagamentos: [{ mecanismo: 'NU', valor: 60 }] });
+  assert.equal(ry.documentos[0].total, 60); assert.equal(ry.documentos[0].linhas.length, 2);
+  const ny = (await ok('GET', `pacientes/${y}/tratamentos`)).find(t => t.id !== ty);
+  assert.deepEqual([ny.marcacao_id, ny.data, ny.medico_id, !!ny.documento_id], [null, HOJE, MED, true]);
+  // o médico de outro paciente não acrescenta tratamentos nem vê o preço
+  assert.equal((await api('GET', `pacientes/${pid}/cobranca?servico_id=${SV}`, null, 'medB')).status, 403);
+  assert.equal((await api('POST', `consultas/${mid}/cobrar`, { linhas: [{ novo: true, servico_id: SV }], pagamentos: [] }, 'medB')).status, 403);
 });

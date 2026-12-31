@@ -66,26 +66,42 @@ function linhaDe(t) {
     preco: t.preco > 0 ? t.preco : t.sv_preco || 0, iva: doServico ? t.sv_iva : t.iva, iva_id: doServico ? t.sv_iva_id : t.iva_id },
   t.desconto_pct > 0 ? t.desconto_pct : t.ent_desc || 0, t.ent_comp),
   oferta_motivo: t.oferta_motivo || null, oferta_chave: o?.chave || null, oferta_texto: o?.texto || null, data: t.data, ajuste_motivo: t.ajuste_motivo || null,
+  preco_original: t.preco_original > 0 ? t.preco_original : null, // o preço de tabela de um ato que foi cobrado acima dele
   // ato de convenção com repartição (convencoes.js): o que cabe a cada parte, para a janela oferecer "cobrar só a parte do paciente"
   conv: t.conv_entidade_id && t.parte_paciente != null ? { paciente: t.parte_paciente, entidade: t.parte_entidade || 0, nome: t.conv_nome } : null };
 }
 // ---------- valor personalizado ao cobrar ----------
-// Quem cobra pode escrever o valor final de uma linha ({ valor, motivo? } no pedido), entre 0 e o preço do ato. O valor entra pelo mecanismo de
-// sempre, o desconto do ato (tratamentos.desconto_pct): documento, conta corrente e estatísticas fazem as contas como já faziam. O motivo é
-// opcional, fica no ato (ajuste_motivo) e no registo de auditoria, e não vai para o documento fiscal.
-const baseDe = l => ({ descricao: l.descricao, dente: l.dente, servico_id: l.servico_id, tratamento_id: l.tratamento_id, qtd: 1, preco: l.preco, iva: l.iva, iva_id: l.iva_id });
-const maximoDe = (l, comp) => linhaRepartida(baseDe(l), 0, comp).total; // o preço do ato sem desconto nenhum (com comparticipação, a parte do paciente)
-function ajustar(l, ped, pac) {
+// Quem cobra pode escrever o valor final de uma linha ({ valor, motivo? } no pedido). Até ao preço do ato, o valor entra pelo mecanismo de
+// sempre, o desconto do ato (tratamentos.desconto_pct): documento, conta corrente e estatísticas fazem as contas como já faziam. ACIMA do preço
+// do ato não há desconto que o dê: o preço do ato sobe nesse momento (sem desconto) e o preço que tinha fica em tratamentos.preco_original, para
+// a auditoria e para se poder voltar a ele; tudo o resto lê o preço do ato, por isso continua certo. Mais do dobro pede confirmação expressa
+// ({ confirmar_acima: true }). O motivo é opcional, fica no ato (ajuste_motivo) e no registo de auditoria, e não vai para o documento fiscal.
+const tabelaDe = l => l.preco_original > 0 ? l.preco_original : l.preco; // o preço de tabela do ato (o que tinha antes de ser cobrado acima)
+const baseDe = l => ({ descricao: l.descricao, dente: l.dente, servico_id: l.servico_id, tratamento_id: l.tratamento_id, qtd: 1, preco: tabelaDe(l), iva: l.iva, iva_id: l.iva_id });
+const maximoDe = (l, comp) => linhaRepartida(baseDe(l), 0, comp).total; // o preço de tabela sem desconto nenhum (com comparticipação, a parte do paciente)
+function acimaDaTabela(l, v, max, pac, motivo, confirmado) {
+  const ficha = 'altere o preço do ato na ficha do paciente';
+  if (Number(pac.entidade_comparticipacao) > 0) throw erro(400, `"${l.descricao}" tem comparticipação de ${pac.entidade_nome}: para cobrar acima do preço de tabela (${dec(max)} €), ${ficha}.`);
+  if (pac.entidade_desconto > 0) throw erro(400, `"${l.descricao}" tem o desconto de ${pac.entidade_nome} (${String(pac.entidade_desconto).replace('.', ',')} %): para cobrar acima do preço de tabela, retire a entidade ou ${ficha}.`);
+  if (max > 0 && v > 2 * max && !confirmado) throw erro(409, `Vai cobrar ${dec(v)} € por "${l.descricao}": é mais do dobro do preço de tabela (${dec(max)} €). Confirme o valor para emitir.`, 'valor_acima');
+  // o preço novo (sem IVA) é a base, ao cêntimo, cujo total com IVA dá o valor escrito; há valores que nenhuma base dá
+  const alvo = r2(v / (1 + (Number(l.iva) || 0) / 100));
+  let nl;
+  for (const d of [0, -0.01, 0.01, -0.02, 0.02]) { nl = S.linhaFiscal({ ...baseDe(l), preco: r2(alvo + d), desconto_pct: 0 }); if (nl.total === v) break; }
+  if (nl.total !== v) throw erro(400, `Com IVA a ${String(l.iva).replace('.', ',')} % não há preço que dê exatamente ${dec(v)} € em "${l.descricao}": o valor possível mais próximo é ${dec(nl.total)} €.`);
+  return { ...l, ...nl, preco_original: tabelaDe(l), ajuste: { de: l.total, para: v, pct: 0, preco: nl.preco, preco_original: tabelaDe(l), tabela: max, motivo: motivo === undefined ? null : motivo } };
+}
+function ajustar(l, ped, pac, confirmado) {
   const motivo = ped.motivo == null ? undefined : String(ped.motivo).replace(/\s+/g, ' ').trim().slice(0, 120) || null;
   if (ped.valor == null || ped.valor === '') return motivo === undefined ? l : { ...l, ajuste: { motivo } };
   const n = typeof ped.valor === 'string' ? Number(ped.valor.replace(',', '.')) : ped.valor;
-  if (typeof n !== 'number' || !Number.isFinite(n)) throw erro(400, `Valor a cobrar inválido em "${l.descricao}": escreva um número, por exemplo 35,00`);
+  if (typeof n !== 'number' || !Number.isFinite(n) || n >= 1e6) throw erro(400, `Valor a cobrar inválido em "${l.descricao}": escreva um número, por exemplo 35,00`);
   const v = r2(n), comp = pac.entidade_comparticipacao;
   if (v < 0) throw erro(400, `O valor a cobrar em "${l.descricao}" não pode ser negativo.`);
   if (v === l.total) return motivo === undefined ? l : { ...l, ajuste: { motivo } };
   if (v === 0) throw erro(400, `Para não cobrar nada por "${l.descricao}", marque o ato como Oferta (com o motivo).`);
   const max = maximoDe(l, comp);
-  if (v > max) throw erro(400, `O valor a cobrar em "${l.descricao}" não pode passar o preço do ato (${dec(max)} €). Para cobrar mais, altere o preço do ato na ficha do paciente.`);
+  if (v > max) return acimaDaTabela(l, v, max, pac, motivo, confirmado);
   // a percentagem com 2 casas quando dá o valor ao cêntimo; senão a exata
   const exata = (1 - v / max) * 100;
   let nl, pct;
@@ -93,7 +109,8 @@ function ajustar(l, ped, pac) {
   if (nl.total !== v) throw erro(400, `Não há desconto que dê exatamente ${dec(v)} € em "${l.descricao}": o valor possível mais próximo é ${dec(nl.total)} €.`);
   // sem desconto no ato, a conta volta a usar o da entidade do paciente: o preço inteiro pede que se tire esse desconto na ficha
   if (!(pct > 0) && pac.entidade_desconto > 0) throw erro(400, `"${l.descricao}" tem o desconto de ${pac.entidade_nome} (${String(pac.entidade_desconto).replace('.', ',')} %): para cobrar o preço inteiro, retire a entidade ou altere o ato na ficha do paciente.`);
-  return { ...l, ...nl, ajuste: { de: l.total, para: v, pct: Math.max(0, pct), motivo: motivo === undefined ? null : motivo } };
+  // um ato que tinha sido cobrado acima da tabela e volta a um valor dentro dela: o preço de tabela é reposto
+  return { ...l, ...nl, preco_original: null, ajuste: { de: l.total, para: v, pct: Math.max(0, pct), ...(l.preco_original > 0 && { preco: nl.preco, preco_original: null }), motivo: motivo === undefined ? null : motivo } };
 }
 // grava o valor personalizado no ato e regista quem, de quanto para quanto e porquê (os documentos de formação não mexem nos atos)
 function gravarAjuste(l, user) {
@@ -101,7 +118,23 @@ function gravarAjuste(l, user) {
   if (!a || !l.tratamento_id || user.formacao) return;
   if (a.para == null) { run('UPDATE tratamentos SET ajuste_motivo=? WHERE id=?', a.motivo, l.tratamento_id); return; }
   run('UPDATE tratamentos SET desconto_pct=?, ajuste_motivo=? WHERE id=?', a.pct, a.motivo, l.tratamento_id);
-  D.log(user.id, 'cobrança: valor alterado', `ato=${l.tratamento_id} "${l.descricao}" de ${dec(a.de)} € para ${dec(a.para)} €${a.motivo ? ` motivo=${a.motivo}` : ''}`.slice(0, 300));
+  if ('preco' in a) run('UPDATE tratamentos SET preco=?, preco_original=? WHERE id=?', a.preco, a.preco_original, l.tratamento_id);
+  D.log(user.id, 'cobrança: valor alterado', `ato=${l.tratamento_id} "${l.descricao}" de ${dec(a.de)} € para ${dec(a.para)} €${a.tabela != null ? ` (acima do preço de tabela, ${dec(a.tabela)} €)` : ''}${a.motivo ? ` motivo=${a.motivo}` : ''}`.slice(0, 300));
+}
+// Tratamento acrescentado na janela Cobrar ({ novo: true, servico_id, dente?, medico_id? }): ao preço de tabela (com o desconto e a
+// comparticipação da entidade do paciente), como o serviço proposto pela marcação. Só passa a ato feito quando a cobrança é emitida.
+function linhaNova(ped, pid) {
+  const s = get('SELECT id, ativo FROM servicos WHERE id=?', Number(ped.servico_id) || 0);
+  if (!s || !s.ativo) throw erro(400, 'Tratamento inválido: escolha-o na lista');
+  const dente = String(ped.dente ?? '').replace(/\s+/g, ' ').trim();
+  if (dente.length > 20) throw erro(400, 'Dente(s): no máximo 20 caracteres.');
+  let medico = null;
+  if (ped.medico_id) {
+    medico = get('SELECT id, nome FROM medicos WHERE id=?', Number(ped.medico_id) || 0);
+    if (!medico) throw erro(400, 'Médico inválido: escolha-o na lista');
+  }
+  const l = { ...proposta(s.id, pid), proposta: false, nova: true, dente: dente || null, medico_id: medico?.id || null, medico_nome: medico?.nome || null };
+  return { ...l, maximo: maximoDe(l, get('SELECT e.comparticipacao_pct c FROM pacientes p JOIN entidades e ON e.id=p.entidade_id WHERE p.id=?', pid)?.c) };
 }
 // consulta sem atos: o serviço da marcação ao preço de tabela
 function proposta(servicoId, pid) {
@@ -310,8 +343,9 @@ function concluir(mid, user) {
 }
 
 // POST /api/consultas/:id/cobrar e /api/pacientes/:id/cobrar?data= { linhas?: [{ tratamento_id | servico_id, oferta_motivo?, oferta_texto?, valor?, motivo? }], nif?,
-//   pagamentos?: [{ mecanismo | metodo, valor }], parcial?, sem_cobranca? } — sem `linhas`: tudo o que está por cobrar na consulta (ou o serviço
-//   da marcação, se não houver atos). Devolve { estado, documentos }.
+//   pagamentos?: [{ mecanismo | metodo, valor }], parcial?, sem_cobranca?, confirmar_acima? } — sem `linhas`: tudo o que está por cobrar na consulta
+//   (ou o serviço da marcação, se não houver atos). As linhas podem ser só algumas (as outras ficam por cobrar), juntar atos por cobrar de outros
+//   dias do mesmo paciente e levar tratamentos novos ({ novo: true, servico_id, dente?, medico_id? }). Devolve { estado, documentos }.
 function cobrar(alvo, b, user) {
   return D.tx(() => {
     const c = ver(alvo), m = c.marcacao, mid = m.id, pid = m.paciente_id;
@@ -344,15 +378,21 @@ function cobrar(alvo, b, user) {
           throw erro(400, 'O ato não pertence a este paciente ou ainda não foi feito');
         }
         candidatas.delete(l.tratamento_id); // o mesmo ato não entra duas vezes
-      } else if (ped?.servico_id && mid) {
+      } else if (ped?.servico_id && mid && !ped.novo) {
         // o serviço proposto passa a ato feito nesta consulta (só quando a consulta não tem atos: um 2.º pedido não o duplica)
         if (temAtos) throw erro(409, 'Esta consulta já tem atos registados ou cobrados. Atualize a página.');
         l = proposta(ped.servico_id, pid);
         if (!l) throw erro(400, 'Serviço inválido');
         if (!user.formacao) l.tratamento_id = Number(run(`INSERT INTO tratamentos (paciente_id, medico_id, servico_id, descricao, estado, data, preco, desconto_pct, iva, iva_id, marcacao_id)
           VALUES (?,?,?,?,'realizado',?,?,?,?,?,?)`, pid, m.medico_id, l.servico_id, l.descricao, dataAto, l.preco, c.paciente.entidade_desconto || 0, l.iva, l.iva_id, mid).lastInsertRowid);
+      } else if (ped?.novo && ped.servico_id) {
+        // tratamento acrescentado na janela: passa a ato feito (nesta consulta, ou neste dia) e entra na mesma cobrança
+        l = linhaNova(ped, pid);
+        if (!user.formacao) l.tratamento_id = Number(run(`INSERT INTO tratamentos (paciente_id, medico_id, servico_id, descricao, dente, estado, data, preco, desconto_pct, iva, iva_id, marcacao_id)
+          VALUES (?,?,?,?,?,'realizado',?,?,?,?,?,?)`, pid, l.medico_id || m.medico_id, l.servico_id, l.descricao, l.dente, dataAto, l.preco, c.paciente.entidade_desconto || 0, l.iva, l.iva_id, mid).lastInsertRowid);
+        if (l.tratamento_id) D.log(user.id, 'cobrança: tratamento acrescentado', `${onde} ato=${l.tratamento_id} "${l.descricao}"${l.dente ? ` dente=${l.dente}` : ''}`);
       } else throw erro(400, 'Linha inválida: indique o ato');
-      if (!oferta) { l = ajustar(l, ped, c.paciente); gravarAjuste(l, user); } // valor personalizado: entra pelo desconto do ato, antes de emitir
+      if (!oferta) { l = ajustar(l, ped, c.paciente, b.confirmar_acima === true); gravarAjuste(l, user); } // valor personalizado: entra pelo desconto do ato, antes de emitir
       return { ...l, oferta_motivo: oferta };
     });
     const cfg = D.getConfig();
@@ -535,6 +575,11 @@ function listagem(tipo, q, user) {
 function api(m, [r0, r1, r2_], body, user, q) {
   const id = /^\d+$/.test(r1 || '') ? Number(r1) : null;
   const alvo = r0 === 'consultas' ? { mid: id } : r0 === 'pacientes' ? { pid: id, data: q?.get('data') || '' } : null;
+  // linha de um tratamento a acrescentar na janela Cobrar (o preço que o servidor vai usar): GET pacientes/:id/cobranca?servico_id=&dente=&medico_id=
+  if (r0 === 'pacientes' && id && m === 'GET' && r2_ === 'cobranca' && q?.get('servico_id')) {
+    if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw erro(404, 'Paciente não encontrado');
+    return { linha: linhaNova({ servico_id: q.get('servico_id'), dente: q.get('dente'), medico_id: q.get('medico_id') }, id) };
+  }
   if (alvo && id && m === 'GET' && r2_ === 'cobranca') { const { marcacao: mk, ...c } = ver(alvo); return { ...c, marcacao: { id: mk.id, inicio: mk.inicio, medico_id: mk.medico_id, medico_nome: mk.medico_nome, servico_nome: mk.servico_nome } }; }
   if (alvo && id && m === 'POST' && r2_ === 'cobrar') return cobrar(alvo, body, user);
   if (r0 === 'entidades' && id && m === 'POST' && r2_ === 'faturar') return faturarEntidade(id, body, user);
