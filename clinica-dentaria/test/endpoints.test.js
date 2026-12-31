@@ -139,7 +139,7 @@ for (const a of ['enviar', 'receber', 'anular']) ep('todos', 'POST', `encomendas
 for (const [m, url, corpo] of [['GET', 'automacoes/vagas?de=2031-01-01'], ['GET', `automacoes/vaga?medico_id=${N}&inicio=2031-01-01T10:00&fim=2031-01-01T10:30`], ['POST', 'automacoes/vaga', {}], ['GET', 'automacoes/avaliacoes']]) ep('admin', m, url, corpo, { rececao: true });
 ep('admin', 'GET', 'automacoes'); ep('admin', 'GET', 'automacoes/retorno/ensaio'); ep('admin', 'POST', 'automacoes/previa', {});
 // pedidos de vaga («Quero esta vaga»): validam a receção e o administrador; aceitar/arquivar e registar avaliações à mão: só o administrador
-for (const [m, url] of [['GET', 'automacoes/vagas/pedidos'], ['POST', `automacoes/vaga-aceitar/${N}`], ['POST', `automacoes/vaga-recusar/${N}`]]) ep('admin', m, url, m === 'POST' ? {} : undefined, { rececao: true });
+for (const [m, url] of [['GET', 'automacoes/vagas/pedidos'], ['POST', `automacoes/vaga-aceitar/${N}`], ['POST', `automacoes/vaga-recusar/${N}`], ['GET', `automacoes/vaga-fila/${N}`], ['POST', `automacoes/vaga-atribuir/${N}`], ['POST', `automacoes/vaga-pendente/${N}`]]) ep('admin', m, url, m === 'POST' ? {} : undefined, { rececao: true });
 ep('admin', 'POST', 'automacoes/avaliacoes', {}); ep('admin', 'POST', `automacoes/avaliacoes/${N}`, {});
 // Registo clínico: todos leem os modelos e as definições e registam no ato; gerir modelos e a categoria de cada tratamento é só do administrador
 for (const s of ['plano', 'implantes', 'imagens']) ep('todos', 'GET', `pacientes/1/${s}`);

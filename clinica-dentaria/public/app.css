@@ -1260,3 +1260,18 @@ table.perio-q input.perio-num { width: 100%; max-width: 44px; min-height: 36px; 
   .od-chart svg.dente { width: 33px; height: 101px; }
 }
 @media (prefers-reduced-motion: reduce) { .od-panel button:active { transform: none; } }
+/* ---------- Ronda 6 (A/B): fila completa da vaga com a lista de espera do médico; Cobrar acima da tabela e com vários tratamentos ---------- */
+.au-fila li { flex-wrap: wrap; } .au-fila li > .grow { flex: 1 1 220px; } .au-fila li.au-seg { background: var(--red-wash); box-shadow: inset 3px 0 0 var(--red); padding-left: 8px; }
+.au-fila li.au-dec > .grow { color: var(--graphite); } .au-fila .au-ac { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
+.au-rec { flex: 1 1 100%; gap: 6px; } .au-rec input { flex: 1 1 180px; min-width: 0; }
+.au-estado { margin: 0 0 8px; } h4.au-med { font-size: .88rem; font-weight: 600; color: var(--graphite); margin: 8px 0 0; padding-bottom: 3px; border-bottom: 1px solid var(--rule-2); }
+.cb-acima { color: var(--red-ink); font-weight: 600; font-size: .92rem; margin-top: 4px; }
+.cb-fora td { color: var(--graphite); } tr.cb-sec th { text-align: left; font-weight: 600; font-size: .88rem; padding-top: 10px; background: var(--paper); }
+tr.cb-sec td { background: var(--paper); padding-top: 10px; }
+.cb-novo { margin-top: 8px; gap: 6px 8px; } .cb-novo-f { gap: 6px 8px; flex: 1 1 auto; min-width: 0; }
+.cb-novo-f[hidden] { display: none; } .au-rec[hidden] { display: none; }
+#cb-novo-sv { flex: 1 1 220px; min-width: 0; width: auto; } #cb-novo-d { flex: 0 1 140px; width: 140px; min-width: 0; } #cb-novo-m { flex: 0 1 180px; width: auto; min-width: 0; }
+@media (max-width: 700px) {
+  .au-fila .au-ac { flex: 1 1 100%; justify-content: flex-end; flex-wrap: wrap; } .au-rec button, .au-rec input, #in-vagas-dec button { min-height: 32px; }
+  .cb-novo button, .cb-novo select, .cb-novo input { min-height: 32px; } #cb-novo-sv, #cb-novo-d, #cb-novo-m { flex: 1 1 100%; width: 100%; }
+}

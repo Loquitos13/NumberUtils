@@ -1601,7 +1601,7 @@ async function main() {
       return `vaga de ${v.inicio.replace('T', ' ')} avisada a ${v.n}`;
     });
     // ---------- ronda 5: valor alterado ao cobrar, avaliações revistas, vagas por validar ----------
-    await check('Cobrar: alterar o valor de uma linha (valor ou desconto) com motivo opcional; acima do preço é recusado junto ao campo; o motivo aparece na ficha; 390 e 1366 px', async () => {
+    await check('Cobrar: alterar o valor de uma linha (valor ou desconto) com motivo opcional; acima do preço de tabela avisa sem bloquear; o motivo aparece na ficha; 390 e 1366 px', async () => {
       await fecharModais(); await nav('#/inicio');
       const a = await page.evaluate(async () => {
         const lk = await GET('lookups'), sv = lk.servicos.find(x => x.ativo && x.preco >= 40 && !x.iva), med = lk.medicos.find(m => m.ativo).id;
@@ -1625,9 +1625,10 @@ async function main() {
       }
       await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
       await page.locator(`${modalTopo} [data-aj]`).first().click();
-      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('60'); await page.locator(`${modalTopo} footer button.primary`).click();
-      assert.match(await page.locator(`${modalTopo} .cb-aj .field-erro`).innerText(), /Não pode passar o preço do ato \(50,00\s€\)/);
-      assert.equal(await page.locator(`${modalTopo} #cb`).count(), 1, 'a janela continua aberta e nada foi emitido');
+      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('60');
+      assert.match(await page.locator(`${modalTopo} [data-aj-av]`).first().innerText(), /^Vai cobrar 10,00\s€ a mais do que o preço de tabela \(50,00\s€\)\.$/, 'aviso visível antes de emitir');
+      assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), /Inclui 10,00\s€ acima do preço de tabela[\s\S]*A pagar\s+60,00\s€/);
+      assert.equal(await page.locator(`${modalTopo} footer button.primary`).isDisabled(), false, 'cobrar acima não bloqueia');
       await page.locator(`${modalTopo} [data-aj-v]`).first().fill('40'); await page.locator(`${modalTopo} [data-aj-m]`).first().fill('Desconto familiar');
       await page.click(`${modalTopo} [data-meio="Numerário"]`);
       assert.equal(await page.locator(`${modalTopo} #cb-pv-0`).inputValue(), '40.00', 'o meio de pagamento propõe o valor alterado');
@@ -1717,6 +1718,111 @@ async function main() {
       assert.deepEqual((await page.evaluate(() => GET('automacoes/vagas/pedidos'))).map(x => x.aviso_id), todas.slice(1).map(x => x.aviso_id));
       await page.setViewportSize({ width: 1366, height: 768 });
       return `${v.pedidos[0].nome} → ${v.inicio.replace('T', ' ')}`;
+    });
+    // ---------- ronda 6: vaga (voltar para pendente, fila + lista de espera no mesmo modal) e Cobrar (acima da tabela, vários tratamentos) ----------
+    await check('Vaga: «Ver fila» no Início → voltar para pendente desfaz a consulta; recusar na própria linha com motivo; dar a vaga a quem está na lista de espera; 390 px', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/inicio'); await page.waitForSelector('#in-vagas-dec');
+      const [dec] = (await page.evaluate(() => GET('dashboard'))).vagas_decididas;
+      assert.ok(dec && dec.ocupada_nome, 'a vaga aceite há pouco aparece em «Vagas decididas há pouco»');
+      const naHora = async () => (await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), dec.inicio.slice(0, 10))).filter(m => m.inicio === dec.inicio && m.medico_id === dec.medico_id && m.estado_categoria !== 'INATIVAS');
+      assert.equal((await naHora()).length, 1);
+      // mais gente na lista de espera desse médico, para a receção poder escolher
+      const novos = await page.evaluate(async med => {
+        const r = [];
+        for (const [nome, tel, pref] of [['Balbina Esperante', '900000186', 'Tardes'], ['Gualter Aguardão', '900000187', '']]) {
+          const p = await POST('t/pacientes', { nome, data_nasc: '1971-02-03', telemovel: tel });
+          await POST('t/lista_espera', { paciente_id: p.id, medico_id: med, preferencia: pref }); r.push({ id: p.id, nome });
+        }
+        return r;
+      }, dec.medico_id);
+      await page.click('#in-vagas-dec [data-vaga-validar]'); await page.waitForSelector(`${modalTopo} #au-fila`);
+      const cabe = () => page.evaluate(() => { const m = document.querySelector('.modal-bg:last-of-type .modal'); return document.documentElement.scrollWidth <= innerWidth && m.getBoundingClientRect().right <= innerWidth + 1 && m.querySelector('.body').scrollWidth <= m.querySelector('.body').clientWidth + 1; });
+      assert.equal(await cabe(), true, 'a janela cabe a 390 px');
+      assert.match(await page.locator(`${modalTopo} .modal`).innerText(), new RegExp(`Vaga dada a ${dec.ocupada_nome}[\\s\\S]*Aceite[\\s\\S]*Voltar para pendente[\\s\\S]*Lista de espera de `));
+      assert.equal(await page.locator(`${modalTopo} [data-atribuir]`).count(), 0, 'com a vaga dada, ninguém mais a recebe');
+      assert.ok((await page.locator(`${modalTopo} [data-voltar]`).boundingBox()).height >= 31.5, 'alvo de toque');
+      // voltar para pendente: confirma, a consulta sai da agenda e o pedido volta ao Início
+      await page.click(`${modalTopo} [data-voltar]`); await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Confirmação');
+      await toasts(); await page.locator(`${modalTopo} footer button.primary`).click();
+      const t1 = await esperaToast(/^Consulta de .* desfeita/, 5000); assert.match(t1.t, /Ligue ao paciente/, 'sem SMS configurado, a receção é avisada para ligar');
+      await page.waitForSelector(`${modalTopo} #au-fila li.au-seg`); await idle();
+      assert.equal((await naHora()).length, 0, 'a consulta foi desfeita');
+      assert.match(await page.locator('#in-vagas h3').innerText(), /^Vagas por validar\s+1$/);
+      assert.ok(await page.locator(`${modalTopo} [data-atribuir]`).count() >= 2, 'a lista de espera do médico está no mesmo modal, com «Dar a vaga»');
+      // recusar sem sair da janela: o motivo escreve-se na própria linha
+      await page.click(`${modalTopo} [data-recusar]`);
+      const mot = page.locator(`${modalTopo} .au-rec input`); await mot.waitFor(); assert.equal(await cabe(), true, 'recusa em linha cabe a 390 px');
+      await mot.fill('Precisa de consulta mais longa'); await page.keyboard.press('Enter');
+      await page.waitForSelector(`${modalTopo} #au-fila li.au-dec [data-voltar]`); await idle();
+      assert.match(await page.locator(`${modalTopo} #au-fila`).innerText(), /Recusado[\s\S]*motivo: Precisa de consulta mais longa[\s\S]*Voltar para pendente/);
+      assert.equal(await page.locator('#in-vagas').count(), 0, 'sem pedidos por validar');
+      // dar a vaga a quem não pediu
+      const alvo = novos[1];
+      await page.locator(`${modalTopo} #au-espera li`, { hasText: alvo.nome }).locator('[data-atribuir]').click();
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Confirmação');
+      await page.locator(`${modalTopo} footer button.primary`).click(); await page.waitForSelector(`${modalTopo} .au-estado`); await idle();
+      assert.deepEqual((await naHora()).map(m => [m.paciente_id, m.estado_nome]), [[alvo.id, 'Confirmada']]);
+      assert.match(await page.locator(`${modalTopo} .modal`).innerText(), new RegExp(`Vaga dada a ${alvo.nome}[\\s\\S]*Dada pela receção`));
+      const baixos = await page.$$eval('.modal-bg:last-of-type .au-fila button', els => els.filter(e => e.offsetParent && e.getBoundingClientRect().height < 31.5).length);
+      assert.equal(baixos, 0, 'alvos de 32 px'); assert.equal(await cabe(), true);
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 });
+      return `${dec.ocupada_nome} → pendente → recusado; vaga dada a ${alvo.nome}`;
+    });
+    await check('Início: «Vagas por validar» agrupa por médico quando há vagas de vários médicos', async () => {
+      const html = await page.evaluate(() => { const li = (id, med, nome) => ({ aviso_id: id, medico_nome: med, inicio: '2031-03-05T10:00', fim: '2031-03-05T10:30', impedimento: null, pedidos: [{ id, nome, telemovel: '900000188', posicao: 1 }] });
+        return [vagasInicio({ vagas_por_validar: [li(1, 'Dra. Um', 'A'), li(2, 'Dr. Dois', 'B'), li(3, 'Dra. Um', 'C')] }), vagasInicio({ vagas_por_validar: [li(1, 'Dra. Um', 'A'), li(3, 'Dra. Um', 'C')] })]; });
+      const grupos = [...html[0].matchAll(/<h4 class="au-med">([^<]+)/g)].map(m => m[1].trim());
+      assert.deepEqual(grupos, ['Dra. Um', 'Dr. Dois']); assert.match(html[0], /Dra\. Um <span class="muted num">· 2 vagas/);
+      assert.doesNotMatch(html[1], /au-med/, 'um só médico: lista simples');
+      return grupos.join(' · ');
+    });
+    await check('Cobrar: juntar um ato de outro dia, acrescentar um tratamento novo com dente, tirar uma linha (fica por cobrar) e cobrar acima da tabela com aviso; o documento sai com todas as linhas; 390 e 1366 px', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/inicio');
+      const a = await page.evaluate(async () => {
+        const lk = await GET('lookups'), svs = lk.servicos.filter(x => x.ativo && x.preco >= 20 && !x.iva), med = lk.medicos.find(m => m.ativo).id;
+        const pac = await POST('t/pacientes', { nome: 'Hermínia Váriaslinhas', data_nasc: '1982-07-21', telemovel: '900000189' });
+        const ato = (descricao, preco, data) => POST('t/tratamentos', { paciente_id: pac.id, medico_id: med, servico_id: svs[0].id, descricao, estado: 'realizado', data, preco, iva: 0 });
+        const t1 = await ato('Ato de hoje A', 50, isoDate()), t2 = await ato('Ato de hoje B', 30, isoDate()), t3 = await ato('Ato de ontem', 25, addDays(isoDate(), -1));
+        return { pid: pac.id, data: isoDate(), ts: [t1.id, t2.id, t3.id], sv: { id: svs[1].id, nome: svs[1].nome, preco: svs[1].preco } };
+      });
+      const cabe = () => page.evaluate(() => { const m = document.querySelector('.modal-bg:last-of-type .modal'); return document.documentElement.scrollWidth <= innerWidth && m.getBoundingClientRect().right <= innerWidth + 1; });
+      const eur = v => v.toFixed(2).replace('.', ',');
+      const pagar = async v => assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(v).replace(/(\d)(?=(\d{3})+,)/g, '$1.?\\s?')}\\s€`));
+      for (const w of [390, 1366]) {
+        await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 });
+        await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+        await pagar(80);
+        assert.match(await page.locator(`${modalTopo} #cb-fora`).innerText(), /Por cobrar, fora desta cobrança[\s\S]*Ato de ontem/);
+        await page.click(`${modalTopo} [data-juntar]`); await pagar(105); // o ato de ontem, com um clique
+        await page.locator(`${modalTopo} #cb-l tr`, { hasText: 'Ato de hoje B' }).locator('[data-tirar]').click(); await pagar(75);
+        assert.match(await page.locator(`${modalTopo} #cb-fora`).innerText(), /Ato de hoje B/, 'a linha tirada não desaparece: fica por cobrar');
+        await page.click(`${modalTopo} #cb-novo-b`); await page.selectOption(`${modalTopo} #cb-novo-sv`, String(a.sv.id)); await page.fill(`${modalTopo} #cb-novo-d`, '36');
+        await page.keyboard.press('Enter'); // Enter no dente acrescenta, não emite
+        await page.waitForSelector(`${modalTopo} #cb-l tr[data-l="x0"]`); await pagar(75 + a.sv.preco);
+        assert.equal(await page.locator(`${modalTopo} #cb`).count(), 1, 'Enter na linha «+ Tratamento» não emitiu');
+        assert.match(await page.locator(`${modalTopo} #cb-l tr[data-l="x0"]`).innerText(), new RegExp(`${a.sv.nome}[\\s\\S]*acrescentado agora[\\s\\S]*36`));
+        assert.equal(await cabe(), true, `sem scroll horizontal a ${w} px`);
+        if (w < 500) { const baixos = await page.$$eval('.modal-bg:last-of-type #cb .cb-ops button, .modal-bg:last-of-type .cb-novo button, .modal-bg:last-of-type .cb-novo select, .modal-bg:last-of-type .cb-novo input', els => els.filter(e => e.offsetParent && e.getBoundingClientRect().height < 31.5).length); assert.equal(baixos, 0, 'alvos de 32 px'); }
+        if (w < 500) await fecharModais();
+      }
+      assert.equal((await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`), a.pid)).length, 3, 'o tratamento novo só passa a ato quando se emite');
+      // acima da tabela no 1.º ato: aviso, sem bloquear
+      await page.locator(`${modalTopo} #cb-l [data-aj]`).first().click(); await page.locator(`${modalTopo} #cb-l [data-aj-v]`).first().fill('65');
+      assert.match(await page.locator(`${modalTopo} #cb-l [data-aj-av]`).first().innerText(), /Vai cobrar 15,00\s€ a mais do que o preço de tabela \(50,00\s€\)/);
+      const total = 65 + 25 + a.sv.preco; await pagar(total);
+      await page.click(`${modalTopo} [data-meio="Multibanco"]`); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      await page.evaluate(() => { document.querySelector('#print-area').innerHTML = ''; });
+      const atos = await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`), a.pid);
+      assert.equal(atos.length, 4);
+      const doc = await page.evaluate(id => GET('documentos/' + id), atos.find(t => t.id === a.ts[0]).documento_id);
+      assert.deepEqual(doc.linhas.map(l => [l.descricao, l.dente || '', l.total]), [['Ato de hoje A', '', 65], ['Ato de ontem', '', 25], [a.sv.nome, '36', a.sv.preco]]);
+      assert.equal(doc.total, total);
+      assert.deepEqual(atos.filter(t => !t.documento_id).map(t => t.id), [a.ts[1]], 'a linha tirada continua por cobrar');
+      assert.deepEqual((({ preco, preco_original }) => [preco, preco_original])(atos.find(t => t.id === a.ts[0])), [65, 50]);
+      assert.equal((await page.evaluate(pid => GET(`pacientes/${pid}/contacorrente`), a.pid)).saldo, 0, 'conta corrente certa');
+      return `${doc.numero}: 3 linhas, ${eur(total)} € · 1 ato ficou por cobrar`;
     });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';
