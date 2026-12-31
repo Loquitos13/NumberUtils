@@ -122,6 +122,19 @@ ep('admin', 'POST', 'consentimentos/modelos', {}); ep('admin', 'PUT', `consentim
 ep('todos', 'GET', `consentimentos/${N}`); ep('todos', 'GET', `consentimentos/${N}/html`); ep('todos', 'DELETE', `consentimentos/${N}`);
 for (const a of ['assinar', 'recusar', 'validar']) ep('todos', 'POST', `consentimentos/${N}/${a}`, {});
 ep('admin', 'POST', `consentimentos/${N}/anular`, {});
+// Frente ENTIDADES (ronda 4). Convenções: todos leem as tabelas (o preço proposto precisa delas); gravá-las e importá-las é só do administrador;
+// os valores a receber são de admin e receção. Autorizações: todos (o médico só as dos seus pacientes: test/atribuicao.test.js).
+ep('todos', 'GET', 'convencoes'); ep('todos', 'GET', `convencoes/${N}`); ep('todos', 'GET', 'convencoes/preco?paciente_id=1');
+ep('admin', 'PUT', `convencoes/${N}/precos`, {}); ep('admin', 'POST', `convencoes/${N}/importar`, {});
+ep('admin', 'GET', 'convencoes/receber', undefined, { rececao: true }); ep('admin', 'POST', 'convencoes/receber/estado', {}, { rececao: true });
+ep('todos', 'GET', 'autorizacoes'); ep('todos', 'GET', `autorizacoes/${N}`); ep('todos', 'POST', 'autorizacoes', {}); ep('todos', 'PUT', `autorizacoes/${N}`, {}); ep('todos', 'POST', `autorizacoes/${N}/anular`, {});
+// Registos de qualidade: todos registam ciclos e intervenções; a lista de equipamentos é do administrador
+ep('todos', 'GET', 'qualidade'); ep('todos', 'GET', 'qualidade/ciclos'); ep('todos', 'POST', 'qualidade/ciclos', {}); ep('todos', 'POST', `qualidade/ciclos/${N}/anular`, {});
+ep('admin', 'POST', 'qualidade/equipamentos', {}); ep('admin', 'PUT', `qualidade/equipamentos/${N}`, {});
+ep('todos', 'GET', `qualidade/equipamentos/${N}/registos`); ep('todos', 'POST', `qualidade/equipamentos/${N}/registos`, {}); ep('todos', 'POST', `qualidade/registos/${N}/anular`, {});
+// Encomendas a fornecedores e validades: como os stocks, todos
+ep('todos', 'GET', 'encomendas'); ep('todos', 'GET', 'encomendas/validades'); ep('todos', 'GET', `encomendas/${N}`); ep('todos', 'POST', 'encomendas', {}); ep('todos', 'PUT', `encomendas/${N}`, {});
+for (const a of ['enviar', 'receber', 'anular']) ep('todos', 'POST', `encomendas/${N}/${a}`, {});
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
@@ -385,7 +398,7 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
 test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
   const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'segredos', 'utilizadores', 'versao']);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'convencoes', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'qualidade', 'saft', 'segredos', 'utilizadores', 'versao']);
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);

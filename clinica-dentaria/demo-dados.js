@@ -400,6 +400,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
     ['Enviar a declaração de presença por e-mail', null, 'rececao', data(-2), P[12].id, rececao, `${data(-3)} 10:20:00`, `${data(-2)} 11:05`, rececao],
   ], false);
 
+  require('./demo-entidades')({ run, all, inserir, data, rececao }); // convenções, autorizações, qualidade e encomendas (frente ENTIDADES)
   // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
   run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
 };

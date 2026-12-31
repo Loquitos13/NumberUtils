@@ -83,7 +83,7 @@ before(async () => {
   await ok('POST', 't/tratamentos', { paciente_id: P2, medico_id: MB, descricao: 'Exodontia', estado: 'realizado', data: HOJE, preco: 50 });
   // uma oferta de P2 (relatório de ofertas)
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco, oferta_motivo, oferta_em) VALUES (?,?,'Destartarização','realizado',?,30,'cortesia',?)", P2, MB, HOJE, HOJE + ' 10:00');
-  for (const k of ['condicao', 'nota', 'anexo', 'cheque']) await novo[k](P2);
+  for (const k of ['condicao', 'nota', 'anexo', 'cheque', 'autorizacao']) await novo[k](P2);
   // receção: uma tarefa da equipa sobre P2 e P2 na sala de espera do Dr. Beta (hoje)
   await ok('POST', 'rececao/tarefas', { texto: 'Ligar ao paciente', paciente_id: P2 }, 'rececao');
   const espera = (await ok('POST', 'marcacoes', { paciente_id: P2, medico_id: MB, inicio: `${HOJE}T08:00`, fim: `${HOJE}T08:15`, forcar: true, sem_aviso: 1 })).id;
@@ -108,6 +108,7 @@ const novo = {
   cheque: async p => (await ok('POST', 'cheques', { paciente_id: p, numero: 'T' + (++nCheque) + '-' + p, validade: DIA(60) })).id,
   // documento para assinar (por assinar): um por paciente e modelo; pedir outro substitui o anterior
   consent: async p => (await ok('POST', 'consentimentos', { paciente_id: p, modelo_id: await modeloImagem() })).id,
+  autorizacao: async p => (await ok('POST', 'autorizacoes', { paciente_id: p, descricao: 'Coroa', entidade_id: D.get('SELECT id FROM entidades ORDER BY id LIMIT 1').id })).id,
   sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', agora(), 'preparado')", p).lastInsertRowid),
 };
 let MOD_IMG;
@@ -194,6 +195,12 @@ const ROTAS = [
   async p => ['POST', 'notas', { paciente_id: P1, texto: 'x', marcacao_id: await novo.marcacao(p) }],
   // agregado familiar: ligar uma ficha nova à família de outro paciente
   p => ['POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Familiar', agregado_id: p }],
+  // convenções e autorizações (frente ENTIDADES): o preço convencionado do paciente e os pedidos de autorização dele
+  p => ['GET', `convencoes/preco?paciente_id=${p}`], p => ['GET', `autorizacoes?paciente_id=${p}`],
+  p => ['POST', 'autorizacoes', { paciente_id: p, descricao: 'Implante', entidade_id: D.get('SELECT id FROM entidades ORDER BY id LIMIT 1').id }],
+  async p => ['GET', `autorizacoes/${await novo.autorizacao(p)}`],
+  async p => ['PUT', `autorizacoes/${await novo.autorizacao(p)}`, { estado: 'pedida' }],
+  async p => ['POST', `autorizacoes/${await novo.autorizacao(p)}/anular`, { motivo: 'teste' }],
 ];
 
 async function executar(rota, p, quem) {
@@ -231,7 +238,7 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 });
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
-const LISTAS = ['consentimentos', 'pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
+const LISTAS = ['autorizacoes', 'autorizacoes?estado=todas', 'consentimentos', 'pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
   'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar', 'rececao/tarefas', 'rececao/resumo',
   ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
@@ -262,7 +269,7 @@ test('o médico só vê as suas consultas na agenda; uma consulta sua com um pac
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
-  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
+  'stocks', 'qualidade', 'encomendas' /* sem dados de pacientes */, 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
   'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');

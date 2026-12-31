@@ -180,6 +180,7 @@ Fichas dos pacientes. Para a faturação contam o nome, o NIF e a morada, que s�
 | `origem` | text |  |  | Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal. |
 | `responsavel_id` | integer |  |  | Encarregado (→ pacientes.id): a conta dele na Área do paciente vê e gere esta ficha. Só a receção e o administrador o definem; um dependente não é encarregado de ninguém. |
 | `conta_propria` | integer |  | `0` | Dependente com conta própria na Área do paciente (1 = entra com o seu e-mail e vê só a sua ficha). Só a receção e o administrador a permitem, e só com um e-mail que não está noutra ficha ativa. |
+| `seguro_validade` | text |  |  | Data até à qual o seguro ou a convenção do paciente é válido; depois dela, os atos saem ao preço da clínica. |
 
 ### servicos
 
@@ -233,6 +234,10 @@ Entidades e seguros (terceiros pagadores). Para faturar a uma entidade o NIF del
 | `cod_postal` | text |  |  | Código postal da entidade (→ `documentos.cliente_cp`). |
 | `localidade` | text |  |  | Localidade da entidade (→ `documentos.cliente_localidade`). |
 | `portal` | integer |  | `0` | 1 = a entidade aparece ao paciente na Área do paciente, para indicar o seu seguro; por omissão 0. |
+| `tipo` | text |  | `'seguradora'::text` | Tipo de entidade: 'seguradora', 'subsistema', 'plano' ou 'outro'. |
+| `telefone` | text |  |  | Telefone de contacto da entidade. |
+| `email` | text |  |  | E-mail de contacto da entidade. |
+| `observacoes` | text |  |  | Notas internas (como pedir autorizações, prazos de submissão). |
 
 ### tratamentos
 
@@ -262,6 +267,13 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `oferta_por` | integer |  |  | Utilizador que registou a oferta (→ users.id). |
 | `oferta_em` | text |  |  | Data e hora do registo da oferta. |
 | `cheque_id` | integer |  |  | Cheque-dentista que paga o ato (→ cheques_dentista.id); com ele o ato não fica por cobrar ao paciente. |
+| `conv_entidade_id` | integer |  |  | Entidade cuja tabela de preços (convenção) foi aplicada ao ato (→ entidades.id); vazio = preço da clínica. |
+| `conv_codigo` | text |  |  | Código do ato na tabela da entidade. |
+| `parte_entidade` | double precision |  |  | Parte do valor do ato a cargo da entidade, em euros, segundo a tabela dela (registo de controlo; não altera a cobrança). |
+| `parte_paciente` | double precision |  |  | Parte do valor do ato a cargo do paciente, em euros. |
+| `conv_estado` | text |  |  | Controlo, marcado à mão, do valor a receber da entidade: 'por_faturar' (ou vazio), 'faturado', 'recebido'. Não emite documentos. |
+| `conv_estado_em` | text |  |  | Data e hora da última mudança de `conv_estado`. |
+| `conv_ref` | text |  |  | Referência livre desse controlo (n.º da fatura ou do lote no portal da entidade). |
 
 ### orcamentos
 
@@ -297,6 +309,9 @@ Linhas dos orçamentos em rascunho; copiadas para `documento_linhas` na emissão
 | `desconto_pct` | double precision |  | `0` | Desconto em percentagem. |
 | `iva` | double precision |  | `0` | Taxa de IVA em percentagem. |
 | `iva_id` | integer |  |  | Linha da tabela de IVA (→ ivas.id). |
+| `conv_entidade_id` | integer |  |  | Entidade cuja tabela de preços (convenção) foi aplicada a esta linha (→ entidades.id). |
+| `parte_entidade` | double precision |  |  | Parte da linha a cargo da entidade, em euros, segundo a tabela dela (informativo: não entra na emissão). |
+| `parte_paciente` | double precision |  |  | Parte da linha a cargo do paciente, em euros. |
 
 ### users
 
@@ -454,6 +469,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `anamnese_respostas` | Respostas de cada paciente à anamnese. | paciente_id, pergunta_id, valor |
 | `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
 | `armazens` | Armazéns de stock. | id, nome, ativo |
+| `autorizacoes` | Pedidos de autorização a entidades, por ato ou por orçamento: por pedir, pedida, aprovada (com número) ou recusada, com as datas. Não se apagam: anulam-se com motivo. | id, paciente_id, entidade_id, tratamento_id, orcamento_id, descricao, valor, estado, numero, pedida_em, respondida_em, validade, notas, anulada_em, anulada_por, anulada_motivo, criado_por, criado_em |
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
 | `campanha_destinatarios` | Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`. | id, campanha_id, paciente_id, contacto_id, canal, destino, estado |
 | `campanhas` | Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando. | id, nome, segmento, modelo_id, canais, excluidos, user_id, criado_em |
@@ -461,10 +477,16 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `consent_docs` | Documentos para assinar de cada paciente: consentimentos, RGPD, autorização de imagem, anamnese preenchida pelo paciente e aceitação de orçamento. Guarda o texto final, a via (clínica ou Área do paciente), o estado (pendente, assinado, recusado, anulado), quem assinou (e o encarregado), as imagens das assinaturas, a data e hora, o utilizador da sessão ou o endereço, e o resumo SHA-256 do conjunto. O trigger `consent_docs_imutavel` impede alterar ou apagar um documento que já não esteja pendente (passa só a anulação e a validação da anamnese). | id, paciente_id, modelo_id, tipo, titulo, texto, dados, via, estado, orcamento_id, medico_id, tratamento, pede_profissional, assinante_nome, encarregado_nome, assinatura, prof_nome, assinatura_prof, assinado_em, assinado_por, ip, hash, validacao, validado_por, validado_em, recusa_motivo, anulado_por, anulado_em, anulado_motivo, criado_por, criado_em |
 | `consent_modelos` | Modelos de documentos para assinar (consentimento informado, RGPD, autorização de imagem, outros): título, tipo, texto com campos ({paciente}, {data}, {medico}, {tratamento}, {clinica}), se o profissional também assina, e a chave do modelo de fábrica de onde veio. | id, titulo, tipo, texto, assina_profissional, ativo, base, criado_em |
 | `contactos` | Comercial: pessoas que contactaram a clínica e ainda não são (ou acabam de passar a ser) pacientes. Estado no funil (novo, contactado, agendado, compareceu, perdido), origem, próxima ação, consentimento RGPD (data e texto) e, depois de marcar consulta, a ficha (→ pacientes.id) e a marcação (→ marcacoes.id). | id, nome, telemovel, email, origem, recomendado_por, interesse, notas, responsavel_id, proxima_data, proxima_acao, consent_data, consent_texto, estado, perdido_motivo, paciente_id, marcacao_id, criado_por, criado_em, alterado_em |
+| `convencao_precos` | Tabela de preços por entidade (convenção): por tratamento, o preço convencionado, a parte da entidade (em euros ou em percentagem), o código do ato na entidade e se exige autorização. Serve para propor o preço do ato; não emite nada. | id, entidade_id, servico_id, preco, modo, parte_entidade, codigo, autorizacao |
 | `dentes_condicoes` | Condições de cada dente no odontograma. | id, paciente_id, dente, condicao, faces, notas, data |
+| `encomenda_linhas` | Linhas das encomendas: artigo, quantidade pedida e, na receção, quantidade recebida, lote e validade. | id, encomenda_id, produto_id, qtd, qtd_recebida, lote, validade |
+| `encomendas` | Encomendas a fornecedores (rascunho, enviada, recebida, anulada). A receção dá entrada em `movimentos_stock`. Não são documentos fiscais. | id, fornecedor, data, estado, notas, enviada_em, recebida_em, armazem_id, anulada_motivo, user_id, criado_em |
 | `envios_automaticos` | Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar. | id, tipo, paciente_id, marcacao_id, ref, enviado_em |
+| `equipamento_registos` | Registos de qualidade: manutenções, calibrações e testes de cada equipamento, com a data da próxima. Não se apagam: anulam-se com motivo. | id, equipamento_id, tipo, data, descricao, resultado, executante, proxima, user_id, criado_em, anulado_em, anulado_por, anulado_motivo |
+| `equipamentos` | Registos de qualidade: equipamentos da clínica (autoclave, radiologia, compressor…), com a data e a validade do registo da prática de radiologia nos de RX. | id, nome, tipo, marca, modelo, n_serie, local, rx_registo_data, rx_registo_validade, observacoes, ativo, criado_em |
 | `especialidades` | Especialidades clínicas. | id, nome, ativo, abreviatura |
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
+| `esterilizacao_ciclos` | Registos de qualidade: ciclos de esterilização (autoclave, n.º do ciclo, tipo, indicadores físico, químico e biológico, resultado, operador). Não se apagam: anulam-se com motivo. | id, data, equipamento_id, numero_ciclo, tipo, ind_fisico, ind_quimico, ind_biologico, resultado, operador, observacoes, user_id, criado_em, anulado_em, anulado_por, anulado_motivo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
 | `gabinetes` | Gabinetes. | id, nome, ativo |
 | `importacao_fichas` | Fichas que cada importação criou ou completou (com os campos preenchidos): é o que permite desfazer a última importação. | id, importacao_id, paciente_id, campos |

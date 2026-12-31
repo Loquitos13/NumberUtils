@@ -489,7 +489,7 @@ let renderSeq = 0, lastHash = location.hash;
 async function render() {
   const [name, ...params] = location.hash.replace(/^#\/?/, '').split('/');
   const r = App.routes[name || 'inicio'] || App.routes.inicio;
-  const sec = { orcamentos: 'faturacao', saft: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
+  const sec = { orcamentos: 'faturacao', saft: 'faturacao', convencoes: 'faturacao', estatisticas: 'listagens', mensagens: 'listagens', paciente: 'pacientes', consulta: 'agenda' }[name] || name || 'inicio';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.r === sec));
   const view = $('#view'), bar = $('#busy'), my = ++renderSeq;
   navSeq++; // o desenho anterior (outro ecrã, ou este mesmo com outro filtro) já não recebe o que ainda esperava ler: a resposta mais antiga não fica por cima da mais nova

@@ -45,7 +45,8 @@ async function check(nome, fn) {
 
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
-  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens',
+  '#/convencoes', '#/convencoes/autorizacoes', '#/convencoes/receber', '#/qualidade', '#/qualidade/equipamentos', '#/stocks/encomendas', '#/stocks/validades'];
 const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'documentos', 'cc', 'proteses', 'anexos', 'contactos'];
 
 async function main() {
@@ -829,6 +830,54 @@ async function main() {
       assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY', 'o Esc não devolveu o foco ao botão');
       return det.join(', ');
     });
+    // ---------- frente ENTIDADES: convenções, qualidade e encomendas ----------
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await check('Convenções: o paciente com entidade vê o preço convencionado no odontograma e o ato fica com «Paciente X · Entidade Y»', async () => {
+      const d = await page.evaluate(async () => { const r = await GET('convencoes/receber'); const pid = r.rows[0].paciente_id; const c = await GET('convencoes/preco?paciente_id=' + pid);
+        const sid = Number(Object.keys(c.precos).find(k => c.precos[k].entidade_eur > 0 && !c.precos[k].autorizacao)); return { pid, sid, regra: c.precos[sid], ent: c.entidade.nome, clinica: L().servicos.find(x => x.id === sid).preco }; });
+      assert.notEqual(d.regra.preco, d.clinica, 'a tabela de demonstração devia ter um preço diferente do da clínica');
+      await nav(`#/paciente/${d.pid}/odontograma`);
+      await page.click(`.tp-i[data-sv="${d.sid}"]`);
+      const sel = await page.$eval('#tp-sel', e => e.innerText.replace(/\s+/g, ' '));
+      assert.ok(sel.includes('Paciente') && sel.includes(d.ent), `o seletor não mostra a repartição: ${sel}`);
+      const antes = await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.length), d.pid);
+      await page.click('#od-nec'); await idle();
+      const novo = await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.sort((a, b) => b.id - a.id)[0]), d.pid);
+      assert.equal(await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.length), d.pid), antes + 1, 'o ato não foi registado');
+      assert.equal(novo.preco, d.regra.preco, 'preço proposto ≠ convencionado');
+      assert.equal(novo.parte_entidade, d.regra.entidade_eur); assert.equal(novo.parte_paciente, d.regra.paciente_eur);
+      await nav(`#/paciente/${d.pid}/tratamentos`);
+      assert.ok(await page.$$eval('#view .conv-partes', l => l.some(e => /Paciente .+€ · .+€/.test(e.textContent))), 'a ficha não mostra a repartição do ato');
+      await page.evaluate(id => DEL('t/tratamentos/' + id), novo.id);
+      return `${d.clinica} € → ${d.regra.preco} € (paciente ${d.regra.paciente_eur} € · entidade ${d.regra.entidade_eur} €)`;
+    });
+    await check('Qualidade: regista-se um ciclo de esterilização e anula-se com motivo (continua na lista, riscado)', async () => {
+      await nav('#/qualidade');
+      const n0 = await page.$$eval('#ql-body tbody tr', l => l.length);
+      await page.click('#ql-novo'); await page.waitForSelector('.modal [name=numero_ciclo]');
+      const num = await page.inputValue('.modal [name=numero_ciclo]');
+      assert.ok(/^\d+$/.test(num), 'o n.º do ciclo seguinte não vem proposto');
+      await page.click('.modal footer button.primary'); await idle();
+      assert.equal(await page.$$eval('#ql-body tbody tr', l => l.length), n0 + 1, 'o ciclo não entrou na lista');
+      await page.click('#ql-body [data-anular]'); await page.waitForSelector('.modal #pd');
+      await page.fill('.modal #pd', 'Registo de teste'); await page.click('.modal footer button.primary'); await idle();
+      const linha = await page.$eval('#ql-body tbody tr', e => e.innerText);
+      assert.ok(/Anulado/.test(linha) && /Registo de teste/.test(linha), 'o ciclo anulado devia continuar na lista com o motivo');
+      return `ciclo n.º ${num}`;
+    });
+    await check('Stocks: receber uma encomenda enviada dá entrada no stock com lote e validade', async () => {
+      await nav('#/stocks/encomendas');
+      const antes = await page.evaluate(() => GET('encomendas').then(r => r.sugestao.map(s => s.codigo)));
+      await page.click('[data-en="receber"]'); await page.waitForSelector('.modal [name=lote]');
+      await page.fill('.modal [name=lote]', 'E2E-1'); await page.fill('.modal [name=validade]', '2031-12-31');
+      await page.click('.modal footer button.primary'); await idle();
+      const r = await page.evaluate(async () => ({ enc: await GET('encomendas'), mov: (await GET('t/movimentos_stock')).filter(m => m.lote === 'E2E-1') }));
+      assert.equal(r.mov.length, 1, 'a receção não criou a entrada'); assert.equal(r.mov[0].tipo, 'entrada'); assert.equal(r.mov[0].validade, '2031-12-31');
+      assert.ok(!r.enc.encomendas.some(e => e.estado === 'enviada'), 'a encomenda devia ter ficado recebida');
+      assert.ok(r.enc.sugestao.length < antes.length, 'o artigo recebido devia sair da lista «abaixo do mínimo»');
+      return `entrada de ${r.mov[0].qtd} no lote E2E-1`;
+    });
+
     await check('Menu: "Comunicação" saiu; #/comunicacao/* leva ao sítio novo no Comercial', async () => {
       await page.setViewportSize({ width: 1366, height: 768 });
       const menu = await page.locator('#nav a').allInnerTexts();

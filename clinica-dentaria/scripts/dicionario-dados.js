@@ -151,6 +151,7 @@ const T = {
     alterado_por: 'Último utilizador que alterou a ficha (→ users.id).',
     alterado_em: 'Data e hora da última alteração.',
     origem: 'Como o paciente chegou à clínica (lista configurável do módulo Comercial; herdada do contacto que deu origem à ficha). Sem relevância fiscal.',
+    seguro_validade: 'Data até à qual o seguro ou a convenção do paciente é válido; depois dela, os atos saem ao preço da clínica.',
   }],
   servicos: ['Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A designação de um serviço que já consta de documentos emitidos não se altera nem se apaga; desativa-se e cria-se outro.', {
     id: 'Chave interna.',
@@ -223,6 +224,10 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     cod_postal: 'Código postal da entidade (→ `documentos.cliente_cp`).',
     localidade: 'Localidade da entidade (→ `documentos.cliente_localidade`).',
     ativo: '1 = disponível.',
+    tipo: "Tipo de entidade: 'seguradora', 'subsistema', 'plano' ou 'outro'.",
+    telefone: 'Telefone de contacto da entidade.',
+    email: 'E-mail de contacto da entidade.',
+    observacoes: 'Notas internas (como pedir autorizações, prazos de submissão).',
   }],
   orcamentos: ['Orçamentos em rascunho (editáveis). "Emitir" cria o documento OR assinado em `documentos`; daí em diante o orçamento não se altera.', {
     id: 'Chave interna.',
@@ -248,6 +253,9 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     desconto_pct: 'Desconto em percentagem.',
     iva: 'Taxa de IVA em percentagem.',
     iva_id: 'Linha da tabela de IVA (→ ivas.id).',
+    conv_entidade_id: 'Entidade cuja tabela de preços (convenção) foi aplicada a esta linha (→ entidades.id).',
+    parte_entidade: 'Parte da linha a cargo da entidade, em euros, segundo a tabela dela (informativo: não entra na emissão).',
+    parte_paciente: 'Parte da linha a cargo do paciente, em euros.',
   }],
   tratamentos: ['Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao documento que o faturou, ou marcado como oferta.', {
     id: 'Chave interna.',
@@ -272,6 +280,13 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     oferta_por: 'Utilizador que registou a oferta (→ users.id).',
     oferta_em: 'Data e hora do registo da oferta.',
     cheque_id: 'Cheque-dentista que paga o ato (→ cheques_dentista.id); com ele o ato não fica por cobrar ao paciente.',
+    conv_entidade_id: 'Entidade cuja tabela de preços (convenção) foi aplicada ao ato (→ entidades.id); vazio = preço da clínica.',
+    conv_codigo: 'Código do ato na tabela da entidade.',
+    parte_entidade: 'Parte do valor do ato a cargo da entidade, em euros, segundo a tabela dela (registo de controlo; não altera a cobrança).',
+    parte_paciente: 'Parte do valor do ato a cargo do paciente, em euros.',
+    conv_estado: "Controlo, marcado à mão, do valor a receber da entidade: 'por_faturar' (ou vazio), 'faturado', 'recebido'. Não emite documentos.",
+    conv_estado_em: 'Data e hora da última mudança de `conv_estado`.',
+    conv_ref: 'Referência livre desse controlo (n.º da fatura ou do lote no portal da entidade).',
   }],
   cheques_dentista: ['Cheques-dentista (PNPSO, SNS) dos pacientes. Cada cheque é faturado de uma vez à entidade pagadora configurada (fatura normal, sem regras fiscais próprias); o paciente não paga os atos ligados ao cheque.', {
     id: 'Identificador interno.',
@@ -338,6 +353,14 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   consent_docs: ['Documentos para assinar de cada paciente: consentimentos, RGPD, autorização de imagem, anamnese preenchida pelo paciente e aceitação de orçamento. Guarda o texto final, a via (clínica ou Área do paciente), o estado (pendente, assinado, recusado, anulado), quem assinou (e o encarregado), as imagens das assinaturas, a data e hora, o utilizador da sessão ou o endereço, e o resumo SHA-256 do conjunto. O trigger `consent_docs_imutavel` impede alterar ou apagar um documento que já não esteja pendente (passa só a anulação e a validação da anamnese).'],
   portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
   tarefas: ['Tarefas da equipa (recados internos): o texto, para quem é (uma pessoa, um perfil ou toda a equipa), data-limite e paciente opcionais, quem a criou e quem a deu por feita. Sem relevância fiscal.'],
+  // frente ENTIDADES (ronda 4) — registos de controlo, sem relevância fiscal
+  convencao_precos: ['Tabela de preços por entidade (convenção): por tratamento, o preço convencionado, a parte da entidade (em euros ou em percentagem), o código do ato na entidade e se exige autorização. Serve para propor o preço do ato; não emite nada.'],
+  autorizacoes: ['Pedidos de autorização a entidades, por ato ou por orçamento: por pedir, pedida, aprovada (com número) ou recusada, com as datas. Não se apagam: anulam-se com motivo.'],
+  equipamentos: ['Registos de qualidade: equipamentos da clínica (autoclave, radiologia, compressor…), com a data e a validade do registo da prática de radiologia nos de RX.'],
+  equipamento_registos: ['Registos de qualidade: manutenções, calibrações e testes de cada equipamento, com a data da próxima. Não se apagam: anulam-se com motivo.'],
+  esterilizacao_ciclos: ['Registos de qualidade: ciclos de esterilização (autoclave, n.º do ciclo, tipo, indicadores físico, químico e biológico, resultado, operador). Não se apagam: anulam-se com motivo.'],
+  encomendas: ['Encomendas a fornecedores (rascunho, enviada, recebida, anulada). A receção dá entrada em `movimentos_stock`. Não são documentos fiscais.'],
+  encomenda_linhas: ['Linhas das encomendas: artigo, quantidade pedida e, na receção, quantidade recebida, lote e validade.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio
