@@ -5,6 +5,9 @@ const podeComercial = () => ['admin', 'rececao'].includes(App.user?.perfil);
 const CM = { filtro: '', estado: 'abertos', q: '', periodo: 'trimestre' };
 const CM_TABS = [['hoje', 'Hoje'], ['contactos', 'Contactos'], ['campanhas', 'Campanhas'], ['indicadores', 'Indicadores'], ['mensagens', 'Mensagens']];
 // vermelho = por fazer, azul = feito, cinzento = neutro
+// tom do motivo na lista «Hoje»: alerta (está a perder-se: vermelho), por fazer hoje (ponto vermelho, texto escuro), à espera de resposta ou de prazo (âmbar), rotina (cinzento)
+const cmTom = i => ['desmarcacao', 'falta', 'contacto_faltou'].includes(i.tipo) || /^Atrasado|fora de prazo|caduca hoje/.test(i.motivo) ? 'danger'
+  : ['contacto_novo', 'contacto_acao'].includes(i.tipo) ? 'fazer' : ['revisao', 'contacto_parado'].includes(i.tipo) ? '' : 'espera';
 const CM_ESTADOS = { novo: ['Novo', 'danger'], contactado: ['Contactado', ''], agendado: ['Agendado', 'info'], compareceu: ['Compareceu', 'ok'], perdido: ['Perdido', ''] };
 const CM_TIPOS = { chamada: 'Chamada', sms: 'SMS', email: 'E-mail', presencial: 'Presencial', nota: 'Nota' };
 const CM_RESULTADOS = ['Atendeu', 'Não atendeu', 'Deixou mensagem', 'Sem interesse'];
@@ -70,7 +73,7 @@ async function cmHoje(body) {
         <button class="${CM.filtro ? '' : 'active'}" data-f="" aria-pressed="${!CM.filtro}">Tudo <b>${r.itens.length}</b></button>
         ${CM_FILTROS.filter(([k]) => conta(k)).map(([k, l]) => `<button class="${CM.filtro === k ? 'active' : ''}" data-f="${k}" aria-pressed="${CM.filtro === k}">${l} <b>${conta(k)}</b></button>`).join('')}</div>
       <div class="card cm-card"><ul class="cm-lista">${itens.map((i, n) => `<li data-i="${n}">
-        <div class="cm-quem">${quem(i)} <span class="badge danger">${esc(i.motivo)}</span><div class="small muted">${esc(i.detalhe || '')}</div></div>
+        <div class="cm-quem">${quem(i)} <span class="badge ${cmTom(i)}">${esc(i.motivo)}</span><div class="small muted">${esc(i.detalhe || '')}</div></div>
         <div class="cm-contacto">${cmTel(i.telemovel)} ${cmMail(i.email, true)}${!i.telemovel && !i.email ? '<span class="muted small">sem contacto na ficha</span>' : ''}</div>
         <div class="cm-acoes"><button class="sm cm-btn" data-acao="${i.acao}">${CM_ACOES[i.acao]}</button>
           <details class="mais"><summary class="btn sm" aria-label="Mais ações para ${esc(i.nome)}">Mais ⋯</summary><div class="mais-menu" role="menu">${mais(i)}</div></details></div>
@@ -79,7 +82,7 @@ async function cmHoje(body) {
   if (r.feitos.length) body.insertAdjacentHTML('beforeend', `<details class="card cm-feitos" ${r.itens.length ? '' : 'open'}><summary>Tratado hoje <span class="badge ok">${r.feitos.length}</span></summary>
     <ul class="cm-lista">${r.feitos.map(f => `<li><div class="cm-quem">${esc(f.titulo)}${f.nota ? `<div class="small muted">${esc(f.nota)}</div>` : ''}</div>
       <div class="small muted nowrap">${fmtTime(f.data.replace(' ', 'T'))} · ${esc(f.user_nome || '')}</div>
-      <div><span class="badge ${f.estado === 'adiado' ? '' : 'ok'}">${f.estado === 'adiado' ? 'Adiado para ' + fmtDate(f.ate) : f.estado === 'perdido' ? 'Perdido' : 'Feito'}</span></div></li>`).join('')}</ul></details>`);
+      <div><span class="badge ${f.estado === 'adiado' ? 'espera' : f.estado === 'perdido' ? '' : 'ok'}">${f.estado === 'adiado' ? 'Adiado para ' + fmtDate(f.ate) : f.estado === 'perdido' ? 'Perdido' : 'Feito'}</span></div></li>`).join('')}</ul></details>`);
   if ($('#cm-vazio-novo')) $('#cm-vazio-novo').onclick = () => cmContacto(null);
   $$('.cm-chips button', body).forEach(b => b.onclick = () => { CM.filtro = b.dataset.f; render(); });
   $$('[data-contacto]', body).forEach(b => b.onclick = () => cmContacto(Number(b.dataset.contacto)));
