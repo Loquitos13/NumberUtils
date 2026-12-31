@@ -883,3 +883,34 @@ td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
 /* Início com o dia cheio: o nome do paciente tem largura para caber numa linha; dois estados seguidos não se colam */
 @media (min-width: 701px) { #in-hoje td.f-est .badge { display: flex; align-items: center; width: max-content; margin-left: 0; } #in-hoje td.f-quem { width: 36%; } }
 .badge + .badge { margin-left: 10px; }
+
+/* ===== frente ENTIDADES (ronda 4): convenções, autorizações, valores a receber, qualidade, encomendas, folhas para afixar ===== */
+.cv-intro { margin: 0 0 14px; max-width: 78ch; }
+.cv-h { font-size: 1rem; margin: 26px 0 10px; }
+.cv-ent { margin: 0 0 16px; } .cv-ent h2 { margin: 4px 0 2px; font-size: 1.25rem; } .cv-obs { margin: 8px 0 0; max-width: 78ch; }
+.cv-res { margin-bottom: 4px; }
+/* «Paciente X · Entidade Y»: por baixo do valor, mais pequeno e sem cor */
+.conv-partes { display: block; font-size: .8rem; font-weight: 400; color: var(--graphite); white-space: nowrap; }
+.tp-sel .conv-partes { text-align: right; } .od-hist .conv-partes { text-align: right; }
+.conv-orc { margin: 6px 0 0; color: var(--graphite); } .conv-orc b { color: var(--ink); font-weight: 600; }
+p.conv-orc { margin: -6px 0 10px; }
+/* datas a vencer: a mesma lista de avisos do Painel */
+.ql-avisos { list-style: none; margin: 0 0 18px; padding: 0; }
+.ql-avisos li { display: flex; gap: 10px; align-items: flex-start; padding: 1px 0 1px 12px; border-left: 3px solid var(--red); margin-top: 8px; }
+.ql-avisos li .grow { min-width: 0; overflow-wrap: anywhere; }
+.en-forn { margin-top: 10px; flex-wrap: wrap; gap: 8px; }
+.cv-l table.t td.f-fim .mais { display: inline-block; vertical-align: middle; }
+@media (max-width: 700px) {
+  .conv-partes { white-space: normal; }
+  .cv-res tfoot, .cv-res.fichas-sm table.t td:has(> .cv-tr) { display: none; }
+  .en-rec table.t, .en-rec table.t tbody, .en-rec table.t tr { display: block; } .en-rec table.t thead { display: none; }
+  .en-rec table.t tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; padding: 10px 0; border-bottom: 1px solid var(--rule-2); }
+  .en-rec table.t td { border: 0; padding: 0; } .en-rec table.t td:first-child { grid-column: 1 / -1; font-weight: 600; } .en-rec table.t td:nth-child(2) { text-align: left; align-self: center; }
+  .en-rec table.t td:nth-child(5) { grid-column: 1 / -1; }
+}
+/* folhas para afixar (impressão) */
+.afx-cab { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 14px; }
+.afx-cab h1 { font-size: 22px; margin: 0; text-align: right; } .afx-clinica { font-size: 16px; font-weight: 700; }
+.afx table { width: 100%; border-collapse: collapse; margin: 0 0 12px; break-inside: avoid; }
+.afx th { text-align: left; border-bottom: 1px solid #000; padding: 6px 4px 3px; font-size: 13px; } .afx td { padding: 3px 4px; border-bottom: 1px solid #ddd; }
+.afx .afx-v { text-align: right; white-space: nowrap; width: 110px; } .afx .afx-n { color: #555; font-size: .9em; }

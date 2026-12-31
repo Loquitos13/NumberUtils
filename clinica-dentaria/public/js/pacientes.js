@@ -50,7 +50,7 @@ async function editPaciente(id, onSaved, prefill = {}) {
     <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar — titular (deixe vazio se for o titular)')}</div>
     ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor) — na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
     <datalist id="dl-nac">${['Portuguesa', 'Brasileira', 'Angolana', 'Cabo-verdiana', 'Espanhola', 'Francesa', 'Inglesa', 'Ucraniana', 'Romena'].map(n => `<option value="${n}">`).join('')}</datalist>
-    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}
+    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}${fld('Validade do seguro', inp('seguro_validade', p.seguro_validade, 'type="date"'))}
     ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
     ${fld('Razão da 1.ª visita', sel('razao_visita_id', opts(lk.razoes, p.razao_visita_id, { empty: '—', label: 'descricao', only: x => x.ativo })), 's2')}
     ${fld('Observações', txt('notas', p.notas), 's4')}
@@ -304,7 +304,7 @@ async function tabTratamentos(el, p) {
       { h: 'Data', cls: 'nowrap f-meta f-ini', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap f-meta', f: t => `${t.dente ? '<span class="f-rot">dente </span>' : ''}<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
       { h: 'Tratamento', cls: 'f-quem', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap f-meta', f: t => esc(t.medico_nome) },
       { h: 'Estado', cls: 'nowrap f-est', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
-      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
+      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') + convPartes(t) },
       { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
     ], { empty: st.filtro === 'todos' ? 'Sem tratamentos registados' : 'Nenhum tratamento neste estado', rowCls: t => 'row-' + t._e })}</div>
     <div class="row" style="margin-top:8px">

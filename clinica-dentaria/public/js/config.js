@@ -347,6 +347,7 @@ function painelLinhas(p) {
     q.total ? lin(!q.a_caducar && !q.por_faturar && q.entidade_ok, 'Cheques-dentista', [!q.entidade_ok && 'falta o NIF da entidade que os paga', q.a_caducar && `${q.a_caducar} a caducar por utilizar`,
       q.por_faturar && `${q.por_faturar} por faturar`, q.por_receber && `${pl(q.por_receber, 'faturado', 'faturados')} à espera de pagamento`].filter(Boolean).join(' · ') || 'Nada a caducar nem por faturar.', q.entidade_ok ? '#/cheques' : '#/config/cheque', q.entidade_ok ? 'Abrir' : 'Preencher') : '',
     lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
+    ...entidadesPainel(p),
   ].filter(Boolean);
 }
 // Início do administrador: o mês em números, o que está por tratar e os atalhos; o que é técnico fica recolhido em "Sistema"

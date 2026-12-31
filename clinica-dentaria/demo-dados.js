@@ -362,6 +362,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
   sms.sort((a, b) => a[3].localeCompare(b[3])); // o histórico lista do mais recente para o mais antigo pela ordem de registo
   inserir('sms_historico', ['paciente_id', 'telefone', 'texto', 'data', 'estado', 'user_id', 'canal', 'erro', 'marcacao_id', 'origem', 'reenvios', 'proxima_em'], sms, false);
 
+  require('./demo-entidades')({ run, all, inserir, data, rececao }); // convenções, autorizações, qualidade e encomendas (frente ENTIDADES)
   // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
   run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
 };

@@ -2,7 +2,7 @@
 /* Arranque, menu, login e atalhos globais */
 const NAV = [
   ['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['pacientes', 'users', 'Pacientes'], ['comercial', 'funnel', 'Comercial', ['admin', 'rececao']], ['faturacao', 'receipt', 'Faturação'],
-  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['listagens', 'chart', 'Relatórios'],
+  ['proteses', 'tooth', 'Próteses'], ['stocks', 'box', 'Stocks'], ['qualidade', 'list', 'Qualidade'], ['listagens', 'chart', 'Relatórios'],
   'sep', ['config', 'settings', 'Configuração'],
 ];
 

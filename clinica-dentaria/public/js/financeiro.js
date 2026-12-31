@@ -425,14 +425,14 @@ async function editOrcamento(id, { paciente, linhas } = {}) {
     const r = id ? await PUT('orcamentos/' + id, { ...payload, estado: o.estado }) : await POST('orcamentos', payload);
     toast('Orçamento guardado'); verOrcamento(r.id); if (['orcamentos', 'paciente'].includes(App.current)) render();
   } }],
-  onOpen: c => { bindPacField($('form', c.body), 'paciente_id'); linhasEditor($('#oe-linhas', c.body), ls); } });
+  onOpen: c => { bindPacField($('form', c.body), 'paciente_id'); linhasEditor($('#oe-linhas', c.body), ls); convOrcamento($('#oe-linhas', c.body), ls, $('form', c.body)); } });
 }
 // resumo no ecrã de um rascunho (o rascunho não se imprime: só o orçamento emitido é um documento)
 function orcResumo(o) {
   return `<p style="margin-top:0"><b>${esc(o.paciente_nome)}</b> <span class="muted">(proc. ${esc(o.paciente_numero)})</span>${o.medico_nome ? ' · ' + esc(o.medico_nome) : ''} · ${fmtDate(o.data)} · válido até ${fmtDate(o.validade)}</p>
     ${table(o.linhas, [{ h: 'Tratamento', f: l => esc(l.descricao) }, { h: 'Dente', f: l => esc(l.dente) }, { h: 'Qtd', cls: 'right', f: l => num(l.qtd) }, { h: 'Preço', cls: 'right', f: l => eur(l.preco) },
       { h: 'Desc.', cls: 'right', f: l => l.desconto_pct ? num(l.desconto_pct) + '%' : '' }, { h: 'Total', cls: 'right', f: l => eur(totLinha(l)) }])}
-    <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
+    <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${convOrcResumo(o)}${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
     <p class="small muted" style="margin-bottom:0">Rascunho: pode editar à vontade. “Emitir” dá-lhe número e assinatura para o entregar ao paciente — depois disso só se imprime ou anula.</p>`;
 }
 async function verOrcamento(id) {

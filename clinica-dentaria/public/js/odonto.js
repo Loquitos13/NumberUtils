@@ -64,15 +64,15 @@ async function odontograma(el, p, opts = {}) {
   // serviços agrupados por especialidade
   const grupos = {};
   for (const sv of ativos(lk.servicos)) (grupos[byId(lk.especialidades, sv.especialidade_id)?.nome || 'Outros'] ||= []).push(sv);
-  const freq = await servicosFrequentes(m?.medico_id || App.user.medico_id);
+  const freq = await servicosFrequentes(m?.medico_id || App.user.medico_id); await convCarregar(p);
   const atalhos = [...ativos(lk.servicos).filter(x => x.atalho), ...freq.map(f => byId(lk.servicos, f.servico_id)).filter(x => x && x.ativo)]
     .filter((x, k, a) => a.findIndex(y => y.id === x.id) === k).slice(0, 12);
   const svSel = byId(lk.servicos, st.serv);
   const picker = `<div class="tp">
-      <div class="tp-sel ${svSel ? '' : 'od-hint'}" id="tp-sel">${svSel ? `<b>${esc(svSel.nome)}</b><span class="num">${eur(svSel.preco)}</span>` : '<span class="muted">Escolha o tratamento abaixo</span>'}</div>
+      <div class="tp-sel ${svSel ? '' : 'od-hint'}" id="tp-sel">${svSel ? `<b>${esc(svSel.nome)}</b><span class="num">${convPreco(p, svSel, true)}</span>` : '<span class="muted">Escolha o tratamento abaixo</span>'}</div>
       ${atalhos.length ? `<div class="tp-chips" aria-label="Atalhos">${atalhos.map(x => `<button type="button" class="chip ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" title="${esc(x.nome)} — ${eur(x.preco)} · duplo clique: marcar necessário">${esc(nomeCurto(x.nome))}</button>`).join('')}</div>` : ''}
       <input id="od-q" type="search" placeholder="Procurar tratamento…" autocomplete="off">
-      <div class="tp-list" id="tp-list">${Object.entries(grupos).map(([g, l]) => `<div class="tp-g" data-g>${esc(g)}</div>${l.map(x => `<button type="button" class="tp-i ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" data-txt="${esc((x.nome + ' ' + (x.codigo || '')).toLowerCase())}"><span>${esc(x.nome)}</span><span class="num muted">${eur(x.preco)}</span></button>`).join('')}`).join('')}</div>
+      <div class="tp-list" id="tp-list">${Object.entries(grupos).map(([g, l]) => `<div class="tp-g" data-g>${esc(g)}</div>${l.map(x => `<button type="button" class="tp-i ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" data-txt="${esc((x.nome + ' ' + (x.codigo || '')).toLowerCase())}"><span>${esc(x.nome)}</span><span class="num muted">${convPreco(p, x)}</span></button>`).join('')}`).join('')}</div>
     </div>`;
   // partes do painel que dependem da seleção (redesenhadas sem voltar ao servidor)
   const selHtml = () => { const s = selList();
@@ -189,7 +189,7 @@ async function odontograma(el, p, opts = {}) {
   // seletor: escolher, pesquisar
   const marcar = id => { st.serv = id; const x = byId(lk.servicos, id);
     $$('[data-sv]', el).forEach(b => b.classList.toggle('on', Number(b.dataset.sv) === id));
-    $('#tp-sel', el).classList.remove('od-hint'); $('#tp-sel', el).innerHTML = `<b>${esc(x.nome)}</b><span class="num">${eur(x.preco)}</span>`; };
+    $('#tp-sel', el).classList.remove('od-hint'); $('#tp-sel', el).innerHTML = `<b>${esc(x.nome)}</b><span class="num">${convPreco(p, x, true)}</span>`; };
   $$('[data-sv]', el).forEach(b => { b.onclick = () => marcar(Number(b.dataset.sv)); b.ondblclick = () => { marcar(Number(b.dataset.sv)); add('planeado'); }; });
   const q = $('#od-q', el);
   q.oninput = () => {
@@ -266,7 +266,7 @@ route('consulta', async (view, [id]) => {
     const feito = nesta.filter(t => t.estado === 'realizado'), nec = trat.filter(t => t.estado === 'planeado');
     const hoje = nec.filter(t => t.marcacao_id === m.id), plano = nec.filter(t => t.marcacao_id !== m.id);
     const linha = (t, act2, oculta) => `<li class="${t.estado === 'planeado' ? 'is-nec' : 'is-feito'}${oculta ? ' hidden' : ''}"><span class="mark"></span><span class="grow">${esc(t.descricao)}${t.dente ? ` <span class="muted num">${esc(t.dente)}${t.faces ? ' ' + esc(t.faces) : ''}</span>` : ''} ${chequeMarca(t, chqs)}</span>
-      ${t.estado !== 'realizado' ? '' : t.oferta_motivo && !t.documento_id ? '<span class="badge">Oferta</span>' : t.cheque_id ? `<span class="st st-${estadoTrat(t).k}">${estadoTrat(t).l}</span>` : estadoChip(t)}<span class="num">${eur(liqTrat(t))}</span>${act2 || ''}</li>`;
+      ${t.estado !== 'realizado' ? '' : t.oferta_motivo && !t.documento_id ? '<span class="badge">Oferta</span>' : t.cheque_id ? `<span class="st st-${estadoTrat(t).k}">${estadoTrat(t).l}</span>` : estadoChip(t)}<span class="num">${eur(liqTrat(t))}${convPartes(t)}</span>${act2 || ''}</li>`;
     $('#cs-resumo').innerHTML = `${hoje.length ? `<h2 class="h-card">Previsto para esta consulta</h2><ul class="od-hist">${hoje.map(t => linha(t, ` <button class="sm" data-fazer="${t.id}">Feito</button>`)).join('')}</ul><div style="height:12px"></div>` : ''}
       <h2 class="h-card">Feito nesta consulta</h2>
       ${feito.length ? `<ul class="od-hist">${feito.map(t => linha(t, t.documento_id ? ` <a href="#" data-doc="${t.documento_id}" class="small" title="Ver documento">ver</a>` : '')).join('')}</ul>` : '<p class="muted small">Nada registado ainda. Selecione dentes no odontograma e carregue em "Feito".</p>'}
