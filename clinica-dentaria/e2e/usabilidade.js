@@ -1724,6 +1724,7 @@ async function main() {
       await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/inicio'); await page.waitForSelector('#in-vagas-dec');
       const [dec] = (await page.evaluate(() => GET('dashboard'))).vagas_decididas;
       assert.ok(dec && dec.ocupada_nome, 'a vaga aceite há pouco aparece em «Vagas decididas há pouco»');
+      const antes = (await page.evaluate(() => GET('dashboard'))).vagas_por_validar.length; // os dados de demonstração trazem outras vagas por validar
       const naHora = async () => (await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), dec.inicio.slice(0, 10))).filter(m => m.inicio === dec.inicio && m.medico_id === dec.medico_id && m.estado_categoria !== 'INATIVAS');
       assert.equal((await naHora()).length, 1);
       // mais gente na lista de espera desse médico, para a receção poder escolher
@@ -1747,7 +1748,7 @@ async function main() {
       const t1 = await esperaToast(/^Consulta de .* desfeita/, 5000); assert.match(t1.t, /Ligue ao paciente/, 'sem SMS configurado, a receção é avisada para ligar');
       await page.waitForSelector(`${modalTopo} #au-fila li.au-seg`); await idle();
       assert.equal((await naHora()).length, 0, 'a consulta foi desfeita');
-      assert.match(await page.locator('#in-vagas h3').innerText(), /^Vagas por validar\s+1$/);
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${antes + 1}$`));
       assert.ok(await page.locator(`${modalTopo} [data-atribuir]`).count() >= 2, 'a lista de espera do médico está no mesmo modal, com «Dar a vaga»');
       // recusar sem sair da janela: o motivo escreve-se na própria linha
       await page.click(`${modalTopo} [data-recusar]`);
@@ -1755,7 +1756,7 @@ async function main() {
       await mot.fill('Precisa de consulta mais longa'); await page.keyboard.press('Enter');
       await page.waitForSelector(`${modalTopo} #au-fila li.au-dec [data-voltar]`); await idle();
       assert.match(await page.locator(`${modalTopo} #au-fila`).innerText(), /Recusado[\s\S]*motivo: Precisa de consulta mais longa[\s\S]*Voltar para pendente/);
-      assert.equal(await page.locator('#in-vagas').count(), 0, 'sem pedidos por validar');
+      if (antes) assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${antes}$`)); else assert.equal(await page.locator('#in-vagas').count(), 0, 'sem pedidos por validar');
       // dar a vaga a quem não pediu
       const alvo = novos[1];
       await page.locator(`${modalTopo} #au-espera li`, { hasText: alvo.nome }).locator('[data-atribuir]').click();
