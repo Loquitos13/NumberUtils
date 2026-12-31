@@ -185,6 +185,7 @@ clinica-dentaria/
 ├── perio.js         Periodontograma (exames e índices)
 ├── anexos.js        Ficheiros do paciente (upload, download, apagar)
 ├── importar.js      Importação de pacientes a partir de CSV ou Excel (xlsx.js lê o .xlsx)
+├── rececao.js       Receção: horas do percurso da consulta, sala de espera, lista de saída, "ontem ficou por fazer", tarefas da equipa
 ├── zip.js           Escritor ZIP mínimo (cópia de segurança)
 ├── db-worker.js     Ponte síncrona para o Postgres (PGlite embutido ou, com DATABASE_URL, um servidor Postgres)
 ├── api/index.js     Entrada na Vercel (a função serverless que recebe todos os pedidos)
@@ -201,7 +202,7 @@ clinica-dentaria/
     ├── index.html
     ├── app.css · comercial.css
     └── js/  contas · core · agenda · pacientes · anamnese · dentes · odonto · anexos · perio · financeiro (documentos, recibos, conta corrente)
-             · cobranca (janela "Cobrar" e adiantamentos) · cheques (cheque-dentista) · comercial (CRM) · modulos · listagens · csv · importar · config
+             · cobranca (janela "Cobrar" e adiantamentos) · cheques (cheque-dentista) · comercial (CRM) · modulos · listagens · csv · importar · rececao · config
              · fiscal (Configuração › Faturação certificada e Faturação › SAF-T) · main
 ```
 

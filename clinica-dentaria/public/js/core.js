@@ -59,6 +59,7 @@ async function api(method, url, body, { fica = false } = {}) {
   const data = ct.includes('json') ? await r.json() : await r.text();
   if (velho()) return NUNCA;
   if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; e.codigo = data && data.codigo; throw e; }
+  if (method !== 'GET') document.dispatchEvent(new CustomEvent('rc-api', { detail: { metodo: method, url, corpo: body, res: data } })); // rececao.js: lista de saída ao concluir/cobrar
   return data;
 }
 const GET = u => api('GET', u), POST = (u, b) => api('POST', u, b || {}), PUT = (u, b) => api('PUT', u, b || {}), DEL = u => api('DELETE', u);

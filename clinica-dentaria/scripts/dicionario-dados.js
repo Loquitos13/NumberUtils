@@ -334,6 +334,7 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   importacoes: ['Importações de fichas a partir de um ficheiro de outro programa: quem, quando, as contagens, as colunas escolhidas e o relatório linha a linha. O ficheiro carregado não fica guardado.'],
   importacao_fichas: ['Fichas que cada importação criou ou completou (com os campos preenchidos): é o que permite desfazer a última importação.'],
   portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
+  tarefas: ['Tarefas da equipa (recados internos): o texto, para quem é (uma pessoa, um perfil ou toda a equipa), data-limite e paciente opcionais, quem a criou e quem a deu por feita. Sem relevância fiscal.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio

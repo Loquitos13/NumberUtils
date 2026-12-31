@@ -84,6 +84,10 @@ before(async () => {
   // uma oferta de P2 (relatório de ofertas)
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco, oferta_motivo, oferta_em) VALUES (?,?,'Destartarização','realizado',?,30,'cortesia',?)", P2, MB, HOJE, HOJE + ' 10:00');
   for (const k of ['condicao', 'nota', 'anexo', 'cheque']) await novo[k](P2);
+  // receção: uma tarefa da equipa sobre P2 e P2 na sala de espera do Dr. Beta (hoje)
+  await ok('POST', 'rececao/tarefas', { texto: 'Ligar ao paciente', paciente_id: P2 }, 'rececao');
+  const espera = (await ok('POST', 'marcacoes', { paciente_id: P2, medico_id: MB, inicio: `${HOJE}T08:00`, fim: `${HOJE}T08:15`, forcar: true, sem_aviso: 1 })).id;
+  await ok('PUT', `marcacoes/${espera}`, { estado_id: est('Presente'), forcar: true });
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -91,6 +95,7 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 let nCheque = 0;
 const novo = {
   marcacao: async p => { const [i, f] = proxHorario(); return (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: p === P1 ? MA : MB, inicio: i, fim: f, forcar: true, sem_aviso: 1 })).id; },
+  presente: async p => { const id = await novo.marcacao(p); await ok('PUT', `marcacoes/${id}`, { estado_id: D.get("SELECT id FROM estados WHERE nome='Presente'").id, forcar: true }); return id; },
   tratamento: async p => (await ok('POST', 't/tratamentos', { paciente_id: p, descricao: 'Restauração', estado: 'planeado', preco: 10 })).id,
   condicao: async p => (await ok('POST', 't/dentes_condicoes', { paciente_id: p, dente: '11', condicao: 'carie' })).id,
   protese: async p => (await ok('POST', 't/proteses', { paciente_id: p, descricao: 'Coroa' })).id,
@@ -125,6 +130,13 @@ const ROTAS = [
   p => ['POST', `pacientes/${p}/adiantamento`, { valor: 10, pagamentos: [{ mecanismo: 'NU', valor: 10 }] }],
   async p => ['GET', `perio/${await novo.perio(p)}`],
   async p => ['PUT', `perio/${await novo.perio(p)}`, { notas: 'x' }],
+  // receção: lista de saída e "a sair" de uma consulta, tarefas com paciente (rececao.js)
+  async p => ['GET', `rececao/saida/${await novo.marcacao(p)}`],
+  async p => ['POST', `rececao/saida/${await novo.marcacao(p)}/dispensar`, { linha: 'nota' }],
+  async p => ['POST', `rececao/marcacoes/${await novo.presente(p)}/sair`, {}],
+  p => ['POST', 'rececao/tarefas', { texto: 'Ligar ao paciente', paciente_id: p }],
+  async p => ['POST', 'rececao/tarefas', { texto: 'Rever a consulta', marcacao_id: await novo.marcacao(p) }],
+  p => ['GET', `rececao/tarefas?paciente_id=${p}`],
   p => ['POST', 'notas', { paciente_id: p, texto: 'nota do médico' }],
   async p => ['GET', `marcacoes/${await novo.marcacao(p)}`],
   async p => ['PUT', `marcacoes/${await novo.marcacao(p)}`, { notas: 'x' }],
@@ -206,7 +218,7 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
 const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
-  'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
+  'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar', 'rececao/tarefas', 'rececao/resumo',
   ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
   const falhas = [];

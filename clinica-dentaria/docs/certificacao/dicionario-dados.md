@@ -469,7 +469,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `interacoes` | Comercial: histórico de contactos por pessoa (chamada, SMS, e-mail, WhatsApp, presencial, nota), com resultado, quem registou e quando; liga a um contacto do funil e/ou a um paciente. | id, contacto_id, paciente_id, tipo, direcao, texto, resultado, user_id, data |
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
-| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico, portal |
+| `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico, portal, chegou_em, gabinete_em, saida_em, concluida_em, saida_dispensas |
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
@@ -487,4 +487,5 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
 | `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id, reenvios, proxima_em, carga |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
+| `tarefas` | Tarefas da equipa (recados internos): o texto, para quem é (uma pessoa, um perfil ou toda a equipa), data-limite e paciente opcionais, quem a criou e quem a deu por feita. Sem relevância fiscal. | id, texto, para_user_id, para_perfil, limite, paciente_id, marcacao_id, criado_por, criado_em, feita_em, feita_por |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |

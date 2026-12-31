@@ -1110,6 +1110,99 @@ async function main() {
         assert.equal(await page.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id)); await fecharModais();
         return `"${erro.slice(0, 70)}…"`;
       });
+      // ---------- receção: sala de espera, lista de saída, tarefas (rececao.js) ----------
+      await check('Sala de espera: a chegada fica com hora; Início e topo mostram a espera; a médica vê "À minha espera", chama e dá por terminada', async () => {
+        const m = await rec.pg.evaluate(async ([pid, med]) => {
+          const h = new Date(), p2 = n => String(n).padStart(2, '0'), t = `${isoDate()}T${p2(h.getHours())}:${p2(h.getMinutes())}`;
+          const m = await POST('marcacoes', { paciente_id: pid, medico_id: med, inicio: t, fim: t.slice(0, 11) + '23:59', forcar: true, sem_aviso: 1 });
+          await PUT('marcacoes/' + m.id, { estado_id: L().estados.find(e => e.nome === 'Presente').id, forcar: true });
+          return GET('marcacoes/' + m.id);
+        }, [meu.id, anaMed]);
+        assert.equal(m.fase, 'chegou'); assert.match(m.chegou_em, /^\d{4}-\d\d-\d\d \d\d:\d\d/);
+        await rec.nav('#/inicio');
+        const linha = rec.pg.locator('#in-hoje tr', { hasText: meu.nome }).filter({ has: rec.pg.locator('.rc-esp') }).first();
+        assert.match(await linha.locator('.rc-esp').innerText(), /chegou agora|espera há \d+ min/);
+        assert.ok(/ambar|verde|vermelho/.test(await linha.locator('.rc-esp').getAttribute('class')), 'a espera tem cor');
+        assert.match(await rec.pg.locator('#rc-topo-espera').innerText(), /Sala de espera:\s*[1-9]/);
+        const { pg } = ana; await ana.nav('#/inicio');
+        assert.match(await pg.locator('#rc-topo-espera').innerText(), /À minha espera:\s*[1-9]/);
+        await pg.click('#rc-topo-espera'); await pg.waitForSelector(`${modalTopo} #rc-sala li`);
+        const li = pg.locator(`${modalTopo} #rc-sala li`, { hasText: meu.nome }).last();
+        assert.match(await li.innerText(), /chegou agora|espera há \d+ min/);
+        await li.locator('[data-rc-chamar]').click(); await ana.idle();
+        const gab = pg.locator(`${modalTopo} #rc-sala li`, { hasText: meu.nome }).last();
+        assert.match(await gab.innerText(), /desde as \d\d:\d\d/, 'passou para "Em gabinete"');
+        await gab.locator('[data-rc-sair]').click(); await ana.idle();
+        const fim = await pg.evaluate(id => GET('marcacoes/' + id), m.id);
+        assert.deepEqual([fim.fase, fim.estado_nome, !!fim.gabinete_em, !!fim.saida_em], ['a_sair', 'Em consulta', true, true]);
+        await pg.keyboard.press('Escape'); await ana.idle();
+        await rec.nav('#/agenda'); await rec.nav('#/inicio');
+        assert.match((await rec.pg.locator('#in-hoje tr', { hasText: meu.nome }).allInnerTexts()).join(' | '), /a sair/);
+        return `chegou ${m.chegou_em.slice(11)} → gabinete ${fim.gabinete_em.slice(11)} → a sair ${fim.saida_em.slice(11)}`;
+      });
+
+      await check('Lista de saída: abre ao fechar a consulta só com o que falta; o e-mail grava-se ali; o resto dispensa-se; cabe a 390 px', async () => {
+        const { pg } = rec;
+        const d = await pg.evaluate(async med => {
+          const p = await POST('t/pacientes', { nome: 'Saída Semcontacto', data_nasc: '1985-02-03', telemovel: '900000193', medico_id: med });
+          const m = await POST('marcacoes', { paciente_id: p.id, medico_id: med, inicio: isoDate() + 'T23:30', fim: isoDate() + 'T23:45', forcar: true, sem_aviso: 1 });
+          return { pid: p.id, mid: m.id };
+        }, anaMed);
+        await pg.setViewportSize({ width: 390, height: 844 });
+        await rec.nav('#/inicio');
+        await pg.evaluate(mid => POST(`consultas/${mid}/cobrar`, { sem_cobranca: 'controlo' }), d.mid);
+        await pg.waitForSelector('#rc-saida-painel #rc-saida li');
+        assert.equal(await pg.locator('#rc-saida-painel h2').innerText(), 'Antes de Saída sair');
+        assert.equal(await pg.locator('.modal-bg').count(), 0, 'é um painel ao canto, não uma janela por cima do que se está a fazer');
+        const tipos = () => pg.evaluate(() => [...document.querySelectorAll('#rc-saida li')].map(li => li.dataset.linha));
+        assert.deepEqual(await tipos(), ['proxima', 'contactos', 'nota'], 'só as linhas que se aplicam (não há nada por cobrar)');
+        assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#rc-saida-painel button')].every(b => b.getBoundingClientRect().height >= 32 && b.getBoundingClientRect().right <= innerWidth)), 'a 390 px: sem scroll horizontal e botões com 32 px');
+        await pg.fill('#rc-saida input[name=email]', 'saida@example.com');
+        await pg.click('#rc-saida li[data-linha=contactos] [data-fazer]'); await rec.idle();
+        assert.deepEqual(await tipos(), ['proxima', 'nota']);
+        assert.equal((await pg.evaluate(id => GET('t/pacientes/' + id), d.pid)).email, 'saida@example.com');
+        await pg.click('#rc-saida li[data-linha=proxima] [data-dispensar]'); await rec.idle();
+        await pg.click('#rc-saida li[data-linha=nota] [data-fazer]'); await rec.idle(); // "Pedir ao médico": cria a tarefa e a linha sai
+        assert.match(await pg.locator('#rc-saida').innerText(), /Tudo tratado/);
+        const t = (await pg.evaluate(id => GET('rececao/tarefas?paciente_id=' + id), d.pid))[0];
+        assert.ok(t && /nota clínica/.test(t.texto) && t.para_nome, 'tarefa para a médica da consulta');
+        await pg.click('#rc-saida-painel [data-x]'); await rec.idle();
+        assert.equal(await pg.locator('#rc-saida-painel').count(), 0);
+        await pg.setViewportSize({ width: 1366, height: 768 });
+        return `3 linhas → e-mail gravado, próxima dispensada, nota pedida a ${t.para_nome}`;
+      });
+
+      await check('Tarefas e "Ontem ficou por fazer": criar na ficha, contador no topo, dar por feita; o Início não mostra zeros nem alarga a 390 px', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        const antes = Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, ''));
+        await pg.click('.ficha-lado details.mais summary'); await pg.click('#pf-tarefa');
+        await pg.waitForSelector(`${modalTopo} textarea[name=texto]`);
+        assert.equal(await pg.inputValue(`${modalTopo} [data-pac=paciente_id]`), meu.nome, 'a tarefa já vem com o paciente da ficha');
+        await pg.fill(`${modalTopo} textarea[name=texto]`, 'Tarefa e2e: ligar ao laboratório');
+        await pg.selectOption(`${modalTopo} select[name=para]`, 'perfil:rececao');
+        await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
+        assert.match(await pg.locator('#pf-tarefas').innerText(), /Tarefa e2e: ligar ao laboratório/, 'aparece na ficha');
+        assert.equal(Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, '')), antes + 1, 'contador do topo');
+        for (const w of [1366, 390]) {
+          await pg.setViewportSize({ width: w, height: 800 }); await rec.nav('#/inicio');
+          const r = await pg.evaluate(() => ({ sobra: document.documentElement.scrollWidth - innerWidth, tarefas: document.querySelector('#in-tarefas')?.innerText || '',
+            ontem: [...document.querySelectorAll('#rc-ontem [data-rc-ontem] b')].map(b => Number(b.textContent)) }));
+          assert.ok(r.sobra <= 0, `${w}px: scroll horizontal de ${r.sobra}px no Início`);
+          assert.match(r.tarefas, /Tarefa e2e/); assert.ok(r.ontem.length && r.ontem.every(n => n > 0), `${w}px: "ontem ficou por fazer" com zeros ou vazio (${r.ontem})`);
+        }
+        await pg.setViewportSize({ width: 1366, height: 768 });
+        await pg.click('#rc-ontem [data-rc-ontem]'); await pg.waitForSelector(`${modalTopo} #rc-ontem-lista li`);
+        const n = await pg.locator(`${modalTopo} #rc-ontem-lista li`).count();
+        await pg.keyboard.press('Escape'); await rec.idle();
+        await rec.nav('#/tarefas');
+        await pg.locator('.rc-tarefas li', { hasText: 'Tarefa e2e' }).locator('input[type=checkbox]').check(); await rec.idle();
+        assert.equal(await pg.locator('.rc-tarefas li', { hasText: 'Tarefa e2e' }).count(), 0, 'feita: sai da lista "Por fazer"');
+        assert.equal(Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, '')), antes);
+        // a médica não tem "ontem ficou por fazer" (é da receção e do administrador)
+        await ana.nav('#/inicio');
+        assert.equal(await ana.pg.locator('#rc-ontem').count(), 0); assert.equal(await ana.pg.locator('#in-tarefas').count(), 1);
+        return `tarefa criada na ficha e dada por feita; lista de ontem com ${n} linhas`;
+      });
     } finally { await rec.c.close(); await ana.c.close(); }
 
     // ---------- importar pacientes (Configuração › Sistema › Importar) ----------

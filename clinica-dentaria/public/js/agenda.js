@@ -231,7 +231,7 @@ async function drawAgenda() {
       h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, !inact && respostaTxt(e), portalTxt(e), cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
         style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};--md:${esc(e.medico_cor || e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
         title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${!inact && respostaTxt(e) ? ' · ' + respostaTxt(e) + (e.desmarcar_motivo ? ': ' + e.desmarcar_motivo : '') : ''}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
-        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
+        <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${rcEv(e)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
     }
     for (const { b, s0, e0 } of blks) {
       h += `<div class="blk" data-bl="${b.id}" style="top:${(s0 - t0) * pxMin}px;height:${(e0 - s0) * pxMin}px" title="${esc(b.tipo_nome + (b.motivo ? ': ' + b.motivo : ''))}"><span>${esc(b.tipo_nome)}${b.motivo ? ' — ' + esc(b.motivo) : ''}</span></div>`;
@@ -400,7 +400,7 @@ const respostaTxt = m => m.desmarcar_em ? 'pediu desmarcação' : m.confirmada_e
 const respostaCls = m => m.desmarcar_em ? 'danger' : m.confirmada_em ? 'ok' : '';
 const respostaChip = m => respostaTxt(m) && !['INATIVAS', 'FALTAS', 'REALIZADAS'].includes(m.estado_categoria)
   ? ` <span class="badge ${respostaCls(m)}" title="${esc(m.desmarcar_em ? `Pedido a ${fmtDT(m.desmarcar_em.replace(' ', 'T'))}${m.desmarcar_motivo ? ': ' + m.desmarcar_motivo : ''}` : fmtDT((m.confirmada_em || m.aviso_em).replace(' ', 'T')))}">${m.desmarcar_em ? 'Pediu desmarcação' : m.confirmada_em ? '✓ Confirmou' : '✉ Enviada'}</span>` : '';
-const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>${respostaChip(m)}${portalChip(m)}${cobrancaChip(m)}`;
+const estadoBadge = m => `<span class="badge est" style="--st:${esc(m.estado_cor)}">${esc(m.estado_nome)}</span>${respostaChip(m)}${portalChip(m)}${cobrancaChip(m)}${rcChip(m)}`;
 function estadoRapido(m, { consulta = true } = {}) {
   const pres = L().estados.find(e => e.nome === 'Presente'), falt = L().estados.find(e => e.categoria === 'FALTAS');
   // Presente/Faltou só enquanto a marcação está por acontecer (não depois de presente, em consulta, concluída, faltou ou desmarcada)
@@ -414,7 +414,7 @@ function estadoRapido(m, { consulta = true } = {}) {
   const abrir = (cls = '') => `<a class="btn sm ${cls}" ${cls ? '' : 'role="menuitem"'} href="#/consulta/${m.id}">Abrir consulta</a>`;
   const cobrar = cobrancaAcao(m), medico = App.user.perfil === 'medico';
   const principal = cobrar || (bPres && !medico ? bPres.replace('class="sm"', 'class="sm acao"').replace('>Presente<', '>Marcar presente<') : abrir('acao'));
-  const resto = [cobrar || (bPres && !medico) ? abrir() : '', medico ? bPres : '', bFalt].filter(Boolean).map(b => b.replace('<button class="sm"', '<button role="menuitem"')).join('');
+  const resto = [cobrar || (bPres && !medico) ? abrir() : '', medico ? bPres : '', bFalt].filter(Boolean).map(b => b.replace('<button class="sm"', '<button role="menuitem"')).join('') + rcAcoes(m);
   return `<span class="linha-acoes">${principal}${resto ? `<details class="mais"><summary class="btn sm" aria-label="Mais ações para ${esc(m.paciente_nome)}">Mais ⋯</summary><div class="mais-menu" role="menu">${resto}</div></details>` : ''}</span>`;
 }
 function bindEstadoRapido(root, after = drawAgenda) {

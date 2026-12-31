@@ -111,6 +111,10 @@ for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/con
   ['POST', 'comercial/interacoes', {}], ['GET', 'comercial/historico'], ['GET', 'comercial/origens'], ['GET', 'comercial/campanhas'], ['GET', `comercial/campanhas/${N}`],
   ['POST', 'comercial/campanhas/previsao', {}], ['POST', 'comercial/campanhas', {}], ['GET', 'comercial/indicadores']]) ep('admin', m, url, corpo, { rececao: true });
 ep('admin', 'DELETE', `comercial/contactos/${N}`); ep('admin', 'PUT', 'comercial/origens', {});
+// Receção: sala de espera, lista de saída e tarefas são de todos (o médico só com os seus pacientes: test/rececao.test.js); "ontem ficou por fazer" é da receção e do admin
+ep('todos', 'GET', 'rececao/resumo'); ep('todos', 'GET', 'rececao/equipa'); ep('admin', 'GET', 'rececao/ontem', undefined, { rececao: true });
+ep('todos', 'POST', `rececao/marcacoes/${N}/sair`, {}); ep('todos', 'GET', `rececao/saida/${N}`); ep('todos', 'POST', `rececao/saida/${N}/dispensar`, {});
+ep('todos', 'GET', 'rececao/tarefas'); ep('todos', 'POST', 'rececao/tarefas', {}); ep('todos', 'PUT', `rececao/tarefas/${N}`, {}); ep('todos', 'DELETE', `rececao/tarefas/${N}`);
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa

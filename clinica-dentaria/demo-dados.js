@@ -362,6 +362,44 @@ module.exports = function semearDemoAlargado({ run, all }) {
   sms.sort((a, b) => a[3].localeCompare(b[3])); // o histórico lista do mais recente para o mais antigo pela ordem de registo
   inserir('sms_historico', ['paciente_id', 'telefone', 'texto', 'data', 'estado', 'user_id', 'canal', 'erro', 'marcacao_id', 'origem', 'reenvios', 'proxima_em'], sms, false);
 
+  // ---------- receção: horas do percurso de hoje, notas clínicas, tarefas da equipa ----------
+  // quem está na clínica agora: chegou há uns minutos (a sala de espera mostra há quanto tempo espera); quem está em gabinete entrou há um quarto de hora
+  const noEstado = n => `estado_id=${EST[n]} AND inicio >= '${data(0)}' AND inicio < '${data(0)}U'`;
+  run(`UPDATE marcacoes SET chegou_em=substr(agora(((-4 - (id % 4) * 6) || ' minutes')::interval),1,16) WHERE ${noEstado('Presente')}`);
+  run(`UPDATE marcacoes SET chegou_em=substr(agora('-31 minutes'),1,16), gabinete_em=substr(agora(((-12 - (id % 3) * 5) || ' minutes')::interval),1,16) WHERE ${noEstado('Em consulta')}`);
+  // dois pacientes atendidos no último dia de trabalho que saíram sem nova marcação (um deles com um orçamento aceite por começar): é o que a
+  // receção encontra em "Ontem ficou por fazer". São fichas novas, para não mexer nas listas que os outros pacientes alimentam.
+  const diaAnterior = all(`SELECT substr(MAX(inicio),1,10) d FROM marcacoes WHERE inicio < '${data(0)}' AND estado_id IN (${EST['Concluída']}, ${EST.Faturada})`)[0]?.d || data(-1);
+  const [ez, pe] = inserir('pacientes', ['numero', 'nome', 'data_nasc', 'genero', 'telemovel', 'email', 'localidade', 'medico_id', 'entidade_id', 'rgpd_consent', 'rgpd_data', 'criado_em'], [
+    [++numero, 'Ezequiel Sarmento-Lobo', '1972-04-18', 'M', '900000191', 'ezequiel@example.com', 'Vila Nova de Gaia', 2, 1, 1, data(-30), `${data(-30)} 10:10:00`],
+    [++numero, 'Perpétua Azinhaga', '1958-11-03', 'F', '900000192', null, 'Vila Nova de Gaia', 1, 1, 1, data(-45), `${data(-45)} 15:30:00`]]);
+  inserir('marcacoes', ['paciente_id', 'medico_id', 'gabinete_id', 'servico_id', 'inicio', 'fim', 'estado_id', 'criado_por', 'criado_em', 'sem_cobranca'], [
+    [ez, 2, 2, SV.C001.id, `${diaAnterior}T18:35`, `${diaAnterior}T18:55`, EST['Concluída'], rececao, `${data(-9)} 11:00:00`, 'controlo'],
+    [pe, 1, 1, SV.C001.id, `${diaAnterior}T18:35`, `${diaAnterior}T18:55`, EST['Concluída'], rececao, `${data(-9)} 11:05:00`, 'controlo']], false);
+  const [orc] = inserir('orcamentos', ['paciente_id', 'medico_id', 'data', 'validade', 'estado', 'total'], [[ez, 2, data(-6), data(84), 'aceite', SV.P001.preco]]);
+  run("UPDATE orcamentos SET numero='Rascunho ' || id WHERE id=?", orc);
+  inserir('orcamento_linhas', ['orcamento_id', 'servico_id', 'descricao', 'qtd', 'preco'], [[orc, SV.P001.id, SV.P001.nome, 1, SV.P001.preco]], false);
+  inserir('tratamentos', ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'estado', 'data', 'preco', 'orcamento_id'], [[ez, 2, SV.P001.id, SV.P001.nome, '26', 'planeado', data(-6), SV.P001.preco, orc]], false);
+  // notas clínicas: quase todas as consultas concluídas têm a sua; ficam sem nota duas do último dia de trabalho e uma em cada dúzia das antigas
+  const vespera = all(`SELECT substr(MAX(inicio),1,10) d FROM marcacoes WHERE inicio < '${data(0)}' AND estado_id IN (${EST['Concluída']}, ${EST.Faturada})`)[0]?.d || data(-1);
+  const semNota = all(`SELECT m.id FROM marcacoes m WHERE m.inicio >= '${vespera}' AND m.inicio < '${vespera}U' AND m.estado_id IN (${EST['Concluída']}, ${EST.Faturada}) AND m.paciente_id <> 1
+    AND NOT EXISTS (SELECT 1 FROM notas_clinicas n WHERE n.marcacao_id=m.id) ORDER BY m.id LIMIT 2`).map(r => r.id);
+  run(`INSERT INTO notas_clinicas (paciente_id, medico_id, data, texto, marcacao_id)
+    SELECT m.paciente_id, m.medico_id, replace(m.fim, 'T', ' '), (ARRAY['Consulta sem intercorrências. Indicações de higiene reforçadas.', 'Tratamento feito conforme o plano. Volta para controlo.',
+      'Paciente colaborante. Sem queixas no fim da consulta.', 'Feito o previsto para hoje. Explicados os cuidados para os próximos dias.'])[1 + m.id % 4], m.id
+    FROM marcacoes m WHERE m.estado_id IN (${EST['Concluída']}, ${EST.Faturada}) AND m.inicio < '${data(0)}U' AND m.id NOT IN (${semNota.join(',') || 0})
+      AND (m.inicio >= '${vespera}' OR m.id % 12 <> 5)
+      AND NOT EXISTS (SELECT 1 FROM notas_clinicas n WHERE n.marcacao_id=m.id OR (n.paciente_id=m.paciente_id AND substr(n.data,1,10)=substr(m.inicio,1,10)))`);
+  // tarefas da equipa: uma atrasada para a receção, uma para a médica, uma para todos e uma já feita
+  const quem = Object.fromEntries(all("SELECT id, login FROM users WHERE login IN ('rececao', 'ana')").map(u => [u.login, u.id]));
+  inserir('tarefas', ['texto', 'para_user_id', 'para_perfil', 'limite', 'paciente_id', 'criado_por', 'criado_em', 'feita_em', 'feita_por'], [
+    ['Ligar a confirmar a hora da prova da prótese', null, 'rececao', data(-1), P[4].id, quem.ana || null, `${data(-2)} 17:40:00`, null, null],
+    ['Pedir ao laboratório o orçamento da goteira', null, 'rececao', data(1), P[10].id, quem.ana || null, `${data(-1)} 12:15:00`, null, null],
+    ['Ver a radiografia que a paciente trouxe de fora', quem.ana || null, quem.ana ? null : 'medico', data(0), P[6].id, rececao, `${data(-1)} 16:05:00`, null, null],
+    ['Encomendar luvas de nitrilo M (só resta uma caixa)', null, null, null, null, rececao, `${data(-1)} 09:30:00`, null, null],
+    ['Enviar a declaração de presença por e-mail', null, 'rececao', data(-2), P[12].id, rececao, `${data(-3)} 10:20:00`, `${data(-2)} 11:05`, rececao],
+  ], false);
+
   // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
   run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
 };

@@ -14,6 +14,7 @@ const ANAMNESE = require('./anamnese');
 const ANX = require('./anexos');
 const PERIO = require('./perio');
 const IMPORTAR = require('./importar');
+const RECECAO = require('./rececao').ligar({ soMeus, exigirPaciente, restrito: u => restrito(u), cobrancas }); // percurso do paciente, lista de saída, tarefas da equipa
 const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
@@ -359,11 +360,15 @@ const AGENDA_SQL = `SELECT m.*, p.nome paciente_nome, p.telemovel paciente_telem
 function agendaPara(user, rows) {
   if (restrito(user)) rows = rows.filter(r => r.medico_id === (user.medico_id ?? -1));
   COBRANCA.estados(rows); // estado da cobrança de cada marcação: por cobrar / cobrada / oferta
+  RECECAO.anotar(rows); // fase do percurso (chegou, em gabinete, a sair) e nota clínica em falta
   if (!restrito(user)) return rows;
   const meus = new Set(all('SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?', user.medico_id ?? -1).map(r => r.paciente_id));
   for (const r of rows) if (!meus.has(r.paciente_id)) Object.assign(r, { nao_atribuido: 1, notas: null, paciente_telemovel: null, cobranca: null });
   return rows;
 }
+
+// estado da cobrança de várias marcações de uma vez (rececao.js): Map id → cobranca
+function cobrancas(ids) { ids = ids.map(Number).filter(Number.isFinite); return new Map(ids.length ? COBRANCA.estados(all(`${AGENDA_SQL} WHERE m.id IN (${ids.join(',')})`)).map(r => [r.id, r.cobranca]) : []); }
 
 // base: endereço do pedido (para as ligações da confirmação automática, quando não há url_publica)
 function guardarMarcacao(id, body, user, base) {
@@ -412,6 +417,7 @@ function guardarMarcacao(id, body, user, base) {
   }
   if (!id && COM.lembreteAoMarcar(cfg, o.inicio)) o.lembrete_em = agora(); // marcada já dentro da antecedência: não leva lembrete
   o.alterado_por = user.id; o.alterado_em = agora();
+  RECECAO.carimbar(atual, o); // horas de chegada, entrada em gabinete e conclusão
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
   else {
     o.criado_por = user.id; id = insert('marcacoes', o); D.log(user.id, 'criar marcação', `id=${id}`);
@@ -1333,6 +1339,7 @@ async function api(req, res, url) {
     case 'importar':
       requireAdmin(user);
       return IMPORTAR.rota(m, r1, r2_, body, user, (texto, cab) => { send(res, 200, texto, cab); });
+    case 'rececao': return RECECAO.rota(m, parts, body, user, q); // sala de espera, lista de saída, ontem ficou por fazer, tarefas
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {
@@ -1454,7 +1461,7 @@ async function api(req, res, url) {
       return agendaPara(user, all(`${AGENDA_SQL} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params));
     }
     case 'marcacoes': {
-      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
+      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return RECECAO.anotar(COBRANCA.estados([r]))[0]; }
       if (m === 'POST') return guardarMarcacao(null, body, user, baseDe(req));
       if (m === 'PUT' && id) return guardarMarcacao(id, body, user, baseDe(req));
       if (m === 'DELETE' && id) {
