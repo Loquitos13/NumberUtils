@@ -28,7 +28,7 @@ async function startServer() {
   const proc = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, DEMO: '1', ADMIN_PASSWORD: 'admin' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; proc.stdout.on('data', d => { log += d; }); proc.stderr.on('data', d => { log += d; });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) { // o primeiro arranque com DEMO=1 emite centenas de documentos de exemplo: leva uns 15 s
     if (proc.exitCode !== null) throw new Error('o servidor terminou:\n' + log);
     try { await fetch(base + '/api/me'); return { base, proc, dataDir }; } catch { await new Promise(r => setTimeout(r, 100)); }
   }

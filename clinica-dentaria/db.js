@@ -804,6 +804,9 @@ function seedDemo() {
       const pwDemo = l => hashPassword(remoto ? process.env.ADMIN_PASSWORD : l);
       run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Receção', 'rececao', pwDemo('rececao'), 'rececao');
       run('INSERT INTO users (nome, login, pass_hash, perfil, medico_id) VALUES (?,?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Dra. Anacleta Vilarinho', 'ana', pwDemo('ana'), 'medico', 1);
+      // (mais dois para a demonstração: uma assistente e um segundo médico com acesso — entram depois dos de sempre)
+      run('INSERT INTO users (nome, login, pass_hash, perfil) VALUES (?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Assistente Dentária', 'assistente', pwDemo('assistente'), 'assistente');
+      run('INSERT INTO users (nome, login, pass_hash, perfil, medico_id) VALUES (?,?,?,?,?) ON CONFLICT (login) DO NOTHING', 'Dr. Belarmino Taveira', 'belarmino', pwDemo('belarmino'), 'medico', 2);
     run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('Laboratório Dental Norte', '900 000 201', 'lab@example.com')");
     run("INSERT INTO laboratorios (nome, telefone, email) VALUES ('ProtLab Gaia', '900 000 202', 'protlab@example.com')");
     const produtos = [
@@ -1238,5 +1241,11 @@ module.exports = { ISENCOES, AUTOMATISMOS, db, DB_FILE, DATA_DIR, remoto, faltaA
   lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, gravarConfig, estadoSegredos, SEGREDOS_CFG, log, addDays, validarNif, validarDataNasc };
 
 // Faturação de demonstração (DEMO=1, base acabada de semear por esta versão): só aqui, com o módulo completo, porque emite pelo núcleo fiscal,
-// que precisa de db.js inteiro. Transação própria; um erro fica registado e não impede o arranque (demo-faturacao.js).
-if (process.env.DEMO === '1' && !faltaAdmin) require('./demo-faturacao').correr();
+// que precisa de db.js inteiro. Aos lotes, cada um na sua transação; um erro fica registado e não impede o arranque (demo-faturacao.js).
+// Instalação local: todos os lotes de seguida, no arranque. Alojamento (30 s por pedido): um lote com o tempo que sobrar deste arranque;
+// os outros vêm nos pedidos seguintes (server.js) e no cron.
+module.exports.instrucoesArranque = db.instrucoes; // idas à base até aqui (esquema, dados iniciais e, com DEMO=1, o passo 1 da demonstração): test/demo.test.js
+if (process.env.DEMO === '1' && !faltaAdmin) {
+  const sobra = 16000 - process.uptime() * 1000;
+  if (!remoto) require('./demo-faturacao').correr({ tudo: true }); else if (sobra > 3000) require('./demo-faturacao').correr({ ms: sobra });
+}

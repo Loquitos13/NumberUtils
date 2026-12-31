@@ -63,7 +63,7 @@ const ep = (acesso, metodo, url, corpo, extra = {}) => E.push({ acesso, metodo, 
 ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {});
 ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
-ep('admin', 'GET', 'admin'); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
+ep('admin', 'GET', 'admin'); ep('admin', 'POST', 'admin/demo', {}); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
 ep('admin', 'POST', 'importar/pacientes', {});
 ep('admin', 'GET', 'importar'); ep('admin', 'GET', 'importar/modelo'); ep('admin', 'GET', `importar/relatorio/${N}`); ep('admin', 'POST', 'importar/analisar', {}); ep('admin', 'POST', 'importar/desfazer', {});
 const TABELAS = { especialidades: 1, medicos: 1, gabinetes: 1, estados: 1, razoes_visita: 1, feriados: 1, entidades: 1, servicos: 1, laboratorios: 0, armazens: 1,

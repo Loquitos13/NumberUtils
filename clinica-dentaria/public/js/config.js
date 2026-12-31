@@ -351,7 +351,27 @@ function painelLinhas(p) {
       q.por_faturar && `${q.por_faturar} por faturar`, q.por_receber && `${pl(q.por_receber, 'faturado', 'faturados')} à espera de pagamento`].filter(Boolean).join(' · ') || 'Nada a caducar nem por faturar.', q.entidade_ok ? '#/cheques' : '#/config/cheque', q.entidade_ok ? 'Abrir' : 'Preencher') : '',
     lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
     ...entidadesPainel(p),
+    demoFatSeguir(p.dados?.demo_faturacao) ? lin(false, 'Dados de demonstração', `A preparar a faturação de exemplo: <span class="demo-fat">${demoFatTexto(p.dados.demo_faturacao)}</span>. Avança sozinha enquanto um administrador tiver a aplicação aberta; esta linha desaparece quando acabar.`, '', '') : '',
   ].filter(Boolean);
+}
+// Dados de demonstração num alojamento (DEMO=1): a faturação de exemplo faz-se aos lotes. Enquanto houver trabalho, o browser do administrador
+// pede o lote seguinte (um pedido de cada vez) e atualiza o progresso onde ele estiver à vista. → true enquanto houver trabalho
+let demoFatAtivo = false;
+const demoFatTexto = e => `${e.feitos} de ${e.total || '…'} documentos`;
+function demoFatSeguir(e) {
+  if (!e) return false;
+  if (!demoFatAtivo) {
+    demoFatAtivo = true;
+    (async () => {
+      for (let falhas = 0; falhas < 5;) {
+        let r; try { r = await api('POST', '/admin/demo', {}); falhas = 0; } catch { falhas++; await new Promise(f => setTimeout(f, 4000)); continue; }
+        if (!r.pendente) { document.querySelectorAll('.demo-fat').forEach(s => { s.textContent = 'concluída'; }); break; }
+        document.querySelectorAll('.demo-fat').forEach(s => { s.textContent = demoFatTexto(r.pendente); });
+      }
+      demoFatAtivo = false;
+    })();
+  }
+  return true;
 }
 // Início do administrador: o mês em números, o que está por tratar e os atalhos; o que é técnico fica recolhido em "Sistema"
 function painelInicio(p) {

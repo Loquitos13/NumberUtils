@@ -22,6 +22,7 @@ const IMP = require('./impressao');
 const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
 const CONV = require('./convencoes'), QUALIDADE = require('./qualidade'), ENCOMENDAS = require('./encomendas'); // frente ENTIDADES: convenções e autorizações, registos de qualidade, encomendas
+const DEMOFAT = require('./demo-faturacao'); // faturação de demonstração aos lotes (só com DEMO=1)
 const CLINICO = require('./clinico').ligar({ exigirPaciente, restrito: u => restrito(u), calcLinha: l => calcLinha(l) }); // registo clínico: modelos de nota, dados por especialidade, plano com fases e alternativas, imagens
 const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, contactos: b.contactos, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
@@ -888,6 +889,7 @@ function exigirCron(req) {
 async function cron(req, tarefa) {
   if (req.method !== 'GET') throw new HttpError(405, 'Método não suportado');
   exigirCron(req);
+  DEMOFAT.continuar(12000);
   // diario: o cron pode correr uma só vez por dia (janela do lembrete até ao fim do dia); 22 s de envios, que o pedido tem 30
   if (tarefa === 'lembretes') return { ok: true, ...await AUTO.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
@@ -1709,6 +1711,8 @@ async function api(req, res, url) {
     case 'anexos': if (m === 'GET' && id && r2_ === 'ficheiro') { ANX.servir(res, id); return undefined; } break;
     case 'admin': { // painel do administrador: o estado do sistema numa só leitura (só GET, só administradores)
       requireAdmin(user);
+      // DEMO=1 num alojamento: a faturação de demonstração faz-se aos lotes; o painel do administrador pede o lote seguinte enquanto houver (demo-faturacao.js)
+      if (r1 === 'demo' && m === 'POST') { DEMOFAT.continuar(5000); return { pendente: DEMOFAT.estado() }; }
       if (m !== 'GET') throw new HttpError(405, 'Método não suportado');
       const c = D.getConfig(), d = today(), mes = d.slice(0, 7), f = FISCAL.api('GET', 'estado', null, {}, user, res), cp = estadoCopias();
       const ant = D.addDays(mes + '-01', -1).slice(0, 7); // mês anterior: o SAF-T entrega-se até ao dia 5 do mês seguinte
@@ -1733,7 +1737,7 @@ async function api(req, res, url) {
           documentos_mes: n("SELECT COUNT(*) n FROM documentos WHERE estado='emitido' AND formacao=0 AND substr(data,1,7)=?", mes),
           faturado_mes: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND substr(data,1,7)=?`, mes).s),
           recebido_mes: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND substr(data,1,7)=?", mes).s) },
-        dados: { base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
+        dados: { demo_faturacao: DEMOFAT.estado(), base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
         atividade: all('SELECT l.data, l.acao, l.detalhe, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 12'),
       };
     }

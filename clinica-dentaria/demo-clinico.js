@@ -91,12 +91,14 @@ module.exports = function semearDemoClinico({ run, all }) {
   const admin = all("SELECT id FROM users WHERE perfil='admin' ORDER BY id LIMIT 1")[0]?.id || null;
   const feitos = cat => all(`SELECT t.id, t.paciente_id, t.dente, t.data, t.medico_id FROM tratamentos t JOIN servicos s ON s.id=t.servico_id
     WHERE s.categoria_clinica=? AND t.estado='realizado' AND t.dados_clinicos IS NULL ORDER BY t.id`, cat);
-  const por = (cat, lista) => feitos(cat).forEach((t, i) => run('UPDATE tratamentos SET dados_clinicos=? WHERE id=?', JSON.stringify(lista(t, i)), t.id));
+  // (uma só instrução por categoria: com seis meses de atos são centenas de linhas)
+  const por = (cat, lista) => { const ts = feitos(cat); for (let i = 0; i < ts.length; i += 400) { const l = ts.slice(i, i + 400);
+    run(`UPDATE tratamentos t SET dados_clinicos=v.d FROM (VALUES ${l.map(t => `(${Number(t.id)}, ?)`).join(',')}) v(id, d) WHERE t.id=v.id`, ...l.map((t, k) => JSON.stringify(lista(t, i + k)))); } };
 
   // implantes já colocados: marca, medidas, lote e UDI (números inventados, no formato GS1 que vem na embalagem)
-  const IMPL = [['Straumann', 'BLT SLActive Roxolid', 4.1, 10, 35], ['Nobel Biocare', 'NobelActive TiUltra', 4.3, 11.5, 40], ['BTI', 'Interna Universal Plus', 4, 8.5, 30]];
+  const IMPL = [['Implantes Exemplo', 'Cónico EX-41', 4.1, 10, 35], ['Marca Fictícia', 'Ativo MF-43', 4.3, 11.5, 40], ['Implantes Exemplo', 'Curto EX-40', 4, 8.5, 30]];
   por('implante', (t, i) => { const [marca, modelo, diametro, comprimento, torque] = IMPL[i % 3], lote = `DM${String(48213 + i * 977)}`;
-    return { marca, modelo, diametro, comprimento, torque, lote, udi: `(01)0761063000${String(1234 + i * 111)}(17)${String(hoje.getFullYear() + 4).slice(2)}0630(10)${lote}`, data_colocacao: t.data }; });
+    return { marca, modelo, diametro, comprimento, torque, lote, udi: `(01)0999990000${String(1234 + i * 111).slice(-4).padStart(4, '0')}(17)${String(hoje.getFullYear() + 4).slice(2)}0630(10)${lote}`, data_colocacao: t.data }; });
   por('endodontia', (t, i) => ({ canais: [1, 2, 3][i % 3], comprimento: ['21 mm', 'V 20,5 mm; P 22 mm', 'MV 20 mm; DV 20,5 mm; P 22 mm'][i % 3], obturacao: ['Guta-percha e cimento resinoso', 'Guta-percha e cimento biocerâmico'][i % 2] }));
   por('restauracao', (t, i) => ({ material: ['Compósito nanohíbrido', 'Compósito bulk-fill'][i % 2], cor: ['A2', 'A3', 'A3,5'][i % 3] }));
 
@@ -126,6 +128,47 @@ module.exports = function semearDemoClinico({ run, all }) {
     run('INSERT INTO ficheiros (caminho, conteudo, mime, tamanho, criado_em) VALUES (?,?,?,?,?) ON CONFLICT (caminho) DO NOTHING', 'anexos/' + ficheiro, buf, 'image/png', buf.length, iso(dias) + ' 10:00:00');
     run('INSERT INTO anexos (paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por) VALUES (?,?,?,?,?,?,?,?,?,?)', pid, nome, ficheiro, 'image/png', buf.length, categoria, descricao, dnt, iso(dias), admin);
   });
+
+  // ---------- o mesmo, mais leve, noutras fichas: periodontogramas em 12, imagens em 15, plano por fases e alternativas em 8 ----------
+  const outros = all(`SELECT p.id, p.medico_id FROM pacientes p WHERE p.id > 92 AND p.ativo=1 AND p.data_nasc < ? AND p.id <> ? AND EXISTS (SELECT 1 FROM tratamentos t WHERE t.paciente_id=p.id AND t.estado='realizado')
+    ORDER BY p.id % 7, p.id LIMIT 16`, iso(-365 * 25), pid);
+  const NOTAS_P = [['Gengivite generalizada. Instruções de higiene e destartarização.', 'Reavaliação: sem hemorragia à sondagem na maioria dos locais.', 'Manutenção semestral: estável.'],
+    ['Periodontite localizada nos molares, estádio II. Alisamento radicular nos quadrantes 1 e 3.', 'Reavaliação às 8 semanas: bolsas reduzidas; manter vigilância no 16 e no 46.', 'Controlo: estável. Reforçar o escovilhão.'],
+    ['Exame periodontal de base antes da reabilitação com implantes.', 'Controlo após a cirurgia: tecidos saudáveis à volta do implante.', null]];
+  const exames = [];
+  outros.slice(0, 12).forEach((p, k) => {
+    const aus = [18, 28, 38, 48, ...[[36], [46, 26], [], [16]][k % 4]], notas = NOTAS_P[k % 3];
+    [[1, -(160 + k * 3)], [2, -(70 + k * 2)], [2, -(6 + k)]].slice(0, k % 3 === 2 ? 2 : 3).forEach(([fase, dias], j) => {
+      const d = exame(fase, aus);
+      if (j === 2) for (const x of Object.values(d)) if (!x.ausente) { x.ps = x.ps.map(v => (v > 3 ? v - 1 : v)); x.hem = x.hem.map((h, i) => (x.ps[i] >= 5 ? 1 : 0)); } // terceiro exame: mais uma melhoria
+      exames.push([p.id, iso(dias), p.medico_id === 5 || k % 2 ? 5 : p.medico_id || 1, JSON.stringify(d), notas[j], admin]);
+    });
+  });
+  for (let i = 0; i < exames.length; i += 12) { const l = exames.slice(i, i + 12);
+    run(`INSERT INTO perio_exames (paciente_id, data, medico_id, dados, notas, criado_por) VALUES ${l.map(() => '(?,?,?,?,?,?)').join(',')}`, ...l.flat()); }
+  // imagens: as mesmas cinco (são desenhos), copiadas na base de dados para cada ficha — três ou quatro por ficha, com datas diferentes
+  const base = imagens.map((_, i) => `anexos/${pid}/demo${String(i + 1).padStart(2, '0')}0000000000000000000000000000.png`);
+  const linhas = [];
+  outros.slice(0, 15).forEach((p, k) => {
+    const quais = [[0, 3, 4], [0, 1, 2], [0, 1, 2, 3], [0, 3, 4, 1]][k % 4], recuo = k * 4;
+    quais.forEach(i => { const [nome, categoria, dnt, dias, descricao, buf] = imagens[i];
+      linhas.push([p.id, nome, `${p.id}/demo${String(i + 1).padStart(2, '0')}0000000000000000000000000000.png`, 'image/png', buf.length, categoria, descricao, dnt, iso(Math.min(-2, dias + 60 - recuo)), admin, base[i]]); });
+  });
+  if (linhas.length) {
+    run(`INSERT INTO ficheiros (caminho, conteudo, mime, tamanho, criado_em) SELECT 'anexos/' || v.f, o.conteudo, o.mime, o.tamanho, v.d || ' 10:00:00' FROM (VALUES ${linhas.map(() => '(?,?,?)').join(',')}) v(f, o, d)
+      JOIN ficheiros o ON o.caminho=v.o ON CONFLICT (caminho) DO NOTHING`, ...linhas.flatMap(l => [l[2], l[10], l[8]]));
+    run(`INSERT INTO anexos (paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por) VALUES ${linhas.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',')}`, ...linhas.flatMap(l => l.slice(0, 10)));
+  }
+  // plano por fases e duas alternativas por decidir noutras oito fichas (reabilitar um dente em falta: implante ou ponte)
+  const svP = Object.fromEntries(all("SELECT id, codigo, nome, preco, iva, iva_id FROM servicos WHERE codigo IN ('I001','I002','P001','P002','P003','H001','R002','E002','O002','O004')").map(s => [s.codigo, s]));
+  const ALT = [[['A', 1, 'I001', '36'], ['A', 2, 'I002', '36'], ['B', 1, 'P001', '35'], ['B', 1, 'P001', '36'], ['B', 1, 'P001', '37']], [['A', 1, 'P003', null], ['B', 1, 'I001', '46'], ['B', 1, 'I001', '44'], ['B', 2, 'I002', '46'], ['B', 2, 'I002', '44']],
+    [['A', 1, 'O002', null], ['B', 1, 'O004', null]], [['A', 1, 'E002', '26'], ['A', 2, 'P001', '26'], ['B', 1, 'I001', '26'], ['B', 2, 'I002', '26']]];
+  const propostos = [];
+  outros.slice(4, 12).forEach((p, k) => ALT[k % ALT.length].forEach(([alt, fase, cod, dnt]) => { const sv_ = svP[cod]; if (sv_) propostos.push([p.id, cod[0] === 'O' ? 3 : 'IP'.includes(cod[0]) ? 2 : 1, sv_.id, sv_.nome, dnt, 'proposto', iso(-(3 + k * 4)), sv_.preco, sv_.iva, sv_.iva_id, fase, alt]); }));
+  if (propostos.length) run(`INSERT INTO tratamentos (paciente_id, medico_id, servico_id, descricao, dente, estado, data, preco, iva, iva_id, fase, alternativa) VALUES ${propostos.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`, ...propostos.flat());
+  // e fases no que essas e outras fichas já têm por fazer (o que não veio de um orçamento): primeiro o urgente, depois a reabilitação
+  run(`UPDATE tratamentos t SET fase = CASE WHEN s.codigo ~ '^(I|P|O|B)' THEN 2 ELSE 1 END FROM servicos s WHERE s.id=t.servico_id AND t.estado='planeado' AND t.fase IS NULL AND t.documento_id IS NULL AND t.cheque_id IS NULL
+    AND t.paciente_id > 35 AND t.paciente_id % 2 = 0 AND t.paciente_id <> ?`, pid);
 
   // plano: fases no que já está por fazer e duas alternativas por decidir para o dente em falta
   all("SELECT id FROM tratamentos WHERE paciente_id=? AND estado='planeado' AND documento_id IS NULL ORDER BY id", pid).forEach((t, i) => run('UPDATE tratamentos SET fase=? WHERE id=?', i < 2 ? 1 : 2, t.id));

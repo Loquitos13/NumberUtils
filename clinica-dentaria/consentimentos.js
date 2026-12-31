@@ -601,6 +601,48 @@ function demo() {
         const sk = Object.keys(s);
         run(`UPDATE consent_docs SET estado='assinado', ${sk.map(k => k + '=?').join(', ')} WHERE id=?`, ...sk.map(k => s[k]), id);
       }
+      // ---------- volume: documentos de mais 62 fichas, em poucas instruções (cada uma é uma ida à rede num alojamento) ----------
+      // RGPD assinado em quase todas, autorização de imagem numa em cada três, consentimentos de tratamentos, alguns por assinar e alguns recusados
+      {
+        const mods = { rgpd, img, exo, imp, endo, cir: mod('cirurgia'), bra: mod('branqueamento') };
+        const medicos = Object.fromEntries(all('SELECT id, nome FROM medicos').map(m => [m.id, m.nome]));
+        const fichas = all(`SELECT p.id, p.nome, p.data_nasc, p.medico_id, r.nome encarregado FROM pacientes p LEFT JOIN pacientes r ON r.id=p.responsavel_id
+          WHERE p.id > 35 AND p.ativo=1 AND p.id NOT IN (SELECT paciente_id FROM consent_docs) ORDER BY p.id % 4, p.id LIMIT 62`);
+        const TRAT = [['exo', 'Extração do dente 48'], ['imp', 'Implante na posição 46'], ['endo', 'Tratamento endodôntico do dente 36'], ['cir', 'Cirurgia de regularização óssea'], ['bra', 'Branqueamento em consultório'], ['exo', 'Extração do dente 28'], ['imp', 'Implantes nas posições 14 e 15']];
+        const docs = [];
+        const doc = (p, m, dias, o = {}) => { if (!m) return; const medico = o.medico || (p.medico_id === 5 ? 1 : p.medico_id) || 1;
+          docs.push({ d: { paciente_id: p.id, modelo_id: m.id, tipo: m.tipo, titulo: m.titulo, texto: preencher(m.texto, { paciente: p.nome, data: dataPt(D.addDays(hoje(), -dias)), clinica: c.clinica_nome || 'a clínica',
+            data_nascimento: dataPt(p.data_nasc), nif: '', medico: medicos[medico] || '', tratamento: o.tratamento || '' }), via: o.via || 'clinica', estado: 'pendente', medico_id: medico, tratamento: o.tratamento || null,
+            pede_profissional: m.assina_profissional ? 1 : 0, criado_por: admin.id, criado_em: `${D.addDays(hoje(), -dias)} ${p2(9 + docs.length % 9)}:${p2((docs.length * 7) % 60)}:00` }, p, m, dias, o, medico }); };
+        fichas.forEach((p, k) => {
+          const abriu = 20 + (k * 37) % 380;
+          doc(p, rgpd, abriu, k % 10 === 9 ? { fim: 'pendente', via: 'portal' } : {});
+          if (k % 3 === 0) doc(p, img, abriu, k % 21 === 6 ? { fim: 'recusado', motivo: 'Não autorizo o uso de fotografias.' } : {});
+          if (p.encarregado) return; // os consentimentos de tratamentos são dos adultos
+          const [mk, tratamento] = TRAT[k % TRAT.length], medico = mk === 'imp' || mk === 'cir' ? 2 : mk === 'endo' ? 4 : 1;
+          if (k % 4 === 1) doc(p, mods[mk], 3 + (k * 11) % 150, { tratamento, medico });
+          else if (k % 8 === 6) doc(p, mods[mk], k % 3, { tratamento, medico, fim: 'pendente', via: k % 16 === 6 ? 'portal' : 'clinica' });
+          else if (k % 13 === 5) doc(p, mods[mk], 8 + k, { tratamento, medico, fim: 'recusado', motivo: ['Quer pensar melhor e falar com a família.', 'Prefere pedir uma segunda opinião antes de avançar.'][k % 2] });
+        });
+        const ks = Object.keys(docs[0]?.d || {});
+        for (let i = 0; i < docs.length; i += 60) {
+          const l = docs.slice(i, i + 60);
+          all(`INSERT INTO consent_docs (${ks.join(',')}) VALUES ${l.map(() => `(${ks.map(() => '?').join(',')})`).join(',')} RETURNING id`, ...l.flatMap(x => ks.map(k => x.d[k]))).forEach((r, j) => { l[j].id = r.id; });
+          const assin = l.filter(x => !x.o.fim).map(x => {
+            const s = { assinante_nome: x.p.nome, encarregado_nome: x.p.encarregado || null, assinatura: rabisco(x.id), assinatura_prof: x.m.assina_profissional ? rabisco(x.id + 7) : null,
+              prof_nome: x.m.assina_profissional ? medicos[x.medico] || admin.nome : null, assinado_em: `${D.addDays(hoje(), -x.dias)} ${x.d.criado_em.slice(11, 14)}${p2(Number(x.d.criado_em.slice(14, 16)) % 50 + 6)}:00`, assinado_por: admin.id, ip: null };
+            return [x.id, s.assinante_nome, s.encarregado_nome, s.assinatura, s.assinatura_prof, s.prof_nome, s.assinado_em, resumoDe({ ...x.d, ...s, id: x.id, dados: null })];
+          });
+          if (assin.length) run(`UPDATE consent_docs c SET estado='assinado', assinante_nome=v.a, encarregado_nome=v.e, assinatura=v.s, assinatura_prof=v.sp, prof_nome=v.pn, assinado_em=v.em, assinado_por=${Number(admin.id)}, hash=v.h
+            FROM (VALUES ${assin.map(a => `(${Number(a[0])}, ?, ?, ?, ?, ?, ?, ?)`).join(',')}) v(id, a, e, s, sp, pn, em, h) WHERE c.id=v.id`, ...assin.flatMap(a => a.slice(1)));
+          const rec = l.filter(x => x.o.fim === 'recusado');
+          if (rec.length) run(`UPDATE consent_docs c SET estado='recusado', recusa_motivo=v.m, assinado_em=v.em, assinado_por=${Number(admin.id)} FROM (VALUES ${rec.map(x => `(${Number(x.id)}, ?, ?)`).join(',')}) v(id, m, em) WHERE c.id=v.id`,
+            ...rec.flatMap(x => [x.o.motivo, `${D.addDays(hoje(), -x.dias)} 17:20:00`]));
+        }
+        // quem ainda não assinou o RGPD fica com o aviso na ficha, como a n.º 4 e a n.º 5
+        const semRgpd = docs.filter(x => x.m === rgpd && x.o.fim).map(x => Number(x.p.id));
+        if (semRgpd.length) run(`UPDATE pacientes SET rgpd_consent=0, rgpd_data=NULL WHERE id IN (${semRgpd.join(',')})`);
+      }
       D.gravarConfig('consent_demo', '1');
     });
   } catch (e) { console.error('demonstração dos documentos para assinar:', e.message); }
