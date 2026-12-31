@@ -135,6 +135,7 @@ const ROTAS = [
   // cobrança da consulta
   async p => ['GET', `consultas/${await novo.marcacao(p)}/cobranca`],
   async p => ['POST', `consultas/${await novo.marcacao(p)}/cobrar`, { sem_cobranca: 'controlo' }],
+  p => ['GET', `pacientes/${p}/cobranca?servico_id=1`], // a linha de um tratamento a acrescentar na janela Cobrar (400 se o serviço 1 não existir, nunca 403)
   // cheque-dentista: o médico vê os dos seus pacientes e liga atos (registar, faturar e mudar estados é da receção: test/cheque.test.js)
   p => ['GET', `cheques?paciente_id=${p}`],
   async p => ['GET', `cheques/${await novo.cheque(p)}`],
@@ -307,8 +308,8 @@ test('automações (lista de espera, avaliações, chamadas de retorno): o médi
   assert.equal((await pedido('GET', 'automacoes/avaliacoes', { ck: ck.rececao })).status, 200);
   // validar pedidos de vaga: só receção e administrador; aceitar e registar avaliações: só o administrador
   for (const quem of ['medA', 'medB', 'assistente']) {
-    assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck[quem] })).status, 403, quem);
-    for (const url of ['automacoes/vaga-aceitar/1', 'automacoes/vaga-recusar/1', 'automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck[quem], corpo: {} })).status, 403, `${quem} ${url}`);
+    for (const url of ['automacoes/vagas/pedidos', 'automacoes/vaga-fila/1']) assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
+    for (const url of ['automacoes/vaga-aceitar/1', 'automacoes/vaga-recusar/1', 'automacoes/vaga-atribuir/1', 'automacoes/vaga-pendente/1', 'automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck[quem], corpo: {} })).status, 403, `${quem} ${url}`);
     assert.deepEqual((await pedido('GET', 'dashboard', { ck: ck[quem] })).json.vagas_por_validar, [], `${quem}: o Início não mostra pedidos de vaga`);
   }
   assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck.rececao })).status, 200);

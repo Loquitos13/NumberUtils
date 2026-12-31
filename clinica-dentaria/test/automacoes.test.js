@@ -309,7 +309,7 @@ test('pedidos de vaga em simultâneo: ficam em fila sem empates; aceitar um fech
   for (const q of Q) {
     const [m] = smsDe(q.telemovel), pg = (await pub('/r/' + tk[Q.indexOf(q)])).html;
     if (q.id === ganhou.paciente_id) { assert.match(m, /a vaga é sua/); assert.match(pg, /A vaga é sua/); }
-    else { assert.match(m, /acabou por ficar para quem pediu primeiro\. Continua na nossa lista de espera/); assert.match(pg, /Esta vaga já foi ocupada/); }
+    else { assert.match(m, /acabou por ficar para outra pessoa\. Continua na nossa lista de espera/); assert.match(pg, /Esta vaga já foi ocupada/); }
   }
   assert.deepEqual(await ok('GET', 'automacoes/vagas/pedidos'), []);
   // outra vaga: alguém pede, mas a receção marca essa hora a outra pessoa antes de validar → aceitar é recusado com a razão; recusar funciona
@@ -340,6 +340,113 @@ test('pedidos de vaga em simultâneo: ficam em fila sem empates; aceitar um fech
 });
 
 // ---------- pedido de avaliação ----------
+test('vaga: fila completa com a lista de espera do médico; aceitar outro que não o primeiro; atribuir a quem não pediu; voltar para pendente (recusado e aceite), com corridas', async () => {
+  relogio(8, '12:00'); mails.length = 0; sms.length = 0;
+  D.run("UPDATE lista_espera SET estado='cancelado' WHERE estado='aguarda'");
+  const so = { email: '', email_ok: 0 };
+  const A = await paciente(so), B = await paciente(so), C = await paciente(so), E = await paciente(so), F = await paciente(so), G = await paciente(so), H = await paciente(so);
+  const esp = {};
+  for (const [w, extra] of [[A, {}], [B, {}], [C, {}], [E, {}], [F, { preferencia: 'Manhãs' }], [G, { medico_id: MED2 }]]) esp[w.id] = (await ok('POST', 't/lista_espera', { paciente_id: w.id, medico_id: MED, ...extra })).id;
+  const vaga = { medico_id: MED, inicio: `${dia(9)}T15:00`, fim: `${dia(9)}T15:30` };
+  assert.equal((await ok('POST', 'automacoes/vaga', vaga)).enviados, 4); // A, B, C e E; F prefere manhãs; G é de outro médico
+  esp[H.id] = (await ok('POST', 't/lista_espera', { paciente_id: H.id, medico_id: null })).id; // entrou na lista depois do aviso
+  for (const q of [A, B, C]) assert.equal((await pub('/r/' + tokenR(smsDe(q.telemovel)[0], 'v'), {})).status, 303);
+  const [{ aviso_id: AV }] = await ok('GET', 'automacoes/vagas/pedidos');
+  const fila = () => ok('GET', `automacoes/vaga-fila/${AV}`);
+  const naHora = async () => (await ok('GET', `agenda?de=${dia(9)}&ate=${dia(9)}`)).filter(m => m.inicio === vaga.inicio);
+  const estados = f => f.pedidos.map(x => [x.paciente_id, x.estado, x.posicao]);
+  // a fila completa e, por baixo, a lista de espera desse médico (quem não pediu): quem serve primeiro
+  let f = await fila();
+  assert.deepEqual([f.medico_id, f.inicio, f.impedimento, f.ocupada, f.avisados], [MED, vaga.inicio, null, null, 4]);
+  assert.deepEqual(estados(f), [[A.id, 'pendente', 1], [B.id, 'pendente', 2], [C.id, 'pendente', 3]]);
+  assert.deepEqual(f.espera.map(x => [x.paciente_id, x.serve, x.avisado]), [[E.id, true, true], [H.id, true, false], [F.id, false, false]]);
+  assert.match(f.espera[2].motivo, /prefere Manhãs/);
+  assert.equal((await api('GET', 'automacoes/vaga-fila/999999')).status, 404);
+  // recusar o primeiro: a resposta diz quem é o seguinte; o recusado fica na fila, com o estado, quem decidiu e o motivo
+  const rec = await ok('POST', `automacoes/vaga-recusar/${f.pedidos[0].id}`, { motivo: 'Precisa de mais tempo' });
+  assert.equal(rec.seguinte, f.pedidos[1].id);
+  f = await fila();
+  assert.deepEqual(estados(f), [[A.id, 'recusado', 1], [B.id, 'pendente', 2], [C.id, 'pendente', 3]]);
+  assert.deepEqual([f.pedidos[0].recusa_motivo, f.pedidos[0].decidido_por, f.pedidos[0].pode_voltar, f.pedidos[1].pode_voltar], ['Precisa de mais tempo', 'Administrador', true, false]);
+  // voltar de «recusado»: volta ao seu lugar (1.º), sem mensagem ao paciente; repetir é 409
+  sms.length = 0;
+  const v1 = await ok('POST', `automacoes/vaga-pendente/${f.pedidos[0].id}`, {});
+  assert.deepEqual([v1.desfeita, v1.avisados, v1.ligar], [false, 0, false]); assert.equal(sms.length, 0);
+  assert.equal((await api('POST', `automacoes/vaga-pendente/${f.pedidos[0].id}`, {})).status, 409);
+  assert.equal((await api('POST', 'automacoes/vaga-pendente/999999', {})).status, 404);
+  f = await fila();
+  assert.deepEqual(estados(f), [[A.id, 'pendente', 1], [B.id, 'pendente', 2], [C.id, 'pendente', 3]]);
+  // aceitar o 3.º (a receção escolhe qualquer pessoa): os outros dois fecham, com uma mensagem que não fala em «quem pediu primeiro»
+  const ac = await ok('POST', `automacoes/vaga-aceitar/${f.pedidos[2].id}`, {});
+  assert.deepEqual([ac.fechados, ac.avisados, ac.avisado], [2, 3, true]);
+  assert.deepEqual((await naHora()).map(m => [m.paciente_id, m.estado_nome]), [[C.id, 'Confirmada']]);
+  assert.match(smsDe(A.telemovel).at(-1), /acabou por ficar para outra pessoa/); assert.match(smsDe(C.telemovel).at(-1), /a vaga é sua/);
+  f = await fila();
+  assert.deepEqual(estados(f), [[A.id, 'fechado', 1], [B.id, 'fechado', 2], [C.id, 'aceite', 3]]);
+  assert.deepEqual([f.ocupada.paciente_id, f.ocupada.marcacao_id, f.impedimento], [C.id, ac.marcacao_id, null]);
+  assert.deepEqual(f.pedidos.map(x => x.pode_voltar), [false, false, true]);
+  assert.deepEqual(await ok('GET', 'automacoes/vagas/pedidos'), []);
+  assert.deepEqual((await ok('GET', 'dashboard')).vagas_decididas.map(v => [v.aviso_id, v.ocupada_nome]), [[AV, C.nome]]);
+  const fechado = await api('POST', `automacoes/vaga-pendente/${f.pedidos[0].id}`, {});
+  assert.equal(fechado.status, 409); assert.match(fechado.body.erro, /ficou para outra pessoa/);
+  assert.equal(D.get('SELECT estado FROM lista_espera WHERE id=?', esp[C.id]).estado, 'marcado');
+  // voltar de «aceite», dois cliques ao mesmo tempo: uma só vez; a marcação desaparece, a vaga reabre, os fechados voltam pela ordem original,
+  // quem já tinha recebido «a vaga é sua» é avisado de que a clínica volta a contactar
+  sms.length = 0;
+  const vs = await Promise.all([api('POST', `automacoes/vaga-pendente/${f.pedidos[2].id}`, {}), api('POST', `automacoes/vaga-pendente/${f.pedidos[2].id}`, {})]);
+  assert.deepEqual(vs.map(r => r.status).sort(), [200, 409], JSON.stringify(vs.map(r => r.body)));
+  const v2 = vs.find(r => r.status === 200).body;
+  assert.deepEqual([v2.desfeita, v2.reabertos, v2.avisados, v2.ligar], [true, 2, 1, false]);
+  assert.equal(sms.length, 1); assert.match(smsDe(C.telemovel)[0], /ainda não está confirmada: a consulta não ficou marcada\. Vamos voltar a contactar/);
+  assert.deepEqual(await naHora(), []);
+  assert.equal(D.get('SELECT 1 x FROM marcacoes WHERE id=?', ac.marcacao_id), undefined);
+  assert.equal(D.get('SELECT estado FROM lista_espera WHERE id=?', esp[C.id]).estado, 'aguarda');
+  f = await fila();
+  assert.deepEqual(estados(f), [[A.id, 'pendente', 1], [B.id, 'pendente', 2], [C.id, 'pendente', 3]]); assert.equal(f.ocupada, null);
+  assert.equal((await ok('GET', 'dashboard')).vagas_por_validar[0].pedidos.length, 3);
+  assert.equal(D.get("SELECT COUNT(*) n FROM logs WHERE acao='lista de espera: vaga voltou a pendente'").n, 1);
+  // atribuir a vaga a quem está na lista de espera e não pediu (nem foi avisado): cria a marcação, avisa-o e fecha os pedidos
+  assert.equal((await api('POST', `automacoes/vaga-atribuir/${AV}`, { espera_id: esp[G.id] })).status, 409, 'lista de espera de outro médico');
+  assert.equal((await api('POST', `automacoes/vaga-atribuir/${AV}`, {})).status, 400);
+  assert.equal((await api('POST', 'automacoes/vaga-atribuir/999999', { espera_id: esp[H.id] })).status, 404);
+  sms.length = 0;
+  const at = await ok('POST', `automacoes/vaga-atribuir/${AV}`, { espera_id: esp[H.id] });
+  assert.deepEqual([at.fechados, at.avisados], [3, 4]);
+  assert.match(smsDe(H.telemovel)[0], /marcou-lhe a vaga que abriu: a consulta ficou marcada para quinta-feira, 13\/03\/2031 às 15:00/);
+  assert.deepEqual((await naHora()).map(m => [m.paciente_id, m.estado_nome]), [[H.id, 'Confirmada']]);
+  f = await fila();
+  assert.deepEqual(f.pedidos.map(x => [x.paciente_id, x.estado, x.direto]), [[A.id, 'fechado', false], [B.id, 'fechado', false], [C.id, 'fechado', false], [H.id, 'aceite', true]]);
+  assert.equal(f.espera.some(x => x.paciente_id === H.id), false);
+  assert.equal((await ok('GET', `automacoes/vagas?de=${dia(9)}&ate=${dia(9)}`))[0].n, 4, 'quem recebeu a vaga sem aviso não conta como avisado');
+  // voltar atrás: quem foi atribuído sem pedido volta só à lista de espera; os três pedidos voltam à fila
+  const v3 = await ok('POST', `automacoes/vaga-pendente/${f.pedidos[3].id}`, {});
+  assert.deepEqual([v3.desfeita, v3.reabertos, v3.avisados], [true, 3, 1]);
+  f = await fila();
+  assert.deepEqual(estados(f), [[A.id, 'pendente', 1], [B.id, 'pendente', 2], [C.id, 'pendente', 3]]);
+  assert.ok(f.espera.some(x => x.paciente_id === H.id && !x.avisado)); assert.deepEqual(await naHora(), []);
+  // corrida: atribuir a vaga a E (avisado, não pediu) e aceitar o pedido de A ao mesmo tempo → uma só marcação
+  const rs = await Promise.all([api('POST', `automacoes/vaga-atribuir/${AV}`, { espera_id: esp[E.id] }), api('POST', `automacoes/vaga-aceitar/${f.pedidos[0].id}`, {})]);
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 409], JSON.stringify(rs.map(r => r.body)));
+  const marc = await naHora();
+  assert.equal(marc.length, 1); assert.equal(marc[0].paciente_id, rs[0].status === 200 ? E.id : A.id);
+  // a consulta já foi mexida (o paciente chegou): já não se desfaz daqui, e nada muda
+  f = await fila();
+  const ganhou = f.pedidos.find(x => x.estado === 'aceite');
+  await ok('PUT', `marcacoes/${marc[0].id}`, { estado_id: est.Presente });
+  const nao = await api('POST', `automacoes/vaga-pendente/${ganhou.id}`, {});
+  assert.equal(nao.status, 409); assert.match(nao.body.erro, /já está «Presente»: já não se desfaz daqui/);
+  assert.equal((await naHora()).length, 1); assert.equal((await fila()).ocupada.paciente_id, marc[0].paciente_id);
+  // com um ato registado na consulta também não
+  await ok('PUT', `marcacoes/${marc[0].id}`, { estado_id: est.Confirmada });
+  const sv = (await ok('GET', 'lookups')).servicos[0];
+  await ok('POST', 't/tratamentos', { paciente_id: marc[0].paciente_id, medico_id: MED, servico_id: sv.id, descricao: sv.nome, estado: 'realizado', data: dia(8), preco: 10, marcacao_id: marc[0].id });
+  assert.match((await api('POST', `automacoes/vaga-pendente/${ganhou.id}`, {})).body.erro, /já tem atos ou cobrança: não se desfaz/);
+  // a hora passou: já não há nada para voltar atrás
+  relogio(9, '15:01');
+  assert.equal((await api('POST', `automacoes/vaga-pendente/${ganhou.id}`, {})).status, 409);
+  assert.equal((await fila()).pedidos.some(x => x.pode_voltar), false);
+});
+
 test('pedido de avaliação: sai N horas depois da consulta, uma vez por paciente em 6 meses; todos veem o Google, 1–3 podem comentar só para a clínica; o administrador revê e regista à mão', async () => {
   mails.length = 0; sms.length = 0;
   const X = await paciente(), Y = await paciente({ email: '', email_ok: 0 }), Z = await paciente({ sms_ok: 0, email_ok: 0 });

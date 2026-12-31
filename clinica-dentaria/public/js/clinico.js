@@ -125,7 +125,7 @@ function clinicoRegistar(el, ids, servico) {
 }
 async function clinicoPendentes(el, p, m, trat, refrescar) {
   const pend = el._clin; if (!pend?.length) return;
-  const painel = $('.od-panel', el); if (!painel) return;
+  const painel = $('.od-pend', el) || $('.od-panel', el); if (!painel) return; // .od-pend: junto aos botões de registo, sem empurrar o painel
   const caixa = document.createElement('div'); caixa.className = 'clin-pend'; caixa.setAttribute('role', 'status');
   const grupos = pend.map(g => ({ ...g, atos: g.ids.map(id => byId(trat, id)).filter(t => t && t.estado === 'realizado') })).filter(g => g.atos.length);
   el._clin = grupos.map(({ ids, servico_id }) => ({ ids, servico_id }));

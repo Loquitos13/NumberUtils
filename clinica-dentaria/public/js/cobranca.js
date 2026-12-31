@@ -65,10 +65,18 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
   }
   const p = c.paciente;
   // _v: valor escrito por quem cobra (null = o do ato); _m: motivo, opcional; _aj: a linha «Alterar valor» está aberta
-  for (const l of [...c.linhas, ...c.outros]) { l._of = !!l.oferta_motivo; l._mot = l.oferta_chave || 'cortesia'; l._txt = l.oferta_texto || ''; l._v = null; l._m = l.ajuste_motivo || ''; l._aj = !!(l.ajuste_motivo || convAtalho(l)); }
+  // _in: a linha entra nesta cobrança (as desta consulta entram; as de outros dias juntam-se com um clique; tirar uma linha não a apaga: fica por cobrar)
+  // _k: chave da linha no ecrã (n = desta consulta, o = de outros dias, x = tratamento acrescentado aqui, que só passa a ato quando se emite)
+  const prepara = (l, k, dentro) => Object.assign(l, { _k: k, _in: dentro, _of: !!l.oferta_motivo, _mot: l.oferta_chave || 'cortesia', _txt: l.oferta_texto || '', _v: null, _u: 'pct', _m: l.ajuste_motivo || '',
+    _aj: !!(l.ajuste_motivo || convAtalho(l) || l.total > l.maximo + 0.004) });
+  c.linhas.forEach((l, i) => prepara(l, 'n' + i, true)); c.outros.forEach((l, i) => prepara(l, 'o' + i, false));
   const vl = l => l._v == null || !Number.isFinite(l._v) ? l.total : l._v; // o que a linha vai custar ao paciente
-  const st = { outros: false, pags: [], cheque: null, concluir: true }; // pags: [{ metodo, valor }]; cheque: o cheque-dentista escolhido em "Quem paga" (o paciente não paga nada)
-  const sel = () => [...c.linhas, ...(st.outros ? c.outros : [])];
+  const acima = l => l._of ? 0 : Math.max(0, r2(vl(l) - l.maximo)); // quanto a linha passa o preço de tabela (pode cobrar-se, com aviso)
+  const st = { novos: [], seq: 0, pags: [], cheque: null, concluir: true }; // pags: [{ metodo, valor }]; cheque: o cheque-dentista escolhido em "Quem paga" (o paciente não paga nada)
+  const todas = () => [...c.linhas, ...c.outros, ...st.novos];
+  const sel = () => todas().filter(l => l._in);
+  const linha = k => todas().find(l => l._k === k);
+  const rotulo = l => `${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}`;
   // contas iguais às do servidor: total dos atos pagos, adiantamentos abatidos por taxa de IVA, pago, em falta e troco (só o numerário dá troco)
   const contas = () => {
     const pagas = sel().filter(l => !l._of);
@@ -83,33 +91,42 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     const troco = Math.max(0, r2(pago - apagar));
     return { total, comp, abate: r2(abate), apagar, pago, falta: Math.max(0, r2(apagar - pago)), troco, excesso: troco > num + 0.004, ofertas: sel().filter(l => l._of).length };
   };
-  const linhaHtml = (l, i, g) => `<tr><td>${esc(l.descricao)}${l.proposta ? ' <span class="badge">serviço da marcação</span>' : ''}${g === 'o' ? ` <span class="muted small">${fmtDate(l.data)}</span>` : ''}</td>
-      <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco)}</td><td class="right num" data-desc="${g}${i}">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
-      <td class="right num" data-tot="${g}${i}">${eur(l.total)}</td>
-      <td class="cb-ops"><label class="check" style="margin:0"><input type="checkbox" role="switch" data-of="${g}${i}" ${l._of ? 'checked' : ''} aria-label="Oferta: ${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}"> Oferta</label>
-        <button type="button" class="sm" data-aj="${g}${i}" aria-expanded="${l._aj}" aria-label="Alterar o valor: ${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}">Alterar valor</button></td></tr>
-    <tr data-ajrow="${g}${i}" ${l._aj && !l._of ? '' : 'hidden'}><td colspan="6" class="cb-aj-td" style="background:var(--paper)"><div class="row cb-aj">
-      <label for="cb-ajv-${g}${i}" class="small">Valor a cobrar</label><input id="cb-ajv-${g}${i}" data-aj-v="${g}${i}" type="number" step="0.01" min="0" max="${l.maximo}" value="${l.total.toFixed(2)}" class="right num"> <span aria-hidden="true">€</span>
-      <label for="cb-ajd-${g}${i}" class="small">ou desconto</label><input id="cb-ajd-${g}${i}" data-aj-d="${g}${i}" type="number" step="0.01" min="0" class="right num" placeholder="0">
-      <select data-aj-u="${g}${i}" aria-label="Desconto em percentagem ou em euros" style="width:auto"><option value="pct">%</option><option value="eur">€</option></select>
-      <span class="field grow" style="margin:0"><input data-aj-m="${g}${i}" value="${esc(l._m)}" maxlength="120" list="cb-ajustes" placeholder="Motivo (opcional)" aria-label="Motivo do valor alterado (opcional): ${esc(l.descricao)}"></span>
+  const linhaHtml = l => { const k = l._k; return `<tr data-l="${k}"><td>${esc(l.descricao)}${l.proposta ? ' <span class="badge">serviço da marcação</span>' : ''}${l.nova ? ' <span class="badge">acrescentado agora</span>' : ''}${k[0] === 'o' ? ` <span class="muted small">${fmtDate(l.data)}</span>` : ''}${l.nova && l.medico_nome && l.medico_id !== c.marcacao.medico_id ? ` <span class="muted small">${esc(l.medico_nome)}</span>` : ''}</td>
+      <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco_original || l.preco)}</td><td class="right num" data-desc="${k}">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
+      <td class="right num" data-tot="${k}">${eur(l.total)}</td>
+      <td class="cb-ops"><label class="check" style="margin:0"><input type="checkbox" role="switch" data-of="${k}" ${l._of ? 'checked' : ''} aria-label="Oferta: ${rotulo(l)}"> Oferta</label>
+        <button type="button" class="sm" data-aj="${k}" aria-expanded="${l._aj}" ${l._of ? 'disabled' : ''} aria-label="Alterar o valor: ${rotulo(l)}">Alterar valor</button>
+        <button type="button" class="sm" data-tirar="${k}" aria-label="Tirar desta cobrança: ${rotulo(l)}" title="${l.nova ? 'Tirar desta cobrança' : 'Tirar desta cobrança: o ato não é apagado, fica por cobrar'}">Tirar</button></td></tr>
+    <tr data-ajrow="${k}" ${l._aj && !l._of ? '' : 'hidden'}><td colspan="6" class="cb-aj-td" style="background:var(--paper)"><div class="row cb-aj">
+      <label for="cb-ajv-${k}" class="small">Valor a cobrar</label><input id="cb-ajv-${k}" data-aj-v="${k}" type="number" step="0.01" min="0" value="${Number.isFinite(l._v) || l._v == null ? vl(l).toFixed(2) : ''}" class="right num"> <span aria-hidden="true">€</span>
+      <label for="cb-ajd-${k}" class="small">ou desconto</label><input id="cb-ajd-${k}" data-aj-d="${k}" type="number" step="0.01" min="0" class="right num" placeholder="0">
+      <select data-aj-u="${k}" aria-label="Desconto em percentagem ou em euros" style="width:auto">${optsArr([['pct', '%'], ['eur', '€']], l._u)}</select>
+      <span class="field grow" style="margin:0"><input data-aj-m="${k}" value="${esc(l._m)}" maxlength="120" list="cb-ajustes" placeholder="Motivo (opcional)" aria-label="Motivo do valor alterado (opcional): ${esc(l.descricao)}"></span>
 </div>
-      ${convAtalho(l) ? `<div class="row cb-aj cb-aj-conv"><button type="button" class="sm" data-aj-conv="${g}${i}">Cobrar só a parte do paciente (${eur(l.conv.paciente)})</button>
+      ${convAtalho(l) ? `<div class="row cb-aj cb-aj-conv"><button type="button" class="sm" data-aj-conv="${k}">Cobrar só a parte do paciente (${eur(l.conv.paciente)})</button>
         <span class="small muted">Convenção ${esc(l.conv.nome || '')}: ${eur(l.conv.paciente)} do paciente, ${eur(l.conv.entidade)} da entidade.</span></div>` : ''}
-      <div class="small muted cb-aj-nota">Até ${eur(l.maximo)} (o preço do ato). O motivo fica na ficha e no registo de auditoria; não sai na fatura.</div></td></tr>
-    <tr data-ofrow="${g}${i}" ${l._of ? '' : 'hidden'}><td colspan="6" style="background:var(--paper)"><div class="row"><label for="cb-mot-${g}${i}" class="small">Motivo da oferta</label>
-      <select id="cb-mot-${g}${i}" data-mot="${g}${i}" style="width:auto">${optsArr(COB_MOTIVOS, l._mot)}</select>
-      <span class="field grow" style="margin:0"><input data-txt="${g}${i}" value="${esc(l._txt)}" maxlength="60" placeholder="Nota curta (obrigatória em «Outro»)" aria-label="Nota da oferta: ${esc(l.descricao)}"></span></div></td></tr>`;
-  const vOutros = r2(c.outros.reduce((a, l) => a + l.total, 0));
+      <div class="cb-acima" data-aj-av="${k}" role="status" hidden></div>
+      <div class="small muted cb-aj-nota">Preço de tabela: ${eur(l.maximo)}. O motivo fica na ficha e no registo de auditoria; não sai na fatura.</div></td></tr>
+    <tr data-ofrow="${k}" ${l._of ? '' : 'hidden'}><td colspan="6" style="background:var(--paper)"><div class="row"><label for="cb-mot-${k}" class="small">Motivo da oferta</label>
+      <select id="cb-mot-${k}" data-mot="${k}" style="width:auto">${optsArr(COB_MOTIVOS, l._mot)}</select>
+      <span class="field grow" style="margin:0"><input data-txt="${k}" value="${esc(l._txt)}" maxlength="60" placeholder="Nota curta (obrigatória em «Outro»)" aria-label="Nota da oferta: ${esc(l.descricao)}"></span></div></td></tr>`; };
+  // fora desta cobrança: os atos por cobrar de outros dias (juntam-se com um clique) e as linhas tiradas daqui (continuam por cobrar)
+  const foraHtml = l => `<tr data-l="${l._k}" class="cb-fora"><td>${esc(l.descricao)}${l.proposta ? ' <span class="badge">serviço da marcação</span>' : ''}${l._k[0] === 'o' ? ` <span class="muted small">${fmtDate(l.data)}</span>` : ''}</td>
+      <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco_original || l.preco)}</td><td class="right num">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td><td class="right num">${eur(l.total)}</td>
+      <td class="cb-ops"><button type="button" class="sm" data-juntar="${l._k}" aria-label="Juntar a esta cobrança: ${rotulo(l)}">Juntar</button></td></tr>`;
+  const medicos = L().medicos.filter(x => x.ativo || x.id === c.marcacao.medico_id);
   const body = `<form id="cb" novalidate>
     <p class="muted small" style="margin:0 0 8px">${mid ? fmtDT(c.marcacao.inicio) : `${fmtDate(c.marcacao.inicio)} · atos registados na ficha`}${c.marcacao.medico_nome ? ' · ' + esc(c.marcacao.medico_nome) : ''}${c.marcacao.servico_nome ? ' · ' + esc(c.marcacao.servico_nome) : ''}${p.entidade_nome ? ` · ${esc(p.entidade_nome)}${p.entidade_desconto || p.entidade_comparticipacao ? ` (${[p.entidade_desconto && `desconto ${num(p.entidade_desconto)} %`, p.entidade_comparticipacao && `comparticipação ${num(p.entidade_comparticipacao)} %`].filter(Boolean).join(' · ')})` : ''}` : ''}</p>
-    ${c.linhas.length || c.outros.length ? `<div class="tbl-wrap"><table class="t"><caption class="sr-only">Atos a cobrar</caption>
+    <div class="tbl-wrap"><table class="t"><caption class="sr-only">Atos a cobrar</caption>
       <thead><tr><th>Ato</th><th>Dente</th><th class="right">Preço de tabela</th><th class="right">Desc.</th><th class="right">Total</th><th>Oferta</th></tr></thead>
-      <tbody>${c.linhas.map((l, i) => linhaHtml(l, i, 'n')).join('')}</tbody>
-      <tbody id="cb-outros-l" hidden>${c.outros.map((l, i) => linhaHtml(l, i, 'o')).join('')}</tbody></table></div>
-      <datalist id="cb-ajustes">${COB_AJUSTES.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}
-    ${c.linhas.length || !mid ? '' : `<div class="alert info">Esta consulta não tem atos registados nem serviço na marcação. Registe o ato na consulta${c.outros.length ? ', junte os atos por cobrar de outros dias' : ''} ou conclua-a sem cobrança (com o motivo).</div>`}
-    ${c.outros.length ? `<label class="check" style="margin:6px 0 0"><input type="checkbox" id="cb-outros"> Juntar ${c.outros.length} ato(s) de outros dias ainda por cobrar · <span class="num">${eur(vOutros)}</span></label>` : ''}
+      <tbody id="cb-l"></tbody><tbody id="cb-fora"></tbody></table></div>
+      <datalist id="cb-ajustes">${COB_AJUSTES.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="row cb-novo"><button type="button" class="sm" id="cb-novo-b" aria-expanded="false" aria-controls="cb-novo-f">+ Tratamento</button>
+      <span class="row cb-novo-f" id="cb-novo-f" hidden>
+        <select id="cb-novo-sv" aria-label="Tratamento a acrescentar"><option value="">Escolher o tratamento…</option>${L().servicos.filter(x => x.ativo).map(x => `<option value="${x.id}">${esc(x.nome)} · ${eur(x.preco)}</option>`).join('')}</select>
+        <input id="cb-novo-d" maxlength="20" placeholder="Dente (opcional)" aria-label="Dente (opcional)" autocomplete="off">
+        <select id="cb-novo-m" aria-label="Médico do tratamento">${c.marcacao.medico_id ? '' : '<option value="">Médico…</option>'}${opts(medicos, c.marcacao.medico_id)}</select>
+        <button type="button" class="sm" id="cb-novo-ok">Acrescentar</button></span></div>
     ${c.cheques?.length ? `<div class="row" style="margin-top:10px"><label for="cb-quem" class="small muted">Quem paga</label>
       <select id="cb-quem" style="width:auto;max-width:100%"><option value="">Paciente</option>${c.cheques.map(q => `<option value="${q.id}">Cheque-dentista n.º ${esc(q.numero)} · válido até ${fmtDate(q.validade)}</option>`).join('')}</select>
       <label class="check" id="cb-chq-fim-l" style="margin:0" hidden><input type="checkbox" id="cb-chq-fim" checked> Tratamento do cheque concluído: emitir já a fatura ao SNS</label></div>` : ''}
@@ -133,18 +150,24 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     toast('Consulta concluída sem cobrança'); ctx.close(); onDone && onDone();
     return false;
   };
-  let el, form;
+  let el, form, desenhaLinhas;
   const principal = () => $('footer button.primary', el);
   const atualiza = () => {
     const t = contas();
-    sel().forEach(l => { const k = (c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l)); const td = $(`[data-tot="${k}"]`, el), mudou = !l._of && Math.abs(vl(l) - l.total) > 0.004;
+    sel().forEach(l => { const k = l._k, td = $(`[data-tot="${k}"]`, el), mudou = !l._of && Math.abs(vl(l) - l.total) > 0.004;
       td.innerHTML = l._of ? `<s class="muted">${eur(l.total)}</s> ${eur(0)}` : mudou ? `<s class="muted">${eur(l.total)}</s> <b>${eur(vl(l))}</b>` : eur(l.total);
       const pct = l.maximo > 0 ? (1 - vl(l) / l.maximo) * 100 : 0;
-      $(`[data-desc="${k}"]`, el).textContent = mudou ? (pct > 0.004 ? num(Math.round(pct * 100) / 100) + ' %' : '') : l.desconto_pct ? num(l.desconto_pct) + ' %' : ''; });
+      $(`[data-desc="${k}"]`, el).textContent = mudou ? (pct > 0.004 ? num(Math.round(pct * 100) / 100) + ' %' : '') : l.desconto_pct ? num(l.desconto_pct) + ' %' : '';
+      // acima do preço de tabela: não bloqueia, mas avisa antes de emitir
+      const av = $(`[data-aj-av="${k}"]`, el), a = acima(l);
+      av.hidden = !(a > 0.004); av.textContent = a > 0.004 ? `Vai cobrar ${eur(a)} a mais do que o preço de tabela (${eur(l.maximo)}).` : '';
+      if (a > 0.004) $(`[data-ajrow="${k}"]`, el).hidden = false; });
+    const mais = r2(sel().reduce((a, l) => a + acima(l), 0));
     // com terceiro pagador, uma só linha diz quem paga o quê (a parte do paciente é o total dos atos desta fatura)
     $('#cb-totais', el).innerHTML = `${t.comp ? `<div class="muted" id="cb-partes">Paciente <span class="num">${eur(t.total)}</span> · ${esc(p.entidade_nome)} <span class="num">${eur(t.comp)}</span></div>`
       : t.abate || t.ofertas ? `<div class="muted">Total dos atos <span class="num">${eur(t.total)}</span></div>` : ''}
       ${t.abate ? `<div class="muted">Adiantamento abatido <span class="num">− ${eur(t.abate)}</span></div>` : ''}
+      ${mais > 0.004 ? `<div class="cb-acima" id="cb-acima-t">Inclui <span class="num">${eur(mais)}</span> acima do preço de tabela</div>` : ''}
       <div><span class="muted">A pagar</span> <b class="num" style="font-size:1.5rem">${eur(t.apagar)}</b></div>`;
     $('#cb-nif-box', el).style.visibility = st.cheque ? 'hidden' : '';
     if (st.cheque) { // pelo cheque-dentista: o SNS paga o valor do cheque, o paciente nada
@@ -188,21 +211,27 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
   const ajuste = l => l._of || (l._v == null && l._m.trim() === (l.ajuste_motivo || '')) ? {} : { valor: vl(l), motivo: l._m.trim() };
   const emitir = async (ctx, extra = {}) => {
     for (const l of sel()) if (l._of && l._mot === 'outro' && !l._txt.trim()) {
-      const k = c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l);
-      cobErro($(`[data-txt="${k}"]`, el), 'Escreva o motivo da oferta'); return false;
+      cobErro($(`[data-txt="${l._k}"]`, el), 'Escreva o motivo da oferta'); return false;
     }
-    for (const l of sel()) if (!l._of && l._v != null) { // valor alterado: entre 0 e o preço do ato (o servidor confirma)
-      const k = c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l), campo = $(`[data-aj-v="${k}"]`, el);
-      const msg = !Number.isFinite(l._v) ? 'Escreva o valor a cobrar' : l._v < 0 ? 'O valor não pode ser negativo' : l._v === 0 ? 'Para não cobrar nada, marque «Oferta»' : l._v > l.maximo + 0.004 ? `Não pode passar o preço do ato (${eur(l.maximo)})` : '';
+    for (const l of sel()) if (!l._of && l._v != null) { // valor alterado: positivo (o servidor confirma); acima do preço de tabela passa, com aviso
+      const k = l._k, campo = $(`[data-aj-v="${k}"]`, el);
+      const msg = !Number.isFinite(l._v) ? 'Escreva o valor a cobrar' : l._v < 0 ? 'O valor não pode ser negativo' : l._v === 0 ? 'Para não cobrar nada, marque «Oferta»' : '';
       if (msg) { $(`[data-ajrow="${k}"]`, el).hidden = false; cobErro(campo, msg); return false; }
     }
+    // mais do dobro do preço de tabela: só com confirmação expressa (um zero a mais é o engano típico)
+    const dobro = sel().filter(l => !l._of && l.maximo > 0 && vl(l) > 2 * l.maximo + 0.004);
+    if (dobro.length && !extra.confirmar_acima) {
+      if (!await confirmDlg(`${dobro.map(l => `Vai cobrar ${eur(vl(l))} por «${l.descricao}»: mais do dobro do preço de tabela (${eur(l.maximo)}).`).join(' ')} Emitir assim mesmo?`, 'Emitir com este valor')) return false;
+      extra = { ...extra, confirmar_acima: true };
+    }
+    const pedido = l => ({ ...(l.nova ? { novo: true, servico_id: l.servico_id, dente: l.dente || undefined, medico_id: l.medico_id || undefined } : { tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id }),
+      oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined, ...ajuste(l) });
     if (st.cheque) {
       let r;
       try {
-        r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
-          oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined, ...ajuste(l) })), cheque_id: st.cheque.id, cheque_concluir: st.concluir, ...extra });
+        r = await POST(url('cobrar'), { linhas: sel().map(pedido), cheque_id: st.cheque.id, cheque_concluir: st.concluir, ...extra });
       } catch (e) {
-        if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
+        if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { ...extra, confirmar_relogio: true }) : false;
         if (e.codigo === 'cheque_entidade' && App.user.perfil === 'admin') { ctx.close(); chqErro(e); return false; }
         const er = $('#cb-chq-erro', el); er.textContent = e.message; er.hidden = false;
         return false;
@@ -221,10 +250,10 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     const pagamentos = t.apagar > 0 ? st.pags.map(x => { let v = r2(x.valor); if (x.metodo === 'Numerário' && troco > 0) { const d = Math.min(v, troco); v = r2(v - d); troco = r2(troco - d); } return { metodo: x.metodo, valor: v }; }).filter(x => x.valor > 0) : [];
     let r;
     try {
-      r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
-        oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined, ...ajuste(l) })), nif: form.nif.value.trim(), pagamentos, parcial: t.pago > 0 && t.falta > 0.004, ...extra });
+      r = await POST(url('cobrar'), { linhas: sel().map(pedido), nif: form.nif.value.trim(), pagamentos, parcial: t.pago > 0 && t.falta > 0.004, ...extra });
     } catch (e) {
-      if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
+      if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { ...extra, confirmar_relogio: true }) : false;
+      if (e.codigo === 'valor_acima' && !extra.confirmar_acima) return await confirmDlg(e.message, 'Emitir com este valor') ? emitir(ctx, { ...extra, confirmar_acima: true }) : false;
       if (/NIF/i.test(e.message)) cobErro(form.nif, e.message);
       else { const er = $('#cb-pag-erro', el); er.textContent = e.message; er.classList.remove('limpo'); toast(e.message, true); }
       return false;
@@ -237,32 +266,53 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     buttons: [...(c.n_atos || !mid ? [] : [{ label: 'Sem cobrança…', left: true, onClick: semCobranca }]), { label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: emitir }],
     onOpen: ctx => {
       el = ctx.el; form = $('#cb', el);
-      $$('[data-of]', el).forEach(x => x.onchange = () => {
-        const k = x.dataset.of, l = k[0] === 'n' ? c.linhas[k.slice(1)] : c.outros[k.slice(1)];
-        l._of = x.checked; $(`[data-ofrow="${k}"]`, el).hidden = !x.checked; $(`[data-ajrow="${k}"]`, el).hidden = x.checked || !l._aj; $(`[data-aj="${k}"]`, el).disabled = x.checked;
-        if (x.checked) $(`[data-mot="${k}"]`, el).focus();
-        atualiza();
-      });
-      const linha = k => k[0] === 'n' ? c.linhas[k.slice(1)] : c.outros[k.slice(1)];
-      $$('[data-mot]', el).forEach(x => x.onchange = () => { linha(x.dataset.mot)._mot = x.value; if (x.value === 'outro') $(`[data-txt="${x.dataset.mot}"]`, el).focus(); });
-      $$('[data-txt]', el).forEach(x => x.oninput = () => { linha(x.dataset.txt)._txt = x.value; });
-      // valor alterado: o valor final e o desconto (% ou €, sobre o preço do ato) são o mesmo número visto de dois lados
-      const ajV = (k, v, de) => { // de: 'v' escrito no valor, 'd' escrito no desconto, nada = atalho
-        const l = linha(k), iv = $(`[data-aj-v="${k}"]`, el), id = $(`[data-aj-d="${k}"]`, el), u = $(`[data-aj-u="${k}"]`, el).value;
-        l._v = !Number.isFinite(v) ? NaN : Math.abs(r2(v) - l.total) < 0.005 ? null : r2(v); // NaN: campo vazio (o «Emitir» pede o valor)
-        if (de !== 'v') iv.value = vl(l).toFixed(2);
-        if (de !== 'd') { const d = r2(u === 'pct' ? (1 - vl(l) / l.maximo) * 100 : l.maximo - vl(l)); id.value = d > 0 ? d : ''; }
-        if (st.pags.length) { st.pags = []; desenhaPags(); } else atualiza(); // o total mudou: os valores já postos nos meios de pagamento deixaram de servir
+      const mudouTotal = () => { if (st.pags.length) { st.pags = []; desenhaPags(); } else atualiza(); }; // os valores já postos nos meios de pagamento deixaram de servir
+      // valor alterado: o valor final e o desconto (% ou €, sobre o preço de tabela) são o mesmo número visto de dois lados
+      const ajV = (k, v, de) => { // de: 'v' escrito no valor, 'd' escrito no desconto, nada = atalho ou redesenho
+        const l = linha(k), iv = $(`[data-aj-v="${k}"]`, el), id = $(`[data-aj-d="${k}"]`, el);
+        if (de !== undefined || v !== undefined) l._v = !Number.isFinite(v) ? NaN : Math.abs(r2(v) - l.total) < 0.005 ? null : r2(v); // NaN: campo vazio (o «Emitir» pede o valor)
+        if (de !== 'v' && !Number.isNaN(l._v)) iv.value = vl(l).toFixed(2);
+        if (de !== 'd') { const d = r2(l._u === 'pct' ? (l.maximo > 0 ? (1 - vl(l) / l.maximo) * 100 : 0) : l.maximo - vl(l)); id.value = d > 0 ? d : ''; }
       };
-      $$('[data-aj]', el).forEach(b => b.onclick = () => { const k = b.dataset.aj, l = linha(k); l._aj = !l._aj; b.setAttribute('aria-expanded', l._aj); $(`[data-ajrow="${k}"]`, el).hidden = !l._aj; if (l._aj) { const i = $(`[data-aj-v="${k}"]`, el); i.focus(); i.select(); } });
-      $$('[data-aj-v]', el).forEach(i => i.oninput = () => ajV(i.dataset.ajV, i.value === '' ? NaN : Number(i.value), 'v'));
-      const doDesc = k => { const l = linha(k), d = Number($(`[data-aj-d="${k}"]`, el).value) || 0; ajV(k, $(`[data-aj-u="${k}"]`, el).value === 'pct' ? l.maximo * (1 - d / 100) : l.maximo - d, 'd'); };
-      $$('[data-aj-d]', el).forEach(i => i.oninput = () => doDesc(i.dataset.ajD));
-      $$('[data-aj-u]', el).forEach(i => i.onchange = () => { if ($(`[data-aj-d="${i.dataset.ajU}"]`, el).value) doDesc(i.dataset.ajU); });
-      $$('[data-aj-m]', el).forEach(i => i.oninput = () => { linha(i.dataset.ajM)._m = i.value; });
-      $$('[data-aj-conv]', el).forEach(b => b.onclick = () => { const k = b.dataset.ajConv, l = linha(k), m = $(`[data-aj-m="${k}"]`, el); ajV(k, l.conv.paciente); m.value = l._m = `Parte do paciente — ${l.conv.nome || 'entidade'}`; });
-      const co = $('#cb-outros', el);
-      if (co) co.onchange = () => { st.outros = co.checked; $('#cb-outros-l', el).hidden = !co.checked; atualiza(); };
+      const doDesc = k => { const l = linha(k), d = Number($(`[data-aj-d="${k}"]`, el).value) || 0; ajV(k, l._u === 'pct' ? l.maximo * (1 - d / 100) : l.maximo - d, 'd'); mudouTotal(); };
+      // (re)desenha as linhas a partir do estado: as que entram nesta cobrança e, por baixo, as que ficam de fora
+      desenhaLinhas = foco => {
+        const dentro = sel(), fora = todas().filter(l => !l._in), vFora = r2(fora.reduce((a, l) => a + l.total, 0));
+        $('#cb-l', el).innerHTML = dentro.map(linhaHtml).join('') || `<tr><td colspan="6" class="muted">Sem atos nesta cobrança. ${fora.length ? 'Junte os que estão por cobrar ou acrescente' : 'Acrescente'} um tratamento${mid && !c.n_atos ? ', ou conclua a consulta sem cobrança (com o motivo)' : ''}.</td></tr>`;
+        $('#cb-fora', el).innerHTML = fora.length ? `<tr class="cb-sec"><th colspan="5" scope="colgroup">Por cobrar, fora desta cobrança <span class="muted">· ${fora.length} · <span class="num">${eur(vFora)}</span></span></th>
+          <td class="cb-ops">${fora.length > 1 ? `<button type="button" class="sm" id="cb-juntar-todos">Juntar todos</button>` : ''}</td></tr>${fora.map(foraHtml).join('')}` : '';
+        $$('[data-of]', el).forEach(x => x.onchange = () => {
+          const k = x.dataset.of, l = linha(k);
+          l._of = x.checked; $(`[data-ofrow="${k}"]`, el).hidden = !x.checked; $(`[data-ajrow="${k}"]`, el).hidden = x.checked || !l._aj; $(`[data-aj="${k}"]`, el).disabled = x.checked;
+          if (x.checked) $(`[data-mot="${k}"]`, el).focus();
+          atualiza();
+        });
+        $$('[data-mot]', el).forEach(x => x.onchange = () => { linha(x.dataset.mot)._mot = x.value; if (x.value === 'outro') $(`[data-txt="${x.dataset.mot}"]`, el).focus(); });
+        $$('[data-txt]', el).forEach(x => x.oninput = () => { linha(x.dataset.txt)._txt = x.value; });
+        $$('[data-aj]', el).forEach(b => b.onclick = () => { const k = b.dataset.aj, l = linha(k); l._aj = !l._aj; b.setAttribute('aria-expanded', l._aj); $(`[data-ajrow="${k}"]`, el).hidden = !l._aj && !(acima(l) > 0.004); if (l._aj) { const i = $(`[data-aj-v="${k}"]`, el); i.focus(); i.select(); } });
+        $$('[data-aj-v]', el).forEach(i => i.oninput = () => { ajV(i.dataset.ajV, i.value === '' ? NaN : Number(i.value), 'v'); mudouTotal(); });
+        $$('[data-aj-d]', el).forEach(i => i.oninput = () => doDesc(i.dataset.ajD));
+        $$('[data-aj-u]', el).forEach(i => i.onchange = () => { const k = i.dataset.ajU; linha(k)._u = i.value; if ($(`[data-aj-d="${k}"]`, el).value) doDesc(k); });
+        $$('[data-aj-m]', el).forEach(i => i.oninput = () => { linha(i.dataset.ajM)._m = i.value; });
+        $$('[data-aj-conv]', el).forEach(b => b.onclick = () => { const k = b.dataset.ajConv, l = linha(k), m = $(`[data-aj-m="${k}"]`, el); ajV(k, l.conv.paciente, ''); m.value = l._m = `Parte do paciente — ${l.conv.nome || 'entidade'}`; mudouTotal(); });
+        $$('[data-tirar]', el).forEach(b => b.onclick = () => { const l = linha(b.dataset.tirar); if (l.nova) st.novos.splice(st.novos.indexOf(l), 1); else l._in = false; desenhaLinhas(l.nova ? null : l._k); });
+        $$('[data-juntar]', el).forEach(b => b.onclick = () => { linha(b.dataset.juntar)._in = true; desenhaLinhas(b.dataset.juntar); });
+        const jt = $('#cb-juntar-todos', el); if (jt) jt.onclick = () => { for (const l of todas()) l._in = true; desenhaLinhas(); };
+        dentro.forEach(l => ajV(l._k)); // o desconto de cada linha acompanha o valor que ela já tinha
+        mudouTotal();
+        if (foco) ($(`[data-tirar="${foco}"]`, el) || $(`[data-juntar="${foco}"]`, el))?.focus();
+      };
+      // acrescentar um tratamento sem sair da janela: o servidor diz o preço (tabela, entidade do paciente); o ato só é criado ao emitir
+      const nb = $('#cb-novo-b', el), nf = $('#cb-novo-f', el), nsv = $('#cb-novo-sv', el);
+      nb.onclick = () => { nf.hidden = !nf.hidden; nb.setAttribute('aria-expanded', !nf.hidden); if (!nf.hidden) nsv.focus(); };
+      $('#cb-novo-ok', el).onclick = () => act(async () => {
+        if (!nsv.value) { nsv.focus(); throw new Error('Escolha o tratamento a acrescentar'); }
+        const qs = new URLSearchParams({ servico_id: nsv.value, dente: $('#cb-novo-d', el).value.trim(), medico_id: $('#cb-novo-m', el).value });
+        const { linha: l } = await GET(`pacientes/${p.id}/cobranca?${qs}`);
+        st.novos.push(prepara(l, 'x' + (st.seq++), true));
+        nsv.value = ''; $('#cb-novo-d', el).value = '';
+        desenhaLinhas(l._k); nsv.focus();
+      });
       form.nif.oninput = atualiza;
       const quem = $('#cb-quem', el);
       if (quem) {
@@ -271,8 +321,9 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       }
       $$('[data-meio]', el).forEach(b => b.onclick = () => meio(b.dataset.meio));
       $('#cb-outro-meio', el).onchange = e => { if (e.target.value) meio(e.target.value); e.target.value = ''; };
-      // Enter em qualquer campo emite (nos botões faz o que o botão faz)
-      form.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.target.closest('button') && !e.isComposing) { e.preventDefault(); principal().click(); } });
+      // Enter em qualquer campo emite (nos botões faz o que o botão faz; na linha «+ Tratamento», acrescenta)
+      form.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.target.closest('button') && !e.isComposing) { e.preventDefault(); (e.target.closest('#cb-novo-f') ? $('#cb-novo-ok', el) : principal()).click(); } });
+      desenhaLinhas();
       desenhaPags();
     } }));
   // foco no sítio certo: o 1.º atalho de pagamento (Enter → Numerário); sem nada a pagar, o botão principal

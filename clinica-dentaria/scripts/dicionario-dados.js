@@ -290,6 +290,9 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     conv_estado_em: 'Data e hora da última mudança de `conv_estado`.',
     conv_ref: 'Referência livre desse controlo (n.º da fatura ou do lote no portal da entidade).',
     ajuste_motivo: 'Motivo (opcional) do valor alterado por quem cobrou; o valor em si entra pelo desconto do ato (desconto_pct). Não vai para o documento fiscal.',
+    feito_em: 'Momento em que o ato foi dado como feito (escrito só pelo servidor). Quem o registou pode desfazê-lo no próprio dia, enquanto não houver documento.',
+    feito_por: 'Utilizador que deu o ato como feito (escrito só pelo servidor).',
+    preco_original: 'Preço de tabela de um ato que foi cobrado ACIMA dele: ao cobrar, o preço do ato (preco) sobe para o valor cobrado e o que tinha fica aqui, para a auditoria. Vazio nos restantes.',
     dados_clinicos: 'Dados da especialidade pedidos pelo tipo de tratamento (JSON validado: endodontia, implante com lote e UDI, restauração, ortodontia); sem relevância fiscal.',
     fase: 'Fase do plano de tratamento (1, 2, …); vazio = sem fase.',
     alternativa: 'Alternativa do plano a que o ato pertence (A, B, …); enquanto não é escolhida o estado é `proposto`, e os atos das outras ficam `arquivado`.',
@@ -371,7 +374,7 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   // mensagens que trabalham sozinhas (automacoes.js) — sem relevância fiscal
   retornos: ['Chamadas de retorno: uma linha por paciente e por ciclo (`ref` é o dia da última consulta), com a data de cada passo — e-mail, SMS, entrada na lista de telefonemas do Comercial — e como fechou (marcou consulta ou deixou de autorizar mensagens).'],
   vaga_avisos: ['Lista de espera: vagas livres da agenda avisadas a quem está à espera (médico, início e fim, quem avisou e quando). `paciente_id` é quem ficou com a vaga — o primeiro a aceitar — e `marcacao_id` a marcação criada.'],
-  vaga_convites: ['Lista de espera: a quem cada aviso de vaga foi enviado. Guarda só o resumo SHA-256 do token da ligação «Quero esta vaga»; serve também para o limite de 2 avisos por pessoa e por dia. Quem carrega em «Quero esta vaga» fica com um pedido (pendente, por ordem), que a receção ou o administrador aceitam ou recusam.'],
+  vaga_convites: ['Lista de espera: a quem cada aviso de vaga foi enviado. Guarda só o resumo SHA-256 do token da ligação «Quero esta vaga»; serve também para o limite de 2 avisos por pessoa e por dia. Quem carrega em «Quero esta vaga» fica com um pedido (pendente, por ordem), que a receção ou o administrador aceitam ou recusam; um pedido decidido pode voltar a pendente (quem e quando). A receção pode também dar a vaga a alguém da lista de espera que não pediu (direto; sem aviso, a data de envio fica vazia).'],
   avaliacoes: ['Pedidos de avaliação enviados depois da consulta e a resposta do paciente: nota de 1 a 5 e, nas notas de 1 a 3, o comentário (só para a clínica). Um pedido por marcação; guarda só o resumo SHA-256 do token da ligação. O administrador revê cada resposta (por rever, aceite, arquivada) e pode registar à mão as que chegam por outra via (origem e quem registou).'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };

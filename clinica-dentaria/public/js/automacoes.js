@@ -152,51 +152,88 @@ async function vagasPintar(corpo, cols, de, ate, t0, pxMin) {
     el.textContent = a.pedidos ? `${pl(a.pedidos, 'pedido')} por validar` : `Aviso enviado a ${a.n}`;
     el.classList.toggle('tem-pedidos', !!a.pedidos);
     el.title = a.pedidos ? `${pl(a.pedidos, 'pessoa pediu', 'pessoas pediram')} esta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): aceite ou recuse.` : `Lista de espera avisada desta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): ${a.nomes || ''}. Ainda ninguém a pediu.`;
-    el.addEventListener('click', e => { e.stopPropagation(); if (a.pedidos) return vagaValidar(a.id); modal({ title: 'Vaga avisada à lista de espera', semAlteracoes: true,
-      body: `<p style="margin:0 0 8px"><b>${fmtDate(a.inicio)}, ${fmtTime(a.inicio)}–${fmtTime(a.fim)}</b> · aviso enviado a ${a.n} em ${fmtDT(a.criado_em)}.</p><p style="margin:0 0 8px">${esc(a.nomes || '')}</p><p class="st st-cin" style="margin:0">Ainda ninguém pediu a vaga</p>
-        <p class="small muted" style="margin:10px 0 0">Quando alguém a pedir, o pedido aparece aqui e no Início, para aceitar ou recusar. Pode marcar esta hora a outra pessoa à mesma: quem abrir a ligação depois vê que a vaga já foi ocupada.</p>`,
-      buttons: [{ label: 'Fechar' }, { label: 'Avisar mais pessoas', onClick: () => { avisarVaga({ medico_id: a.medico_id, inicio: a.inicio, fim: a.fim }); } }] }); });
+    el.addEventListener('click', e => { e.stopPropagation(); vagaValidar(a.id); }); // a fila da vaga: pedidos, lista de espera do médico e «Avisar mais pessoas»
     col.appendChild(el);
   }
 }
 
-// ---------- pedidos de vaga («Quero esta vaga»): a receção ou o administrador aceitam ou recusam ----------
-// cartão do Início, junto de «Pediram para desmarcar» (modulos.js); d.vagas_por_validar vem do painel
+// ---------- pedidos de vaga («Quero esta vaga»): a receção ou o administrador decidem ----------
+// cartões do Início, junto de «Pediram para desmarcar» (modulos.js); d.vagas_por_validar e d.vagas_decididas vêm do painel.
+// Com vagas de vários médicos, agrupam-se por médico.
 function vagasInicio(d) {
-  const v = d.vagas_por_validar || [];
-  if (!auPodeVaga() || !v.length) return '';
-  return `<div class="card" id="in-vagas"><div class="row between"><h3>Vagas por validar <span class="badge danger n">${v.length}</span></h3></div>
-    <ul class="od-hist">${v.slice(0, 5).map(x => `<li><span class="grow"><b class="num">${fmtDT(x.inicio)}</b> <span class="muted">· ${esc(x.medico_nome || '')}</span><br>
+  const v = d.vagas_por_validar || [], dec = d.vagas_decididas || [];
+  if (!auPodeVaga() || (!v.length && !dec.length)) return '';
+  const medicos = [...new Set(v.map(x => x.medico_nome || ''))];
+  const li = (x, comMedico) => `<li><span class="grow"><b class="num">${fmtDT(x.inicio)}</b>${comMedico ? ` <span class="muted">· ${esc(x.medico_nome || '')}</span>` : ''}<br>
       <span class="small">${esc(x.pedidos[0].nome)} <span class="num muted">${esc(x.pedidos[0].telemovel || '')}</span>${x.pedidos.length > 1 ? ` <span class="muted">· mais ${x.pedidos.length - 1} em fila</span>` : ''}${x.impedimento ? `<br><span class="danger">${esc(x.impedimento)}</span>` : ''}</span></span>
-      <button class="sm" data-vaga-validar="${x.aviso_id}" aria-label="Validar a vaga de ${fmtDT(x.inicio)}">Validar</button></li>`).join('')}</ul>
-    ${v.length > 5 ? `<div class="small muted" style="margin-top:6px">Mais ${v.length - 5} na Agenda, em cima de cada vaga.</div>` : ''}</div>`;
+      <button class="sm" data-vaga-validar="${x.aviso_id}" aria-label="Validar a vaga de ${fmtDT(x.inicio)}${x.medico_nome ? ', ' + esc(x.medico_nome) : ''}">Validar</button></li>`;
+  const ver = v.slice(0, 8);
+  return `${v.length ? `<div class="card" id="in-vagas"><div class="row between"><h3>Vagas por validar <span class="badge danger n">${v.length}</span></h3></div>
+    ${medicos.length > 1 ? medicos.map(md => { const l = ver.filter(x => (x.medico_nome || '') === md), n = v.filter(x => (x.medico_nome || '') === md).length; return l.length ? `<h4 class="au-med">${esc(md || 'Sem médico')} <span class="muted num">· ${pl(n, 'vaga')}</span></h4><ul class="od-hist">${l.map(x => li(x, false)).join('')}</ul>` : ''; }).join('')
+      : `<ul class="od-hist">${ver.map(x => li(x, true)).join('')}</ul>`}
+    ${v.length > ver.length ? `<div class="small muted" style="margin-top:6px">Mais ${v.length - ver.length} na Agenda, em cima de cada vaga.</div>` : ''}</div>` : ''}
+  ${dec.length ? `<div class="card" id="in-vagas-dec"><div class="row between"><h3>Vagas decididas há pouco</h3></div>
+    <ul class="od-hist">${dec.map(x => `<li><span class="grow"><b class="num">${fmtDT(x.inicio)}</b> <span class="muted">· ${esc(x.medico_nome || '')}</span><br>
+      <span class="small">${x.ocupada_nome ? `<span class="st st-real">Dada a ${esc(x.ocupada_nome)}</span>` : `<span class="st st-cin">${pl(x.recusados, 'pedido recusado', 'pedidos recusados')}, vaga por dar</span>`}</span></span>
+      <button class="sm" data-vaga-validar="${x.aviso_id}" aria-label="Ver a fila da vaga de ${fmtDT(x.inicio)}">Ver fila</button></li>`).join('')}</ul>
+    <div class="small muted" style="margin-top:6px">Enganou-se? Em «Ver fila» pode voltar o pedido para pendente.</div></div>` : ''}`;
 }
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-vaga-validar]'); if (b) { e.preventDefault(); vagaValidar(Number(b.dataset.vagaValidar)); } });
-// a fila de uma vaga: aceitar o primeiro (cria a marcação, avisa-o e fecha os outros pedidos) ou recusar um pedido (o seguinte passa a primeiro)
+// A vaga por inteiro numa janela: a FILA COMPLETA (todos os pedidos, por ordem de chegada, com o estado) e, por baixo, a LISTA DE ESPERA do médico.
+// A receção aceita qualquer pedido, recusa (com motivo opcional, na própria linha), dá a vaga a alguém da lista de espera que não pediu, ou
+// volta um pedido já decidido para pendente. Depois de cada decisão a janela volta a abrir com a fila atualizada e o seguinte em destaque.
+const AU_PEDIDO = { pendente: ['Pendente', 'st-nec'], aceite: ['Aceite', 'st-real'], recusado: ['Recusado', 'st-cin'], fechado: ['Fechado', 'st-cin'] };
 async function vagaValidar(avisoId) {
-  const todas = await act(() => GET('automacoes/vagas/pedidos'));
-  if (!todas) return;
-  const v = todas.find(x => x.aviso_id === avisoId);
-  if (!v) { toast('Esta vaga já não tem pedidos por validar'); return refreshCurrent(); }
-  const primeiro = v.pedidos[0];
-  const decidir = async (c, pedido, aceitar) => {
-    let motivo = null;
-    if (!aceitar) { motivo = await promptDlg(`Recusar o pedido de ${pedido.nome}`, 'Motivo (opcional; fica só para a clínica)'); if (motivo === null) return false; }
-    const r = await POST(`automacoes/vaga-${aceitar ? 'aceitar' : 'recusar'}/${pedido.id}`, aceitar ? {} : { motivo });
-    toast(aceitar ? `Consulta marcada para ${pedido.nome}${r.avisados ? ' · paciente avisado' : ' · sem SMS nem e-mail: avise por telefone'}` : `Pedido de ${pedido.nome} recusado${r.avisados ? ' · paciente avisado' : ''}`);
-    c.close(); refreshCurrent();
-    if (!aceitar && r.seguinte) vagaValidar(avisoId);
-    return false;
+  const v = await act(() => GET(`automacoes/vaga-fila/${avisoId}`));
+  if (!v) return;
+  const livre = !v.ocupada && !v.passou && !v.impedimento;
+  const pend = v.pedidos.filter(x => x.estado === 'pendente'), primeiro = pend[0];
+  const depois = (c, msg, erro) => { toast(msg, erro); c.close(); refreshCurrent(); vagaValidar(avisoId); return false; };
+  const aviso = r => r.avisado ? ' · paciente avisado' : ' · sem SMS nem e-mail: avise por telefone';
+  const aceitar = async (c, x) => { const r = await POST(`automacoes/vaga-aceitar/${x.id}`, {}); return depois(c, `Consulta marcada para ${x.nome}${aviso(r)}`); };
+  const recusar = async (c, x, motivo) => { const r = await POST(`automacoes/vaga-recusar/${x.id}`, { motivo }); return depois(c, `Pedido de ${x.nome} recusado${r.avisado ? ' · paciente avisado' : ''}`); };
+  const atribuir = async (c, x) => {
+    if (!await confirmDlg(`Dar esta vaga a ${x.nome}? A consulta fica marcada e confirmada${x.motivo ? ` (atenção: ${x.motivo})` : ''}${pend.length ? `; ${pl(pend.length, 'pedido é fechado', 'pedidos são fechados')} com uma mensagem a dizer que a vaga foi ocupada` : ''}.`, 'Dar a vaga')) return false;
+    const r = await POST(`automacoes/vaga-atribuir/${avisoId}`, { espera_id: x.espera_id }); return depois(c, `Consulta marcada para ${x.nome}${aviso(r)}`);
   };
-  modal({ title: 'Validar vaga', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}–${fmtTime(v.fim)}</b> · ${esc(v.medico_nome || '')}</p>
-    ${v.impedimento ? `<p class="alert danger">${esc(v.impedimento)} Já não é possível aceitar: recuse ${v.pedidos.length > 1 ? 'os pedidos' : 'o pedido'} para avisar ${v.pedidos.length > 1 ? 'os pacientes' : 'o paciente'}.</p>` : ''}
-    <h3 class="au-h">Pediram esta vaga, por ordem de chegada (${v.pedidos.length})</h3>
-    <ul class="au-quem au-fila">${v.pedidos.map(x => `<li><span class="grow"><b class="num">${x.posicao}.º</b> <a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
-      <span class="muted small">· pediu ${fmtDT(x.pedido_em)}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}</span></span>
-      <button type="button" class="sm" data-recusar="${x.id}" aria-label="Recusar o pedido de ${esc(x.nome)}">Recusar</button></li>`).join('')}</ul>
-    <p class="small muted" style="margin:10px 0 0">Aceitar cria a marcação, já confirmada, e avisa o paciente por SMS/e-mail; ${v.pedidos.length > 1 ? 'os outros pedidos são fechados com uma mensagem a dizer que a vaga foi ocupada' : 'a vaga deixa de estar disponível'}. Recusar avisa o paciente e passa ao seguinte da fila.</p>`,
-  buttons: [{ label: 'Fechar' }, ...(v.impedimento ? [] : [{ label: `Aceitar ${primeiro.nome.split(' ')[0]}`, cls: 'primary', onClick: c => decidir(c, primeiro, true) }])],
-  onOpen: c => $$('[data-recusar]', c.body).forEach(b => b.onclick = () => act(() => decidir(c, v.pedidos.find(x => x.id === Number(b.dataset.recusar)), false))) });
+  const voltar = async (c, x) => {
+    if (x.estado === 'aceite' && !await confirmDlg(`Voltar para pendente? A consulta de ${x.nome} é apagada da agenda, a vaga volta a ficar livre e os pedidos fechados voltam à fila pela ordem em que chegaram.`, 'Voltar para pendente')) return false;
+    const r = await POST(`automacoes/vaga-pendente/${x.id}`, {});
+    return depois(c, !r.desfeita ? `O pedido de ${x.nome} voltou à fila` : r.ligar ? `Consulta de ${x.nome} desfeita. Ligue ao paciente: não foi avisado por mensagem.` : `Consulta de ${x.nome} desfeita · paciente avisado de que a clínica volta a contactar`, !!r.ligar);
+  };
+  const pedidoLi = x => { const e = AU_PEDIDO[x.estado] || [x.estado, 'st-cin'], seg = x === primeiro;
+    return `<li class="${seg ? 'au-seg' : ''}${x.estado === 'pendente' ? '' : ' au-dec'}" data-pedido="${x.id}"><span class="grow"><b class="num">${x.direto ? '—' : x.posicao + '.º'}</b> <a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
+        <span class="st ${e[1]}">${x.direto ? 'Dada pela receção' : e[0]}</span>${seg && pend.length > 1 ? ' <span class="badge">seguinte</span>' : ''}
+        <br><span class="muted small">${x.direto ? 'não pediu: estava na lista de espera' : `pediu ${fmtDT(x.pedido_em)}`}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}${x.decidido_em ? ` · ${e[0].toLowerCase()} ${x.decidido_por ? `por ${esc(x.decidido_por)}, ` : ''}${fmtDT(x.decidido_em)}` : ''}${x.recusa_motivo ? ` · motivo: ${esc(x.recusa_motivo)}` : ''}</span></span>
+      <span class="au-ac">${x.estado === 'pendente' ? `${livre && !seg ? `<button type="button" class="sm" data-aceitar="${x.id}" aria-label="Aceitar o pedido de ${esc(x.nome)}">Aceitar</button>` : ''}<button type="button" class="sm" data-recusar="${x.id}" aria-expanded="false" aria-label="Recusar o pedido de ${esc(x.nome)}">Recusar</button>`
+        : x.pode_voltar ? `<button type="button" class="sm" data-voltar="${x.id}" aria-label="Voltar para pendente o pedido de ${esc(x.nome)}">Voltar para pendente</button>` : ''}</span>
+      ${x.estado === 'pendente' ? `<div class="row au-rec" data-rec="${x.id}" hidden><input maxlength="200" placeholder="Motivo (opcional; fica só para a clínica)" aria-label="Motivo da recusa do pedido de ${esc(x.nome)} (opcional)">
+        <button type="button" class="sm" data-rec-ok="${x.id}">Confirmar recusa</button><button type="button" class="sm ghost" data-rec-nao="${x.id}">Cancelar</button></div>` : ''}</li>`; };
+  const esperaLi = x => `<li class="${x.serve ? '' : 'au-dec'}"><span class="grow"><a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
+      <br><span class="muted small">à espera desde ${fmtDate(x.desde)}${x.servico_nome ? ` · ${esc(x.servico_nome)}` : ''}${x.preferencia && !/^prefere/.test(x.motivo || '') ? ` · prefere ${esc(x.preferencia)}` : ''}${x.qualquer_medico ? ' · qualquer médico' : ''} · ${x.avisado ? 'avisado, não pediu' : 'não foi avisado desta vaga'}${x.motivo ? ` · <span class="danger">${esc(x.motivo)}</span>` : ''}</span></span>
+      <span class="au-ac">${livre && !/consulta a essa hora|inativa/.test(x.motivo || '') ? `<button type="button" class="sm" data-atribuir="${x.espera_id}" aria-label="Dar a vaga a ${esc(x.nome)}">Dar a vaga</button>` : ''}</span></li>`;
+  modal({ title: pend.length ? 'Validar vaga' : 'Vaga da lista de espera', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}–${fmtTime(v.fim)}</b> · ${esc(v.medico_nome || '')} <span class="muted small">· aviso enviado a ${v.avisados}</span></p>
+    ${v.ocupada ? `<p class="au-estado"><span class="st st-real">Vaga dada a ${esc(v.ocupada.nome || '')}</span> <span class="muted small">consulta marcada e confirmada</span></p>`
+      : v.passou ? '<p class="au-estado"><span class="st st-cin">A hora desta vaga já passou</span></p>'
+      : v.impedimento ? `<p class="alert danger">${esc(v.impedimento)} Já não é possível aceitar${pend.length ? `: recuse ${pend.length > 1 ? 'os pedidos' : 'o pedido'} para avisar ${pend.length > 1 ? 'os pacientes' : 'o paciente'}` : ''}.</p>` : ''}
+    <h3 class="au-h">${pend.length === v.pedidos.length ? `Pediram esta vaga, por ordem de chegada (${v.pedidos.length})` : `Fila desta vaga (${v.pedidos.length}${pend.length ? ` · ${pend.length} por validar` : ''})`}</h3>
+    ${v.pedidos.length ? `<ul class="au-quem au-fila" id="au-fila">${v.pedidos.map(pedidoLi).join('')}</ul>` : '<p class="empty" style="padding:4px 0">Ainda ninguém pediu esta vaga.</p>'}
+    <h3 class="au-h">Lista de espera de ${esc(v.medico_nome || 'este médico')} (${v.espera.length})</h3>
+    ${v.espera.length ? `<ul class="au-quem au-fila" id="au-espera">${v.espera.map(esperaLi).join('')}</ul>` : '<p class="empty" style="padding:4px 0">Mais ninguém à espera deste médico.</p>'}
+    <p class="small muted" style="margin:10px 0 0">${v.ocupada ? '«Voltar para pendente» apaga a consulta marcada (se ninguém lhe mexeu), reabre a vaga e devolve os pedidos fechados à fila; o paciente recebe uma mensagem a dizer que a clínica volta a contactar.'
+      : 'Aceitar ou dar a vaga cria a marcação, já confirmada, e avisa o paciente por SMS/e-mail; os outros pedidos são fechados com uma mensagem a dizer que a vaga foi ocupada. Recusar avisa o paciente e passa ao seguinte. «Deixar pendente» não decide nada nem avisa ninguém: o pedido continua na fila.'}</p>`,
+  buttons: [pend.length ? { label: 'Deixar pendente', onClick: () => { toast(`${pl(pend.length, 'pedido fica', 'pedidos ficam')} por validar: continua em «Vagas por validar»`); } } : { label: 'Fechar' }, ...(livre ? [{ label: 'Avisar mais pessoas', onClick: () => { avisarVaga({ medico_id: v.medico_id, inicio: v.inicio, fim: v.fim }); } }] : []),
+    ...(livre && primeiro ? [{ label: `Aceitar ${primeiro.nome.split(' ')[0]}`, cls: 'primary', onClick: c => aceitar(c, primeiro) }] : [])],
+  onOpen: c => {
+    const de = (sel, lista, k, fn) => $$(`[data-${sel}]`, c.body).forEach(b => b.onclick = () => act(() => fn(c, lista.find(x => x[k] === Number(b.dataset[sel])), b)));
+    de('aceitar', v.pedidos, 'id', aceitar); de('voltar', v.pedidos, 'id', voltar); de('atribuir', v.espera, 'espera_id', atribuir);
+    // recusar na própria linha: o motivo é opcional e não abre outra janela
+    const rec = (id, abre) => { const l = $(`[data-rec="${id}"]`, c.body), b = $(`[data-recusar="${id}"]`, c.body); l.hidden = !abre; b.setAttribute('aria-expanded', abre); if (abre) $('input', l).focus(); else b.focus(); };
+    $$('[data-recusar]', c.body).forEach(b => b.onclick = () => rec(b.dataset.recusar, $(`[data-rec="${b.dataset.recusar}"]`, c.body).hidden));
+    $$('[data-rec-nao]', c.body).forEach(b => b.onclick = () => rec(b.dataset.recNao, false));
+    $$('[data-rec-ok]', c.body).forEach(b => b.onclick = () => act(() => recusar(c, v.pedidos.find(x => x.id === Number(b.dataset.recOk)), $(`[data-rec="${b.dataset.recOk}"] input`, c.body).value.trim() || null)));
+    $$('.au-rec input', c.body).forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('[data-rec-ok]', i.parentNode).click(); } }));
+  } });
 }
 
 // ---------- Relatórios › Avaliações ----------

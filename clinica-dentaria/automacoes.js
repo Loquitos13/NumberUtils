@@ -242,9 +242,9 @@ async function vagaAvisar(body, user, base) {
 function vagaAvisos(q) {
   const de = String(q.get('de') || ''), ate = String(q.get('ate') || de);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate)) throw erro(400, 'Indique as datas');
-  return all(`SELECT a.id, a.medico_id, a.inicio, a.fim, a.criado_em, a.ocupada_em, a.marcacao_id, p.nome ocupada_por, (SELECT COUNT(*) FROM vaga_convites k WHERE k.aviso_id=a.id) n,
+  return all(`SELECT a.id, a.medico_id, a.inicio, a.fim, a.criado_em, a.ocupada_em, a.marcacao_id, p.nome ocupada_por, (SELECT COUNT(*) FROM vaga_convites k WHERE k.aviso_id=a.id AND k.enviado_em IS NOT NULL) n,
       (SELECT COUNT(*) FROM vaga_convites k WHERE k.aviso_id=a.id AND k.pedido_estado='pendente') pedidos,
-      (SELECT string_agg(x.nome, ', ' ORDER BY k.id) FROM vaga_convites k JOIN pacientes x ON x.id=k.paciente_id WHERE k.aviso_id=a.id) nomes
+      (SELECT string_agg(x.nome, ', ' ORDER BY k.id) FROM vaga_convites k JOIN pacientes x ON x.id=k.paciente_id WHERE k.aviso_id=a.id AND k.enviado_em IS NOT NULL) nomes
     FROM vaga_avisos a LEFT JOIN pacientes p ON p.id=a.paciente_id WHERE a.inicio >= ? AND a.inicio < ? ORDER BY a.inicio, a.id`, de, ate + 'U').map(a => ({ ...a, n: Number(a.n), pedidos: Number(a.pedidos) }));
 }
 
@@ -274,45 +274,157 @@ async function vagaDizer(pid, assunto, txt, user, base) {
 // POST automacoes/vaga-aceitar/:id e automacoes/vaga-recusar/:id { motivo? } — :id é o pedido (convite). Aceitar cria a marcação Confirmada, avisa
 // quem pediu e fecha os outros pedidos da vaga; recusar tira o pedido da fila (o seguinte passa a primeiro). Tudo numa transação: dois cliques
 // ao mesmo tempo, ou dois pedidos da mesma vaga aceites ao mesmo tempo, dão uma só marcação.
+// POST automacoes/vaga-atribuir/:aviso { espera_id } — a receção dá a vaga a alguém da lista de espera desse médico, tenha ou não pedido.
+// POST automacoes/vaga-pendente/:id — um pedido já decidido volta a «pendente» (ver vagaPendente).
+const LER_PEDIDO = `SELECT k.id, k.aviso_id, k.espera_id, k.paciente_id, k.pedido_estado, k.direto, k.enviado_em, k.decisao_avisada, a.medico_id, a.inicio, a.fim, a.paciente_id ocupada_por, a.marcacao_id, p.nome
+  FROM vaga_convites k JOIN vaga_avisos a ON a.id=k.aviso_id JOIN pacientes p ON p.id=k.paciente_id WHERE k.id=?`;
+const prender = aviso => run('UPDATE vaga_avisos SET criado_em=criado_em WHERE id=?', aviso).changes; // prende a vaga: as decisões sobre ela fazem-se uma de cada vez
+const estadoInicial = () => get("SELECT id FROM estados WHERE nome='Confirmada' AND ativo=1")?.id || null;
+// dentro da transação e com a vaga presa: a vaga fica para o convite k (direto: atribuída pela receção sem pedido do paciente)
+function ocupar(k, direto, user, base, agoraT, verbo) {
+  const ocupada = k.ocupada_por ? 'Esta vaga já foi dada a outra pessoa.' : vagaOcupada(k, agoraT);
+  if (ocupada) throw erro(409, `Não foi possível ${verbo}. ${ocupada}${direto ? '' : ' Recuse o pedido para avisar o paciente.'}`);
+  if (!run('UPDATE vaga_avisos SET paciente_id=?, ocupada_em=? WHERE id=? AND paciente_id IS NULL', k.paciente_id, agoraT, k.aviso_id).changes) throw erro(409, 'Esta vaga já foi dada a outra pessoa.');
+  const conf = estadoInicial();
+  const serv = k.espera_id ? get('SELECT servico_id FROM lista_espera WHERE id=?', k.espera_id)?.servico_id : null;
+  // a marcação passa pelas regras da agenda (outra consulta nessa hora, bloqueio, feriado); a mensagem ao paciente é a daqui (sem_aviso)
+  const m = S.guardarMarcacao(null, { paciente_id: k.paciente_id, medico_id: k.medico_id, servico_id: serv || null, inicio: k.inicio, fim: k.fim, ...(conf && { estado_id: conf }), sem_aviso: true,
+    notas: direto ? 'Vaga da lista de espera, atribuída pela receção.' : 'Vaga da lista de espera, pedida pelo paciente pela ligação da mensagem.' }, user, base);
+  run('UPDATE marcacoes SET confirmada_em=agora() WHERE id=?', m.id);
+  run('UPDATE vaga_avisos SET marcacao_id=? WHERE id=?', m.id, k.aviso_id);
+  run("UPDATE vaga_convites SET pedido_estado='aceite', direto=?, decidido_por=?, decidido_em=?, recusa_motivo=NULL, decisao_avisada=NULL WHERE id=?", direto ? 1 : 0, user.id, agoraT, k.id);
+  if (k.espera_id) run("UPDATE lista_espera SET estado='marcado' WHERE id=? AND estado='aguarda'", k.espera_id);
+  const fechados = all(`SELECT k.id, k.paciente_id FROM vaga_convites k WHERE k.aviso_id=? AND ${FILA}`, k.aviso_id);
+  run("UPDATE vaga_convites SET pedido_estado='fechado', decidido_por=?, decidido_em=? WHERE aviso_id=? AND pedido_estado='pendente'", user.id, agoraT, k.aviso_id);
+  D.log(user.id, direto ? 'lista de espera: vaga atribuída pela receção' : 'lista de espera: pedido de vaga aceite', `paciente=${k.paciente_id} marcação=${m.id} ${k.inicio}`);
+  return { k, fechados, marcacao_id: m.id, direto };
+}
+// depois da transação: as mensagens (uma falha de envio não desfaz a decisão) e a resposta
+async function vagaResposta(r, aceitar, user, base) {
+  const c = D.getConfig(), q = quandoVaga(r.k.inicio), tel = c.clinica_telefone ? ` Qualquer dúvida, ligue ${c.clinica_telefone}.` : '';
+  let avisados = 0, avisado = false;
+  if (aceitar) {
+    avisado = await vagaDizer(r.k.paciente_id, r.direto ? 'Consulta marcada' : 'A vaga é sua', r.direto ? `Olá {primeiro_nome}, a {clinica} marcou-lhe a vaga que abriu: a consulta ficou marcada para ${q}.${tel}`
+      : `Olá {primeiro_nome}, a vaga é sua: a consulta na {clinica} ficou marcada para ${q}.${tel}`, user, base);
+    for (const f of r.fechados) if (await vagaDizer(f.paciente_id, 'A vaga já foi ocupada', `Olá {primeiro_nome}, obrigado pelo seu pedido. A vaga de ${q} na {clinica} acabou por ficar para outra pessoa. Continua na nossa lista de espera: avisamos quando abrir outra.`, user, base)) avisados++;
+  } else avisado = await vagaDizer(r.k.paciente_id, 'Sobre a vaga que pediu', `Olá {primeiro_nome}, desta vez não conseguimos dar-lhe a vaga de ${q} na {clinica}. Continua na nossa lista de espera: avisamos quando abrir outra.${tel}`, user, base);
+  if (avisado) { avisados++; run('UPDATE vaga_convites SET decisao_avisada=1 WHERE id=? AND pedido_estado=?', r.k.id, aceitar ? 'aceite' : 'recusado'); }
+  return { ok: true, marcacao_id: r.marcacao_id || null, fechados: r.fechados.length, avisados, avisado, seguinte: get(`SELECT k.id FROM vaga_convites k WHERE k.aviso_id=? AND ${FILA} LIMIT 1`, r.k.aviso_id)?.id || null };
+}
 async function vagaDecidir(id, aceitar, body, user, base) {
   const agoraT = dataHora(new Date()), motivo = String(body?.motivo ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) || null;
   const r = tx(() => {
-    const ler = () => get(`SELECT k.id, k.aviso_id, k.espera_id, k.paciente_id, k.pedido_estado, a.medico_id, a.inicio, a.fim, a.paciente_id ocupada_por, p.nome FROM vaga_convites k
-      JOIN vaga_avisos a ON a.id=k.aviso_id JOIN pacientes p ON p.id=k.paciente_id WHERE k.id=?`, id);
-    let k = ler();
+    let k = get(LER_PEDIDO, id);
     if (!k || !k.pedido_estado) throw erro(404, 'Pedido não encontrado');
-    run('UPDATE vaga_avisos SET criado_em=criado_em WHERE id=?', k.aviso_id); // prende a vaga: as decisões sobre ela fazem-se uma de cada vez
-    k = ler();
+    prender(k.aviso_id);
+    k = get(LER_PEDIDO, id);
     if (k.pedido_estado !== 'pendente') throw erro(409, k.pedido_estado === 'aceite' ? 'Este pedido já foi aceite: a consulta está marcada.' : 'Este pedido já não está por validar. Atualize a página.');
-    if (!aceitar) {
-      run("UPDATE vaga_convites SET pedido_estado='recusado', decidido_por=?, decidido_em=?, recusa_motivo=? WHERE id=?", user.id, agoraT, motivo, id);
-      D.log(user.id, 'lista de espera: pedido de vaga recusado', `paciente=${k.paciente_id} ${k.inicio}${motivo ? ` motivo=${motivo}` : ''}`);
-      return { k, fechados: [] };
-    }
-    const ocupada = k.ocupada_por ? 'Esta vaga já foi dada a outra pessoa.' : vagaOcupada(k, agoraT);
-    if (ocupada) throw erro(409, `Não foi possível aceitar. ${ocupada} Recuse o pedido para avisar o paciente.`);
-    if (!run('UPDATE vaga_avisos SET paciente_id=?, ocupada_em=? WHERE id=? AND paciente_id IS NULL', k.paciente_id, agoraT, k.aviso_id).changes) throw erro(409, 'Esta vaga já foi dada a outra pessoa.');
-    const conf = get("SELECT id FROM estados WHERE nome='Confirmada' AND ativo=1")?.id;
-    const serv = k.espera_id ? get('SELECT servico_id FROM lista_espera WHERE id=?', k.espera_id)?.servico_id : null;
-    // a marcação passa pelas regras da agenda (outra consulta nessa hora, bloqueio, feriado); a mensagem ao paciente é a daqui (sem_aviso)
-    const m = S.guardarMarcacao(null, { paciente_id: k.paciente_id, medico_id: k.medico_id, servico_id: serv || null, inicio: k.inicio, fim: k.fim, ...(conf && { estado_id: conf }), sem_aviso: true,
-      notas: 'Vaga da lista de espera, pedida pelo paciente pela ligação da mensagem.' }, user, base);
-    run('UPDATE marcacoes SET confirmada_em=agora() WHERE id=?', m.id);
-    run('UPDATE vaga_avisos SET marcacao_id=? WHERE id=?', m.id, k.aviso_id);
-    run("UPDATE vaga_convites SET pedido_estado='aceite', decidido_por=?, decidido_em=? WHERE id=?", user.id, agoraT, id);
-    if (k.espera_id) run("UPDATE lista_espera SET estado='marcado' WHERE id=? AND estado='aguarda'", k.espera_id);
-    const fechados = all(`SELECT k.id, k.paciente_id FROM vaga_convites k WHERE k.aviso_id=? AND ${FILA}`, k.aviso_id);
-    run("UPDATE vaga_convites SET pedido_estado='fechado', decidido_por=?, decidido_em=? WHERE aviso_id=? AND pedido_estado='pendente'", user.id, agoraT, k.aviso_id);
-    D.log(user.id, 'lista de espera: pedido de vaga aceite', `paciente=${k.paciente_id} marcação=${m.id} ${k.inicio}`);
-    return { k, fechados, marcacao_id: m.id };
+    if (aceitar) return ocupar(k, false, user, base, agoraT, 'aceitar');
+    run("UPDATE vaga_convites SET pedido_estado='recusado', decidido_por=?, decidido_em=?, recusa_motivo=?, decisao_avisada=NULL WHERE id=?", user.id, agoraT, motivo, id);
+    D.log(user.id, 'lista de espera: pedido de vaga recusado', `paciente=${k.paciente_id} ${k.inicio}${motivo ? ` motivo=${motivo}` : ''}`);
+    return { k, fechados: [] };
   });
-  const c = D.getConfig(), q = quandoVaga(r.k.inicio), tel = c.clinica_telefone ? ` Qualquer dúvida, ligue ${c.clinica_telefone}.` : '';
-  let avisados = 0;
-  if (aceitar) {
-    if (await vagaDizer(r.k.paciente_id, 'A vaga é sua', `Olá {primeiro_nome}, a vaga é sua: a consulta na {clinica} ficou marcada para ${q}.${tel}`, user, base)) avisados++;
-    for (const f of r.fechados) if (await vagaDizer(f.paciente_id, 'A vaga já foi ocupada', `Olá {primeiro_nome}, obrigado pelo seu pedido. A vaga de ${q} na {clinica} acabou por ficar para quem pediu primeiro. Continua na nossa lista de espera: avisamos quando abrir outra.`, user, base)) avisados++;
-  } else if (await vagaDizer(r.k.paciente_id, 'Sobre a vaga que pediu', `Olá {primeiro_nome}, desta vez não conseguimos dar-lhe a vaga de ${q} na {clinica}. Continua na nossa lista de espera: avisamos quando abrir outra.${tel}`, user, base)) avisados++;
-  return { ok: true, marcacao_id: r.marcacao_id || null, fechados: r.fechados.length, avisados, seguinte: get(`SELECT k.id FROM vaga_convites k WHERE k.aviso_id=? AND ${FILA} LIMIT 1`, r.k.aviso_id)?.id || null };
+  return vagaResposta(r, aceitar, user, base);
+}
+async function vagaAtribuir(aviso, body, user, base) {
+  const agoraT = dataHora(new Date()), eid = Number(body?.espera_id) || 0;
+  const r = tx(() => {
+    if (!prender(aviso)) throw erro(404, 'Vaga não encontrada');
+    const a = get('SELECT medico_id FROM vaga_avisos WHERE id=?', aviso);
+    const le = get('SELECT le.id, le.paciente_id, le.estado, le.medico_id, p.nome, p.ativo FROM lista_espera le JOIN pacientes p ON p.id=le.paciente_id WHERE le.id=?', eid);
+    if (!le) throw erro(400, 'Escolha a pessoa na lista de espera');
+    if (le.estado !== 'aguarda' || (le.medico_id && le.medico_id !== a.medico_id)) throw erro(409, `${le.nome} já não está na lista de espera deste médico. Atualize a página.`);
+    if (!le.ativo) throw erro(409, `A ficha de ${le.nome} está inativa.`);
+    const c = get('SELECT id, pedido_estado FROM vaga_convites WHERE aviso_id=? AND paciente_id=? ORDER BY id LIMIT 1', aviso, le.paciente_id);
+    if (c?.pedido_estado && c.pedido_estado !== 'pendente') throw erro(409, c.pedido_estado === 'aceite' ? `${le.nome} já ficou com esta vaga.` : `${le.nome} tem um pedido ${c.pedido_estado} nesta vaga: use «Voltar para pendente» nesse pedido.`);
+    // quem não tinha sido avisado fica com um registo só para a decisão (sem data de envio: não conta como aviso)
+    const cid = c?.id || Number(run('INSERT INTO vaga_convites (aviso_id, espera_id, paciente_id, token, enviado_em) VALUES (?,?,?,?,NULL)', aviso, le.id, le.paciente_id, resumo(novoToken())).lastInsertRowid);
+    if (c) run('UPDATE vaga_convites SET espera_id=COALESCE(espera_id, ?) WHERE id=?', le.id, cid);
+    return ocupar(get(LER_PEDIDO, cid), c?.pedido_estado !== 'pendente', user, base, agoraT, 'atribuir a vaga');
+  });
+  return vagaResposta(r, true, user, base);
+}
+// Um pedido já decidido volta a «pendente». De «recusado»: volta ao seu lugar na fila (a ordem de pedido nunca se perde). De «aceite» (ou atribuído
+// pela receção): a consulta criada é apagada — só se continua como foi criada (mesmo paciente, médico e hora, ainda «Confirmada», sem atos nem
+// cobrança) —, a vaga reabre e os pedidos fechados por causa dela voltam à fila pela ordem original. Quem já tinha recebido «a vaga é sua» recebe
+// uma mensagem a dizer que a clínica volta a contactar; `ligar` diz à receção quando essa mensagem não saiu. Fica quem e quando.
+async function vagaPendente(id, user, base) {
+  const agoraT = dataHora(new Date());
+  const r = tx(() => {
+    let k = get(LER_PEDIDO, id);
+    if (!k || !k.pedido_estado) throw erro(404, 'Pedido não encontrado');
+    prender(k.aviso_id);
+    k = get(LER_PEDIDO, id);
+    if (!k?.pedido_estado || k.pedido_estado === 'pendente') throw erro(409, 'Este pedido já está pendente. Atualize a página.');
+    if (k.inicio <= agoraT) throw erro(409, 'A hora desta vaga já passou: já não há nada para validar.');
+    const outra = 'a vaga ficou para outra pessoa. Volte primeiro para pendente quem ficou com ela.';
+    if (k.pedido_estado === 'fechado') throw erro(409, `Este pedido foi fechado porque ${outra}`);
+    if (k.pedido_estado === 'recusado') {
+      if (k.ocupada_por) throw erro(409, `Entretanto ${outra}`);
+      run("UPDATE vaga_convites SET pedido_estado='pendente', decidido_por=NULL, decidido_em=NULL, recusa_motivo=NULL, decisao_avisada=NULL, reaberto_por=?, reaberto_em=? WHERE id=?", user.id, agoraT, id);
+      D.log(user.id, 'lista de espera: pedido de vaga voltou a pendente', `paciente=${k.paciente_id} ${k.inicio} estava=recusado`);
+      return { k, reabertos: 0 };
+    }
+    const m = k.marcacao_id ? get('SELECT m.*, e.nome estado_nome FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.id=?', k.marcacao_id) : null;
+    if (m) { // a consulta só se desfaz se ninguém lhe mexeu
+      const agenda = 'Trate-a na Agenda (desmarcar ou mudar a hora).';
+      if (m.paciente_id !== k.paciente_id || m.medico_id !== k.medico_id || String(m.inicio).slice(0, 16) !== k.inicio || String(m.fim).slice(0, 16) !== k.fim) throw erro(409, `A consulta de ${k.nome} foi alterada depois de marcada: já não se desfaz daqui. ${agenda}`);
+      if (m.fecho_clinico || m.sem_cobranca || get('SELECT 1 FROM tratamentos WHERE marcacao_id=? LIMIT 1', m.id)) throw erro(409, `A consulta de ${k.nome} já tem atos ou cobrança: não se desfaz.`);
+      const conf = estadoInicial();
+      if (conf && m.estado_id !== conf) throw erro(409, `A consulta de ${k.nome} já está «${m.estado_nome || 'noutro estado'}»: já não se desfaz daqui. ${agenda}`);
+      run('DELETE FROM marcacoes WHERE id=?', m.id);
+      D.log(user.id, 'eliminar marcação', `id=${m.id} (vaga da lista de espera voltou a pendente)`);
+    }
+    run('UPDATE vaga_avisos SET paciente_id=NULL, marcacao_id=NULL, ocupada_em=NULL WHERE id=?', k.aviso_id);
+    if (!k.direto) run("UPDATE vaga_convites SET pedido_estado='pendente', decidido_por=NULL, decidido_em=NULL, decisao_avisada=NULL, reaberto_por=?, reaberto_em=? WHERE id=?", user.id, agoraT, id);
+    else if (k.enviado_em) run('UPDATE vaga_convites SET pedido_estado=NULL, direto=0, decidido_por=NULL, decidido_em=NULL, decisao_avisada=NULL, reaberto_por=?, reaberto_em=? WHERE id=?', user.id, agoraT, id);
+    else run('DELETE FROM vaga_convites WHERE id=?', id); // atribuída sem aviso nem pedido: a pessoa volta só à lista de espera
+    const reabertos = run("UPDATE vaga_convites SET pedido_estado='pendente', decidido_por=NULL, decidido_em=NULL, decisao_avisada=NULL, reaberto_por=?, reaberto_em=? WHERE aviso_id=? AND pedido_estado='fechado'", user.id, agoraT, k.aviso_id).changes;
+    if (k.espera_id) run("UPDATE lista_espera SET estado='aguarda' WHERE id=? AND estado='marcado'", k.espera_id);
+    D.log(user.id, 'lista de espera: vaga voltou a pendente', `paciente=${k.paciente_id} ${k.inicio} estava=${k.direto ? 'atribuída' : 'aceite'} marcação=${m?.id || '—'} reabertos=${reabertos}`);
+    return { k, reabertos, desfeita: true };
+  });
+  let avisado = false;
+  if (r.desfeita && r.k.decisao_avisada) {
+    const c = D.getConfig();
+    avisado = await vagaDizer(r.k.paciente_id, 'Sobre a sua consulta', `Olá {primeiro_nome}, a vaga de ${quandoVaga(r.k.inicio)} na {clinica} ainda não está confirmada: a consulta não ficou marcada. Vamos voltar a contactar em breve.${c.clinica_telefone ? ` Qualquer dúvida, ligue ${c.clinica_telefone}.` : ''}`, user, base);
+  }
+  return { ok: true, desfeita: !!r.desfeita, reabertos: r.reabertos, avisados: avisado ? 1 : 0, ligar: !!r.desfeita && !avisado, nome: r.k.nome };
+}
+// GET automacoes/vaga-fila/:aviso → a vaga com a FILA COMPLETA (todos os pedidos, por ordem de chegada, com o estado e quem decidiu) e a lista de
+// espera desse médico (quem não pediu esta vaga): a receção pode aceitar qualquer pedido ou dar a vaga a qualquer pessoa da lista.
+function vagaFila(aviso) {
+  const agoraT = dataHora(new Date());
+  const a = get(`SELECT a.id aviso_id, a.medico_id, a.inicio, a.fim, a.criado_em, a.paciente_id, a.marcacao_id, a.ocupada_em, md.nome medico_nome, p.nome ocupada_nome FROM vaga_avisos a
+    LEFT JOIN medicos md ON md.id=a.medico_id LEFT JOIN pacientes p ON p.id=a.paciente_id WHERE a.id=?`, aviso);
+  if (!a) throw erro(404, 'Vaga não encontrada');
+  const passou = a.inicio <= agoraT;
+  let pos = 0;
+  const pedidos = all(`SELECT k.id, k.paciente_id, k.pedido_estado estado, COALESCE(k.direto,0) direto, k.pedido_em, k.decidido_em, k.recusa_motivo, u.nome decidido_por, p.nome, COALESCE(NULLIF(p.telemovel,''), p.telefone) telemovel, le.preferencia
+    FROM vaga_convites k JOIN pacientes p ON p.id=k.paciente_id LEFT JOIN users u ON u.id=k.decidido_por LEFT JOIN lista_espera le ON le.id=k.espera_id
+    WHERE k.aviso_id=? AND k.pedido_estado IS NOT NULL ORDER BY COALESCE(k.direto,0), k.pedido_ordem, k.id`, aviso)
+    .map(k => ({ ...k, direto: !!k.direto, posicao: k.direto ? null : ++pos, pode_voltar: !passou && (k.estado === 'aceite' || (k.estado === 'recusado' && !a.paciente_id)) }));
+  const naFila = new Set(pedidos.map(k => k.paciente_id));
+  const espera = all(`SELECT le.id espera_id, le.paciente_id, le.preferencia, le.criado_em desde, le.medico_id, p.nome, p.ativo, COALESCE(NULLIF(p.telemovel,''), p.telefone) telemovel, s.nome servico_nome,
+      EXISTS (SELECT 1 FROM vaga_convites k WHERE k.aviso_id=? AND k.paciente_id=p.id AND k.enviado_em IS NOT NULL) avisado,
+      (SELECT COUNT(*) FROM marcacoes f LEFT JOIN estados fe ON fe.id=f.estado_id WHERE f.paciente_id=p.id AND f.inicio < ? AND f.fim > ? AND ${ATIVA}) ocupado
+    FROM lista_espera le JOIN pacientes p ON p.id=le.paciente_id LEFT JOIN servicos s ON s.id=le.servico_id WHERE le.estado='aguarda' AND (le.medico_id IS NULL OR le.medico_id=?) ORDER BY le.criado_em, le.id`,
+  aviso, a.fim, a.inicio, a.medico_id).filter(p => !naFila.has(p.paciente_id)).map(p => {
+    const motivo = !p.ativo ? 'ficha inativa' : Number(p.ocupado) ? 'já tem consulta a essa hora' : !serve(p.preferencia, a.inicio) ? `prefere ${p.preferencia}` : null;
+    return { espera_id: p.espera_id, paciente_id: p.paciente_id, nome: p.nome, telemovel: p.telemovel, preferencia: p.preferencia, servico_nome: p.servico_nome, desde: p.desde, qualquer_medico: !p.medico_id, avisado: !!p.avisado, serve: !motivo, motivo };
+  }).sort((x, y) => (y.serve ? 1 : 0) - (x.serve ? 1 : 0));
+  return { aviso_id: a.aviso_id, medico_id: a.medico_id, medico_nome: a.medico_nome, inicio: a.inicio, fim: a.fim, criado_em: a.criado_em, passou, impedimento: a.paciente_id || passou ? null : vagaOcupada(a, agoraT),
+    ocupada: a.paciente_id ? { paciente_id: a.paciente_id, nome: a.ocupada_nome, marcacao_id: a.marcacao_id, em: a.ocupada_em } : null,
+    avisados: Number(get('SELECT COUNT(*) n FROM vaga_convites WHERE aviso_id=? AND enviado_em IS NOT NULL', aviso).n), pedidos, espera };
+}
+// vagas que ainda não passaram e foram decididas há pouco (dadas a alguém, ou com pedidos recusados e nenhum por validar): o Início mostra-as
+// durante dois dias, para se poder voltar atrás («Voltar para pendente»)
+function vagaDecididas() {
+  const agora = new Date(), agoraT = dataHora(agora);
+  return all(`SELECT a.id aviso_id, a.medico_id, a.inicio, a.fim, md.nome medico_nome, p.nome ocupada_nome, MAX(k.decidido_em) decidido_em, COUNT(*) FILTER (WHERE k.pedido_estado='recusado') recusados
+    FROM vaga_avisos a JOIN vaga_convites k ON k.aviso_id=a.id AND k.pedido_estado IN ('aceite','recusado') LEFT JOIN medicos md ON md.id=a.medico_id LEFT JOIN pacientes p ON p.id=a.paciente_id
+    WHERE a.inicio > ? AND k.decidido_em >= ? AND NOT EXISTS (SELECT 1 FROM vaga_convites x WHERE x.aviso_id=a.id AND x.pedido_estado='pendente')
+    GROUP BY a.id, a.medico_id, a.inicio, a.fim, md.nome, p.nome ORDER BY a.inicio, a.id LIMIT 10`, agoraT, dataHora(menosDias(agora, 2))).map(v => ({ ...v, recusados: Number(v.recusados) }));
 }
 
 // página pública da vaga: GET mostra; POST regista o PEDIDO (não marca nada). A fila é por ordem de pedido; quem decide é a receção.
@@ -331,7 +443,7 @@ function paginaVaga(req, res, cfg, k, aqui, post) {
     });
     res.writeHead(303, { Location: aqui, 'Cache-Control': 'no-store' }); return res.end();
   }
-  const ocupada = `<h1>Esta vaga já foi ocupada</h1><p class="al">Outra pessoa pediu primeiro.</p><p>Continua na nossa lista de espera: avisamos quando abrir outra vaga.</p>`;
+  const ocupada = `<h1>Esta vaga já foi ocupada</h1><p class="al">Ficou para outra pessoa.</p><p>Continua na nossa lista de espera: avisamos quando abrir outra vaga.</p>`;
   if (k.pedido_estado === 'aceite') return pagina(res, 200, cfg, `<h1>A vaga é sua</h1><p class="ok">Obrigado, ${ola}. A consulta ficou marcada e confirmada.</p>${quando}<p>Se afinal não puder vir, ligue-nos${tel}.</p>`);
   if (k.pedido_estado === 'recusado') return pagina(res, 200, cfg, `<h1>Desta vez não foi possível</h1><p class="al">${ola}, não conseguimos dar-lhe esta vaga.</p><p>Continua na nossa lista de espera: avisamos quando abrir outra${cfg.clinica_telefone ? `. Se preferir, ligue-nos${tel}` : ''}.</p>`);
   if (k.pedido_estado === 'fechado' || k.ocupada_por || vagaOcupada(k, agoraT)) return pagina(res, 200, cfg, ocupada);
@@ -548,6 +660,9 @@ function rota(m, r1, r2, body, user, q, base) {
   if (r1 === 'vagas' && r2 === 'pedidos' && m === 'GET') return vagaPedidos();
   if (r1 === 'vagas' && m === 'GET') return vagaAvisos(q);
   if ((r1 === 'vaga-aceitar' || r1 === 'vaga-recusar') && m === 'POST' && /^\d+$/.test(r2 || '')) return vagaDecidir(Number(r2), r1 === 'vaga-aceitar', body, user, base);
+  if (r1 === 'vaga-fila' && m === 'GET' && /^\d+$/.test(r2 || '')) return vagaFila(Number(r2));
+  if (r1 === 'vaga-atribuir' && m === 'POST' && /^\d+$/.test(r2 || '')) return vagaAtribuir(Number(r2), body, user, base);
+  if (r1 === 'vaga-pendente' && m === 'POST' && /^\d+$/.test(r2 || '')) return vagaPendente(Number(r2), user, base);
   if (r1 === 'vaga' && m === 'GET') return vagaPrevia(q);
   if (r1 === 'vaga' && m === 'POST') return vagaAvisar(body, user, base);
   if (r1 === 'avaliacoes' && m === 'GET') return avaliacoesLista(q);
@@ -556,4 +671,4 @@ function rota(m, r1, r2, body, user, q, base) {
 }
 
 function ligar(s) { S = s; return module.exports; }
-module.exports = { ligar, rota, paginaPublica, automaticos, aproveitar, paraTelefonar, regras, OMISSAO, retornoPassos, avaliacaoPedidos, vagaPedidos };
+module.exports = { ligar, rota, paginaPublica, automaticos, aproveitar, paraTelefonar, regras, OMISSAO, retornoPassos, avaliacaoPedidos, vagaPedidos, vagaDecididas };
