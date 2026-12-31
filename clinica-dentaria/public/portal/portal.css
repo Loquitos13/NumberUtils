@@ -134,3 +134,17 @@ details[open] > summary { margin-bottom: 8px; }
 .pessoa label.f { margin: 0; white-space: nowrap; }
 .pessoa select { flex: 1; min-width: 0; }
 .caixa.peq { font-size: .92rem; margin-top: 6px; }
+
+/* ---------- documentos para assinar (docs.js + assinatura.js) ---------- */
+.porassinar { border-left: 4px solid var(--red); }
+.doc-folha { line-height: 1.6; } .doc-texto h2 { font-size: 1.05rem; margin: 20px 0 6px; } .doc-texto h2:first-child { margin-top: 0; } .doc-texto p { margin: 0 0 10px; overflow-wrap: anywhere; } .doc-texto ul { margin: 0 0 10px; padding-left: 22px; }
+.f-ass { font-size: .95rem; font-weight: 600; margin: 14px 0 5px; }
+.ass-tela { display: block; width: 100%; height: 190px; background: #fff; border: 1px solid #8a919c; border-radius: 6px; touch-action: none; cursor: crosshair;
+  background-image: linear-gradient(var(--rule), var(--rule)); background-size: calc(100% - 32px) 1px; background-position: 16px calc(100% - 42px); background-repeat: no-repeat; }
+.ass-barra { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 8px; } .ass-dica { color: var(--muted); font-size: .9rem; } .ass-pad.com-traco .ass-dica { visibility: hidden; }
+.ass-limpar { min-height: 44px; padding: 8px 16px; border-radius: 6px; border: 1px solid #8a919c; background: #fff; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+.an-form .an-rot { display: block; font-size: .95rem; font-weight: 600; margin: 14px 0 5px; }
+.an-sn { border: 0; border-bottom: 1px solid var(--rule-2); margin: 0; padding: 12px 0; min-width: 0; }
+.an-sn legend { padding: 0 0 6px; font-size: .95rem; font-weight: 600; } .an-ops { display: flex; flex-wrap: wrap; gap: 8px; }
+.an-sn label { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 16px; border: 1px solid #8a919c; border-radius: 22px; background: #fff; cursor: pointer; font-weight: 500; }
+.an-sn input { width: 20px; height: 20px; margin: 0 8px 0 0; flex: none; accent-color: var(--blue); } .an-sn label:has(input:checked) { border-color: var(--blue); background: var(--blue-wash); font-weight: 600; }

@@ -101,8 +101,12 @@ const novo = {
   orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
   documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
   cheque: async p => (await ok('POST', 'cheques', { paciente_id: p, numero: 'T' + (++nCheque) + '-' + p, validade: DIA(60) })).id,
+  // documento para assinar (por assinar): um por paciente e modelo; pedir outro substitui o anterior
+  consent: async p => (await ok('POST', 'consentimentos', { paciente_id: p, modelo_id: await modeloImagem() })).id,
   sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', agora(), 'preparado')", p).lastInsertRowid),
 };
+let MOD_IMG;
+const modeloImagem = async () => MOD_IMG ??= (await ok('GET', 'consentimentos/modelos')).modelos.find(m => m.tipo === 'imagem').id;
 const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' };
 
 // ---------- todas as rotas que expõem ou alteram dados de um paciente ----------
@@ -151,6 +155,16 @@ const ROTAS = [
   async p => ['POST', 'sms/preparar', { modelo_id: MODELO, marcacao_ids: [await novo.marcacao(p)] }],
   async p => ['POST', 'sms/marcar-enviado', { ids: [await novo.sms(p)] }],
   async p => ['GET', `anexos/${await novo.anexo(p)}/ficheiro`],
+  // documentos para assinar: pedir, ver, imprimir, assinar, recusar, validar e retirar (anular é só do administrador: test/consentimentos.test.js)
+  async p => ['POST', 'consentimentos', { paciente_id: p, modelo_id: await modeloImagem() }],
+  async p => ['POST', 'consentimentos', { paciente_id: P1, orcamento_id: await novo.orcamento(p) }], // orçamento de outro paciente num pedido do paciente visível
+  async p => ['GET', `consentimentos/${await novo.consent(p)}/html`],
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/assinar`, { nome: 'Paciente' }], // P1: 400 (falta a assinatura), nunca 403
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/recusar`, { motivo: 'x' }],
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/validar`, {}],
+  async p => ['DELETE', `consentimentos/${await novo.consent(p)}`],
+  p => ['GET', `consentimentos?paciente_id=${p}`],
+  async p => ['GET', `consentimentos/${await novo.consent(p)}`], // fica um por assinar para cada paciente: é o que a lista «consentimentos» mostra
   // CRUD genérico: todas as tabelas com paciente_id (e a própria ficha)
   p => ['GET', `t/pacientes/${p}`],
   p => ['PUT', `t/pacientes/${p}`, { notas: 'x' }],
@@ -205,7 +219,7 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 });
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
-const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
+const LISTAS = ['consentimentos', 'pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
   'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
   ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {

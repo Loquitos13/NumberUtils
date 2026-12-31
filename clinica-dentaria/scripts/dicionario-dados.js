@@ -161,6 +161,7 @@ const T = {
     iva: 'Taxa de IVA em percentagem.',
     duracao_min: 'Duração prevista em minutos (agenda).',
     portal: '1 = o paciente pode marcar (ou pedir) este tratamento na Área do paciente; por omissão 0.',
+    consent_modelo_id: 'Consentimento informado associado a este tipo de tratamento (→ consent_modelos.id): a ficha avisa quando o ato existe e o documento não está assinado.',
     por_dente: '1 = o ato regista-se por dente.',
     ativo: '1 = disponível para novos registos.',
     iva_id: 'Regime de IVA do artigo (→ ivas.id): taxa, código e motivo de isenção.',
@@ -333,6 +334,8 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     id: 'Identificador do registo.', paciente_id: 'Paciente da consulta (→ pacientes.id).', marcacao_id: 'Consulta alterada (→ marcacoes.id).', tipo: "'desmarcar' ou 'remarcar'.", t: 'Momento (milissegundos desde 1970).' }],
   importacoes: ['Importações de fichas a partir de um ficheiro de outro programa: quem, quando, as contagens, as colunas escolhidas e o relatório linha a linha. O ficheiro carregado não fica guardado.'],
   importacao_fichas: ['Fichas que cada importação criou ou completou (com os campos preenchidos): é o que permite desfazer a última importação.'],
+  consent_modelos: ['Modelos de documentos para assinar (consentimento informado, RGPD, autorização de imagem, outros): título, tipo, texto com campos ({paciente}, {data}, {medico}, {tratamento}, {clinica}), se o profissional também assina, e a chave do modelo de fábrica de onde veio.'],
+  consent_docs: ['Documentos para assinar de cada paciente: consentimentos, RGPD, autorização de imagem, anamnese preenchida pelo paciente e aceitação de orçamento. Guarda o texto final, a via (clínica ou Área do paciente), o estado (pendente, assinado, recusado, anulado), quem assinou (e o encarregado), as imagens das assinaturas, a data e hora, o utilizador da sessão ou o endereço, e o resumo SHA-256 do conjunto. O trigger `consent_docs_imutavel` impede alterar ou apagar um documento que já não esteja pendente (passa só a anulação e a validação da anamnese).'],
   portal_pacientes: ['Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };

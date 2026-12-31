@@ -99,8 +99,8 @@
     var quem = document.getElementById('quem'); quem.hidden = !pessoa; quem.textContent = pessoa ? pessoa.nome : '';
     document.getElementById('sair').hidden = !s || !!definirToken;
     abas.hidden = !pessoa; abas.textContent = '';
-    if (pessoa) [['consultas', 'Consultas'], ['marcar', 'Marcar'], ['perfil', 'Perfil']].forEach(function (a) {
-      abas.appendChild(h('button', { type: 'button', 'aria-current': E.aba === a[0] ? 'page' : null, onclick: function () { E.mudar = null; ir(a[0]); } }, a[1]));
+    if (pessoa) ABAS.forEach(function (a) {
+      abas.appendChild(h('button', { type: 'button', 'aria-current': E.aba === a[0] ? 'page' : null, onclick: function () { E.mudar = null; ir(a[0]); } }, typeof a[1] === 'function' ? a[1]() : a[1]));
     });
   }
   function ir(aba) { E.aba = aba; desenhar(); app.focus(); window.scrollTo(0, 0); }
@@ -109,7 +109,7 @@
     var s = E.estado.sessao;
     if (definirToken) return ecraDefinir();
     if (!s) return ecraEntrar();
-    return ({ consultas: ecraConsultas, marcar: ecraMarcar, perfil: ecraPerfil })[E.aba]();
+    return (ECRAS[E.aba] || ecraConsultas)();
   }
   document.getElementById('sair').addEventListener('click', async function () {
     try { await api('POST', 'sair'); } catch (e) { /* sai na mesma */ }
@@ -507,6 +507,12 @@
     }
     mostrar(nos);
   }
+
+  // ---------- secções ----------
+  // as abas e os ecrãs são listas abertas: docs.js (documentos para assinar) acrescenta a sua secção antes do primeiro desenho
+  var ABAS = [['consultas', 'Consultas'], ['marcar', 'Marcar'], ['perfil', 'Perfil']];
+  var ECRAS = { consultas: ecraConsultas, marcar: ecraMarcar, perfil: ecraPerfil };
+  window.Portal = { E: E, ABAS: ABAS, ECRAS: ECRAS, h: h, api: api, mostrar: mostrar, aviso: aviso, acao: acao, campo: campo, ir: ir, moldura: moldura, eConta: eConta, primeiroNome: primeiroNome, comPessoa: comPessoa, dataCurta: dataCurta };
 
   // ---------- arranque ----------
   recarregarEstado().then(desenhar, function (e) { mostrar(h('p', { cls: 'msg erro' }, e.message)); });
