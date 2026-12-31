@@ -1031,3 +1031,33 @@ p.conv-orc { margin: -6px 0 10px; }
 .afx table { width: 100%; border-collapse: collapse; margin: 0 0 12px; break-inside: avoid; }
 .afx th { text-align: left; border-bottom: 1px solid #000; padding: 6px 4px 3px; font-size: 13px; } .afx td { padding: 3px 4px; border-bottom: 1px solid #ddd; }
 .afx .afx-v { text-align: right; white-space: nowrap; width: 110px; } .afx .afx-n { color: #555; font-size: .9em; }
+/* ===== MENSAGENS (ronda 4): chamadas de retorno, vaga → lista de espera, avaliações (public/js/automacoes.js) ===== */
+.au-off { color: var(--muted); }
+.au-dobra > summary .au-sum { font-weight: 400; margin-left: 4px; }
+.au-dobra > .form-grid { padding: 8px 0 12px; }
+.au-dobra p { max-width: 78ch; }
+.au-regra { display: flex; gap: 6px 16px; align-items: baseline; flex-wrap: wrap; line-height: 1.9; }
+.au-regra > span { flex: 1 1 28em; max-width: 86ch; }
+.au-regra .check { font-weight: 600; }
+input.au-num { width: 3.6em; min-height: 0; height: 26px; display: inline-block; text-align: right; padding: 0 5px; margin: 0 2px; }
+.au-ensaio { border-left: 3px solid var(--navy); padding: 2px 0 2px 12px; }
+.au-ensaio p { margin: 0 0 4px; } .au-ensaio p:last-child { margin: 0; }
+.au-ensaio-n b { font-size: 1.15rem; font-weight: 600; }
+.au-previa + .au-previa { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule-2); }
+.au-msg { margin: 4px 0; padding: 8px 12px; border-left: 3px solid var(--rule); background: var(--paper); overflow-wrap: anywhere; }
+.au-h { font-size: .92rem; color: var(--graphite); margin: 10px 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--rule-2); }
+.au-quem { list-style: none; margin: 0; padding: 0; } .au-quem li { padding: 3px 0; }
+/* agenda: vaga avisada à lista de espera, ainda sem resposta (vermelho = por fazer) */
+.vaga-aviso { position: absolute; right: 3px; z-index: 2; min-height: 0; height: 20px; padding: 0 7px; border: 1px dashed var(--red); border-radius: 2px; background: var(--sheet); color: var(--red-ink); font-size: .85rem; font-weight: 500; line-height: 18px; white-space: nowrap; max-width: calc(100% - 6px); overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.vaga-aviso:hover { background: var(--red-wash); border-color: var(--red); }
+/* Relatórios › Avaliações */
+.au-resumo { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 12px; border-bottom: 1px solid var(--rule); }
+.au-media { margin: 0; font-size: 1.08rem; } .au-media b { font-size: 1.85rem; font-weight: 500; letter-spacing: -.01em; margin: 0 2px 0 4px; }
+.au-dist { display: grid; gap: 2px; max-width: 340px; }
+.au-dist > div { display: grid; grid-template-columns: 1.2em 1fr 2.4em; gap: 8px; align-items: center; }
+.au-dist > div > :last-child { text-align: right; color: var(--graphite); }
+.au-barra { height: 8px; background: var(--rule-2); border-radius: 1px; overflow: hidden; } .au-barra i { display: block; height: 100%; }
+.au-barra .bom { background: var(--blue); } .au-barra .mau { background: var(--red); }
+td.au-com { min-width: 14em; overflow-wrap: anywhere; white-space: pre-wrap; }
+.au-vazio p { max-width: 62ch; margin: 0 0 6px; color: var(--graphite); }
+@media (max-width: 700px) { .au-regra { line-height: 2.4; } input.au-num { min-height: 32px; height: 32px; } .vaga-aviso { font-size: .8rem; height: 32px; line-height: 30px; } }

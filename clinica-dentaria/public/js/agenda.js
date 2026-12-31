@@ -240,6 +240,7 @@ async function drawAgenda() {
     h += '</div>';
   }
   body.innerHTML = h + '</div>';
+  vagasPintar(body, cols, de, ate, t0, pxMin); // «aviso enviado a N» nas vagas avisadas à lista de espera (automacoes.js)
 
   const colMap = Object.fromEntries(cols.map(c => [c.key, c]));
   const cal = $('.cal', body);
@@ -477,6 +478,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
   if (m) buttons.push({ label: 'Abrir consulta', onClick: () => go('#/consulta/' + m.id) });
   if (m) buttons.push({ label: 'Avisar paciente', mais: true, onClick: async () => { await smsMarcacoes([m.id], `Avisar ${m.paciente_nome}`, 'Confirmação de marcação'); return false; } });
   if (m) buttons.push({ label: 'Remarcar', onClick: () => remarcarNaGrelha(m) });
+  { const bv = vagaBotao(m); if (bv) buttons.push(bv); } // hora livre ou desmarcada: avisar a lista de espera (automacoes.js)
   buttons.push({ label: 'Cancelar' });
   buttons.push({ label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
@@ -498,6 +500,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (!gravada) return false;
     toast('Marcação guardada');
     if (onSaved) await onSaved(gravada); else refreshCurrent();
+    vagaAoDesmarcar(m, gravada);
   } });
   modal({ title: m ? `Marcação — ${m.paciente_nome}` : 'Nova marcação', size: 'lg', body, buttons, onOpen: c => {
     const form = $('form', c.body);

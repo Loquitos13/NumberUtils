@@ -135,6 +135,9 @@ ep('todos', 'GET', `qualidade/equipamentos/${N}/registos`); ep('todos', 'POST', 
 // Encomendas a fornecedores e validades: como os stocks, todos
 ep('todos', 'GET', 'encomendas'); ep('todos', 'GET', 'encomendas/validades'); ep('todos', 'GET', `encomendas/${N}`); ep('todos', 'POST', 'encomendas', {}); ep('todos', 'PUT', `encomendas/${N}`, {});
 for (const a of ['enviar', 'receber', 'anular']) ep('todos', 'POST', `encomendas/${N}/${a}`, {});
+// Mensagens que trabalham sozinhas (automacoes.js): avisar a lista de espera e ver as avaliações, admin e receção; a configuração, o ensaio e a pré-visualização só o administrador
+for (const [m, url, corpo] of [['GET', 'automacoes/vagas?de=2031-01-01'], ['GET', `automacoes/vaga?medico_id=${N}&inicio=2031-01-01T10:00&fim=2031-01-01T10:30`], ['POST', 'automacoes/vaga', {}], ['GET', 'automacoes/avaliacoes']]) ep('admin', m, url, corpo, { rececao: true });
+ep('admin', 'GET', 'automacoes'); ep('admin', 'GET', 'automacoes/retorno/ensaio'); ep('admin', 'POST', 'automacoes/previa', {});
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa

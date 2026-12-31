@@ -361,6 +361,11 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   esterilizacao_ciclos: ['Registos de qualidade: ciclos de esterilização (autoclave, n.º do ciclo, tipo, indicadores físico, químico e biológico, resultado, operador). Não se apagam: anulam-se com motivo.'],
   encomendas: ['Encomendas a fornecedores (rascunho, enviada, recebida, anulada). A receção dá entrada em `movimentos_stock`. Não são documentos fiscais.'],
   encomenda_linhas: ['Linhas das encomendas: artigo, quantidade pedida e, na receção, quantidade recebida, lote e validade.'],
+  // mensagens que trabalham sozinhas (automacoes.js) — sem relevância fiscal
+  retornos: ['Chamadas de retorno: uma linha por paciente e por ciclo (`ref` é o dia da última consulta), com a data de cada passo — e-mail, SMS, entrada na lista de telefonemas do Comercial — e como fechou (marcou consulta ou deixou de autorizar mensagens).'],
+  vaga_avisos: ['Lista de espera: vagas livres da agenda avisadas a quem está à espera (médico, início e fim, quem avisou e quando). `paciente_id` é quem ficou com a vaga — o primeiro a aceitar — e `marcacao_id` a marcação criada.'],
+  vaga_convites: ['Lista de espera: a quem cada aviso de vaga foi enviado. Guarda só o resumo SHA-256 do token da ligação «Quero esta vaga»; serve também para o limite de 2 avisos por pessoa e por dia.'],
+  avaliacoes: ['Pedidos de avaliação enviados depois da consulta e a resposta do paciente: nota de 1 a 5 e, nas notas de 1 a 3, o comentário (só para a clínica). Um pedido por marcação; guarda só o resumo SHA-256 do token da ligação.'],
   cancelamentos: ['Pacientes e contactos que pediram, pela ligação de uma mensagem, para deixar de receber mensagens.'],
 };
 // ordem das tabelas em detalhe: primeiro as fiscais, depois as de apoio

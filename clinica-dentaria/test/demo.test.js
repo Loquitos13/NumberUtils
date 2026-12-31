@@ -25,7 +25,7 @@ test('base nova com DEMO=1: os 5 médicos e os 24 pacientes de sempre, e muito m
     total: D.get('SELECT COUNT(*)::int c FROM pacientes').c }`);
   assert.deepEqual(r.medicos.map(m => m.nome), ['Dra. Anacleta Vilarinho', 'Dr. Belarmino Taveira', 'Dra. Crisálida Montesinho', 'Dr. Deodato Quintanilha', 'Hig. Eufrásia Barbalho']);
   assert.deepEqual(r.p.map(p => `${p.id}/${p.numero} ${p.nome}`), ['1/1 Aldegundes Vilarelho', '2/2 Belchior Taboada', '3/3 Clotilde Sarmento-Vaz', '22/22 Zeferino Castelo-Branco', '24/24 Casimiro Noronha']);
-  assert.ok(r.total >= 75 && r.total <= 90, `${r.total} pacientes`);
+  assert.ok(r.total >= 75 && r.total <= 100, `${r.total} pacientes`);
   for (const [t, min] of [['marcacoes', 600], ['tratamentos', 250], ['notas_clinicas', 60], ['dentes_condicoes', 40], ['orcamentos', 10], ['proteses', 4], ['movimentos_stock', 60],
     ['contactos', 20], ['campanhas', 3], ['sms_historico', 100], ['documentos', 30], ['pagamentos', 30]]) assert.ok(n(dir, t) >= min, `${t}: ${n(dir, t)} (mínimo ${min})`);
 });

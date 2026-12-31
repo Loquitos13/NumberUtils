@@ -854,5 +854,7 @@ async function paginaPublica(req, res, url, ip) {
   return pagina(res, 200, cfg, corpo);
 }
 
-module.exports = { reenviarFila, reenviarManual, aproveitar, medirSms, contarSms, MAX_REENVIOS, ipInterno, enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
+// o que as outras páginas públicas sem sessão (automacoes.js, /r/…) partilham com estas: o mesmo aspeto e o mesmo limite por endereço
+const publico = { pagina, bloqueado, contar, corpoForm, escHtml };
+module.exports = { publico, reenviarFila, reenviarManual, aproveitar, medirSms, contarSms, MAX_REENVIOS, ipInterno, enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
 
