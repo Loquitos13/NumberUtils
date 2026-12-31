@@ -471,7 +471,7 @@ function verificar({ completo = true } = {}, user) {
   let aceites = []; try { aceites = JSON.parse(c.fiscal_integridade_aceites || '[]'); } catch { /* fica vazio */ }
   const novos = problemas.filter(x => !aceites.includes(chaveProblema(x)));
   const bloqueada = novos.length > 0;
-  if (bloqueada && c.fiscal_bloqueio !== '1') evento(user?.id, 'falha de integridade', novos.slice(0, 10).map(x => [x.serie, x.numero, x.problema].filter(Boolean).join(' — ')).join('; ').slice(0, 1000));
+  if (bloqueada && c.fiscal_bloqueio !== '1') evento(user?.id, 'falha de integridade', novos.slice(0, 10).map(x => [x.serie, x.numero, x.problema].filter(Boolean).join(': ')).join('; ').slice(0, 1000));
   setCfg('fiscal_bloqueio', bloqueada ? '1' : '0');
   setCfg('fiscal_integridade', JSON.stringify({ quando: agoraLocal(), ok, completo, verificados, problemas: problemas.slice(0, 100) }));
   return { ok, completo, verificados, problemas, bloqueada };

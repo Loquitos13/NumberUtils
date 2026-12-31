@@ -38,9 +38,9 @@ const doc = (tipo, paciente_id, linhas, extra = {}) => ok('POST', 'documentos', 
 const ANO = String(new Date().getFullYear());
 const dataPt = iso => iso.split('-').reverse().join('/');
 const ATCUD_QR = /<div class="mono">ATCUD:[^<]+<\/div><svg /; // o ATCUD imediatamente acima do código QR
-const PREP = 'Documento sem validade fiscal — programa em processo de certificação pela AT';
+const PREP = 'Documento sem validade fiscal: programa em processo de certificação pela AT';
 const NAO_FATURA = 'Este documento não serve de fatura';
-const CAIXA_PREP = '<div class="aviso forte">DOCUMENTO SEM VALIDADE FISCAL — programa em processo de certificação pela AT</div>';
+const CAIXA_PREP = '<div class="aviso forte">DOCUMENTO SEM VALIDADE FISCAL: programa em processo de certificação pela AT</div>';
 const paginas = h => h.split('<section class="pg">').slice(1);
 // mexer num documento emitido só é possível sem os triggers fiscais (os testes simulam dados gravados; a aplicação nunca o faz)
 function semTriggers(fn) {
@@ -98,7 +98,7 @@ test('fatura-recibo isenta sem NIF: consumidor final, ATCUD acima do QR, isenç�
   const q = fr.hash[0] + fr.hash[10] + fr.hash[20] + fr.hash[30];
   assert.ok(h.includes(`${q.replace(/&/g, '&amp;')}-${PREP}`), 'os 4 caracteres do hash e a menção de preparação');
   assert.doesNotMatch(h, /programa certificado n\.º/, 'em preparação não se diz certificado');
-  assert.ok(h.includes('<b>Motivo de isenção de IVA:</b>') && /\(M\d\d\) — todas as linhas/.test(h), 'motivo de isenção com referência às linhas');
+  assert.ok(h.includes('<b>Motivo de isenção de IVA:</b>') && /\(M\d\d\): todas as linhas/.test(h), 'motivo de isenção com referência às linhas');
   assert.ok(h.includes('Multibanco 75,00'), 'meio de pagamento');
   assert.ok(h.includes('· dente 16') && h.includes('50,00') && h.includes('Página 1 de 1'));
   assert.ok(!h.includes(NAO_FATURA) && !h.includes('ANULADO') && !h.includes('Formação'));
@@ -169,7 +169,7 @@ test('anulado: marca ANULADO e motivo', async () => {
   const d = await doc('FT', comNif, [L(15)]);
   await ok('POST', `documentos/${d.id}/anular`, { motivo: 'NIF errado <x>' });
   const h = await html(d.id);
-  assert.ok(h.includes('<div class="marca" aria-hidden="true">ANULADO</div>') && /class="anul">ANULADO em \d\d\/\d\d\/\d{4} — Motivo: NIF errado &lt;x&gt;/.test(h));
+  assert.ok(h.includes('<div class="marca" aria-hidden="true">ANULADO</div>') && /class="anul">ANULADO em \d\d\/\d\d\/\d{4}\. Motivo: NIF errado &lt;x&gt;/.test(h));
   assert.match(h, ATCUD_QR);
 });
 
@@ -222,7 +222,7 @@ test('médico: só imprime documentos de pacientes que lhe estão atribuídos', 
 test('legado: imprime marcado como anterior à faturação certificada, sem ATCUD nem QR', async () => {
   const antigo = D.get("SELECT id FROM documentos WHERE numero='FR 2025/7'");
   const h = await html(antigo.id);
-  assert.ok(h.includes('Documento anterior à faturação certificada — sem validade fiscal') && h.includes('FR 2025/7') && h.includes('40,00'));
+  assert.ok(h.includes('Documento anterior à faturação certificada, sem validade fiscal') && h.includes('FR 2025/7') && h.includes('40,00'));
   assert.ok(!h.includes('ATCUD') && !h.includes('<svg') && !h.includes('certificação pela AT'));
 });
 
@@ -256,7 +256,7 @@ test('S4: desconto impresso com 2 casas no máximo; um abate que não é percent
   const h = await html(d.id);
   assert.doesNotMatch(h, /\d,\d{3,} %/, 'nenhuma percentagem com mais de 2 casas');
   assert.ok(h.includes('<td class="r nw">50,00 €</td>') && h.includes('<td class="r nw">33,33 %</td>') && h.includes('<td class="r nw">12,5 %</td>') && h.includes('<td class="r nw">2,47 €</td>'));
-  assert.ok(h.includes('<div class="sub">Oferta: Outro — amigo &lt;da&gt; casa</div>'));
+  assert.ok(h.includes('<div class="sub">Oferta: Outro (amigo &lt;da&gt; casa)</div>'));
 });
 
 test('L8: emitente e médico saem como ficaram gravados na emissão (documentos.emitente), não como estão hoje', async () => {

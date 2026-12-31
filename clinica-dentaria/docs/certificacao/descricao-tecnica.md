@@ -29,7 +29,7 @@ A configuração `fiscal_ambiente` vale `preparacao` (por omissão) ou `producao
 | Séries | criadas pelo programa quando fazem falta: `P<ano>` (formação `F<ano>`), sem código de validação | criadas pelo administrador, com o código de validação da AT |
 | ATCUD | `0` | `código-sequência`; a emissão é recusada se a série não tiver código |
 | Campo R do QR | `0` | número de certificado |
-| Impressão | menção "Documento sem validade fiscal — programa em processo de certificação pela AT" | menção de programa certificado |
+| Impressão | menção "Documento sem validade fiscal: programa em processo de certificação pela AT" | menção de programa certificado |
 | Assinatura, cadeia, imutabilidade, integridade | iguais nos dois ambientes | |
 
 A passagem a produção (`POST /api/fiscal/producao`, função `entrarProducao`) só é aceite com: número de certificado maior que 0; NIF válido e nome do produtor; nome, NIF válido, morada, código postal `NNNN-NNN` e localidade da clínica; chave privada presente; séries de produção ativas e com código de validação para FT, FR, NC, RG e OR. Na mesma transação fecham-se todas as séries de preparação e regista-se o evento. Não existe função para voltar a preparação. Cada documento guarda o ambiente em que foi emitido (`documentos.ambiente`).

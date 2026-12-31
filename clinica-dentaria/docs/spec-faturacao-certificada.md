@@ -8,7 +8,7 @@ Regras do projeto: Node ≥ 22.13, **zero dependências**, node:sqlite, node:cry
 
 ## 1. Dois ambientes
 - `fiscal_cert_numero` (config, por omissão `0`) e `fiscal_ambiente`: **preparacao** (enquanto não há certificado) ou **producao**.
-- **Preparação**: tudo funciona como em produção (assinatura, cadeia, QR, SAF-T) para se poder testar e mostrar à AT, mas: os documentos imprimem em destaque `Documento sem validade fiscal — programa em processo de certificação pela AT` em vez da menção de programa certificado; séries sem código de validação são permitidas e o ATCUD fica `0`; `SoftwareCertificateNumber` = 0.
+- **Preparação**: tudo funciona como em produção (assinatura, cadeia, QR, SAF-T) para se poder testar e mostrar à AT, mas: os documentos imprimem em destaque `Documento sem validade fiscal: programa em processo de certificação pela AT` em vez da menção de programa certificado; séries sem código de validação são permitidas e o ATCUD fica `0`; `SoftwareCertificateNumber` = 0.
 - **Produção**: só depois de "Entrar em produção" (admin), que exige: n.º de certificado > 0, NIF e nome do produtor, dados da empresa completos (nome, NIF válido, morada, código postal `NNNN-NNN`, localidade), chave privada presente, e pelo menos as séries FT/FR/NC/RG/OR com código de validação AT. Ao entrar em produção fecham-se as séries de preparação (estado F) e passam a usar-se só séries de produção. **Em produção não se emite numa série sem código de validação** (R3). Não há caminho de volta pela interface.
 - Documentos antigos (emitidos antes desta versão, sem assinatura) ficam como estão, marcados `legado`, só de leitura, fora do SAF-T.
 

@@ -22,7 +22,7 @@ O certificado é pedido pelo produtor do programa, isto é, a pessoa ou empresa 
 Enquanto a AT não atribuir um número de certificado, a aplicação trabalha em **preparação**. Tudo funciona como vai funcionar depois (numeração, assinatura, QR, SAF-T), com estas diferenças:
 
 - no topo da aplicação, todos os utilizadores veem a faixa amarela "Faturação em preparação — os documentos não têm validade fiscal";
-- cada documento leva, em destaque no cabeçalho de todas as páginas, o aviso de que não tem validade fiscal, e no rodapé a frase "Documento sem validade fiscal — programa em processo de certificação pela AT";
+- cada documento leva, em destaque no cabeçalho de todas as páginas, o aviso de que não tem validade fiscal, e no rodapé a frase "Documento sem validade fiscal: programa em processo de certificação pela AT";
 - as séries chamam-se `P` seguido do ano (por exemplo `FR P2026/1`) e o ATCUD é `0`;
 - o SAF-T leva o número de certificado 0.
 

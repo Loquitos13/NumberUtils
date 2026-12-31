@@ -54,9 +54,9 @@ function motivoNC(k) {
   const par = Array.isArray(M) ? M.find(x => (Array.isArray(x) ? x[0] : x?.chave ?? x?.k) === k) : null;
   return (Array.isArray(par) ? par[1] : par?.rotulo ?? par?.nome) || (M && !Array.isArray(M) && M[k]) || MOTIVO_NC[k] || k;
 }
-const MENCAO_PREP = 'Documento sem validade fiscal — programa em processo de certificação pela AT';
-const AVISO_PREP = 'DOCUMENTO SEM VALIDADE FISCAL — programa em processo de certificação pela AT'; // caixa no cabeçalho de todas as páginas
-const MENCAO_LEGADO = 'Documento anterior à faturação certificada — sem validade fiscal';
+const MENCAO_PREP = 'Documento sem validade fiscal: programa em processo de certificação pela AT';
+const AVISO_PREP = 'DOCUMENTO SEM VALIDADE FISCAL: programa em processo de certificação pela AT'; // caixa no cabeçalho de todas as páginas
+const MENCAO_LEGADO = 'Documento anterior à faturação certificada, sem validade fiscal';
 const MENCAO_FORMACAO = 'Documento emitido para fins de Formação';
 const MENCAO_NAO_FATURA = 'Este documento não serve de fatura';
 
@@ -205,7 +205,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const thead = recibo ? '<tr><th scope="col">Descrição</th><th scope="col" class="r">Valor</th></tr>'
     : `<tr><th scope="col">N.º</th><th scope="col">Descrição</th><th scope="col" class="r">Qtd.</th><th scope="col" class="r">Preço unit.</th><th scope="col" class="r">Desc.</th><th scope="col" class="r">IVA</th><th scope="col" class="r">${comIva ? 'Total c/ IVA' : 'Total'}</th></tr>`;
   const nCols = recibo ? 2 : 7;
-  const oferta = l => { const o = ofertaDecompor(l.oferta_motivo); return 'Oferta: ' + o.rotulo + (o.texto ? ' — ' + o.texto : ''); };
+  const oferta = l => { const o = ofertaDecompor(l.oferta_motivo); return 'Oferta: ' + o.rotulo + (o.texto ? ` (${o.texto})` : ''); };
   const descricao = l => esc(l.descricao) + (l.dente ? ` <span class="sub">· dente ${esc(l.dente)}</span>` : '') + (l.oferta_motivo ? `<div class="sub">${esc(oferta(l))}</div>` : '');
   const linha = (l, i) => recibo ? `<tr><td>${descricao(l)}</td><td class="r nw">${eur(l.total)}</td></tr>`
     : `<tr><td>${i + 1}</td><td>${descricao(l)}</td><td class="r">${num(l.qtd)}</td><td class="r nw">${eur(l.preco)}</td><td class="r nw">${desconto(l)}</td>
@@ -221,7 +221,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
     if (l.isencao_cod) { const k = `${l.isencao_motivo || 'Isento de IVA'} (${l.isencao_cod})`; if (!isen.has(k)) isen.set(k, []); isen.get(k).push(i + 1); }
   });
   const notas = [];
-  for (const [m, ns] of isen) notas.push(`<b>Motivo de isenção de IVA:</b> ${esc(m)} — ${ns.length === d.linhas.length ? 'todas as linhas' : (ns.length > 1 ? 'linhas ' : 'linha ') + intervalos(ns)}`);
+  for (const [m, ns] of isen) notas.push(`<b>Motivo de isenção de IVA:</b> ${esc(m)}: ${ns.length === d.linhas.length ? 'todas as linhas' : (ns.length > 1 ? 'linhas ' : 'linha ') + intervalos(ns)}`);
   if (d.pagamentos.length) notas.push(`<b>${recibo ? 'Recebido por' : 'Pagamento'}:</b> ${d.pagamentos.map(p => `${esc(p.metodo || 'Numerário')} ${eur(p.valor)}`).join(' · ')}`);
   if (d.data_prestacao && d.data_prestacao !== d.data) notas.push(`<b>Data da prestação do serviço:</b> ${dataPt(d.data_prestacao)}`);
   if (d.notas) notas.push(esc(d.notas).replace(/\n/g, '<br>'));
@@ -236,7 +236,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   const hFecho = MM.fecho + (recibo ? 0 : taxas.size * 5.2) + notas.reduce((a, n) => a + linhasTexto(n.replace(/<[^>]+>/g, ''), 100) * MM.nota + 1, 0) + (d.tipo === 'OR' ? MM.assinaturas : 0);
 
   const alturas = d.linhas.map(l => MM.linha + (linhasTexto(l.descricao + (l.dente ? ' · dente ' + l.dente : ''), recibo ? 90 : CHARS) - 1 + (l.oferta_motivo ? linhasTexto(oferta(l)) : 0)) * MM.extra);
-  const avisos = `${anulado ? `<div class="anul">ANULADO${d.estado_em ? ' em ' + dataPt(d.estado_em) : ''}${d.estado_motivo ? ' — Motivo: ' + esc(d.estado_motivo) : ''}</div>` : ''}
+  const avisos = `${anulado ? `<div class="anul">ANULADO${d.estado_em ? ' em ' + dataPt(d.estado_em) : ''}${d.estado_motivo ? '. Motivo: ' + esc(d.estado_motivo) : ''}</div>` : ''}
     ${prep ? `<div class="aviso forte">${AVISO_PREP}</div>` : ''}${d.formacao ? `<div class="aviso forte">${MENCAO_FORMACAO}</div>` : ''}${NAO_FATURA.includes(d.tipo) ? `<div class="aviso">${MENCAO_NAO_FATURA}</div>` : ''}`;
   const hAvisos = (anulado ? MM.aviso + (linhasTexto(d.estado_motivo, 85) - 1) * MM.extra : 0) + (prep ? MM.forte : 0) + (d.formacao ? MM.forte : 0) + (NAO_FATURA.includes(d.tipo) ? MM.aviso : 0);
   const hEmit = d.formacao ? 0 : (LOGO ? H_LOGO : 0) + 3.6 * (!!E.clinica_ers + !!(E.clinica_capital || E.clinica_crc)); // linhas a mais no cabeçalho da clínica
@@ -253,7 +253,7 @@ function documentoHtml(id, { via, intro = '' } = {}) {
   }).join('\n');
 
   return `<!doctype html>
-<html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(tipoNome)} ${esc(d.numero)}${segunda ? ' — 2.ª via' : ''}</title>
+<html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(tipoNome)} ${esc(d.numero)}${segunda ? ', 2.ª via' : ''}</title>
 <style>${CSS}</style></head>
 <body>${intro}
 ${paginas}
