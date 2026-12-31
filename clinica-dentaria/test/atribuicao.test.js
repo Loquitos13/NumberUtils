@@ -98,6 +98,7 @@ const novo = {
   nota: async p => (await ok('POST', 'notas', { paciente_id: p, texto: 'nota' })).id,
   perio: async p => (await ok('POST', `pacientes/${p}/perio`, { data: '2026-01-01', dados: {} })).id,
   anexo: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.pdf`, { ck: ck.admin, corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
+  imagem: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.png&categoria=RX`, { ck: ck.admin, corpo: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
   orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
   documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
   cheque: async p => (await ok('POST', 'cheques', { paciente_id: p, numero: 'T' + (++nCheque) + '-' + p, validade: DIA(60) })).id,
@@ -112,6 +113,13 @@ const ROTAS = [
   p => ['PUT', `pacientes/${p}/anamnese-extra`, {}],
   p => ['GET', `pacientes/${p}/portal`], p => ['GET', `pacientes/${p}/foto`], // Área do paciente na ficha (estado da conta, dependentes) e a fotografia
   p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
+  // registo clínico: plano (fases e alternativas), implantes, imagens, dados do ato e miniaturas
+  ...['plano', 'implantes', 'imagens'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
+  p => ['POST', `pacientes/${p}/plano/aceitar`, { alternativa: 'A' }], p => ['POST', `pacientes/${p}/plano/repor`, {}], // P1: 409 (sem alternativas), nunca 403
+  async p => ['PUT', `clinico/atos/${await novo.tratamento(p)}`, { fase: 1 }],
+  async p => ['GET', `clinico/atos/${await novo.tratamento(p)}/implante`], // P1: 404 (não é um implante)
+  async p => ['PUT', `clinico/imagens/${await novo.imagem(p)}/miniatura`, { data: 'data:image/jpeg;base64,/9j/4AAQ' }],
+  async p => ['GET', `clinico/imagens/${await novo.imagem(p)}/miniatura`], // P1: 404 (sem miniatura)
   p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
   p => ['PUT', `anamnese/${p}`, { alergias: 'nenhuma' }],
   // cobrança da consulta

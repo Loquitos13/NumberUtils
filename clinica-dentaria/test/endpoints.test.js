@@ -111,6 +111,13 @@ for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/con
   ['POST', 'comercial/interacoes', {}], ['GET', 'comercial/historico'], ['GET', 'comercial/origens'], ['GET', 'comercial/campanhas'], ['GET', `comercial/campanhas/${N}`],
   ['POST', 'comercial/campanhas/previsao', {}], ['POST', 'comercial/campanhas', {}], ['GET', 'comercial/indicadores']]) ep('admin', m, url, corpo, { rececao: true });
 ep('admin', 'DELETE', `comercial/contactos/${N}`); ep('admin', 'PUT', 'comercial/origens', {});
+// Registo clínico: todos leem os modelos e as definições e registam no ato; gerir modelos e a categoria de cada tratamento é só do administrador
+for (const s of ['plano', 'implantes', 'imagens']) ep('todos', 'GET', `pacientes/1/${s}`);
+ep('todos', 'POST', `pacientes/${N}/plano/aceitar`, {}); ep('todos', 'POST', `pacientes/${N}/plano/repor`, {});
+ep('todos', 'GET', 'clinico/definicoes'); ep('todos', 'GET', 'clinico/modelos');
+ep('admin', 'POST', 'clinico/modelos', {}); ep('admin', 'PUT', `clinico/modelos/${N}`, {}); ep('admin', 'DELETE', `clinico/modelos/${N}`); ep('admin', 'PUT', `clinico/servicos/${N}`, {});
+ep('todos', 'PUT', `clinico/atos/${N}`, {}); ep('todos', 'GET', `clinico/atos/${N}/implante`);
+ep('todos', 'PUT', `clinico/imagens/${N}/miniatura`, {}); ep('todos', 'GET', `clinico/imagens/${N}/miniatura`);
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
