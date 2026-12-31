@@ -61,20 +61,20 @@ async function autoConfig(el, c) {
       ${fld('E-mail (1.º passo)', txt('retorno_email', v.retorno_email, 'rows="6" maxlength="2000"'), 's2')}${fld('SMS (2.º passo)', txt('retorno_sms', v.retorno_sms, 'rows="6" maxlength="600"'), 's2')}
       <div class="s4 row"><span class="small muted">Pode usar {primeiro_nome} {nome} {meses} {clinica} {telefone_clinica}.</span><div class="spacer"></div>${previa('retorno')}</div>`, r.retorno.ligado)}
     ${dobra('au-vaga', 'Vaga livre → lista de espera', `<span class="muted">Na Agenda: hora livre › Mais ⋯ › Avisar lista de espera</span>`, `
-      <p class="s4" style="margin:0">Quando abre uma vaga (uma hora livre ou uma desmarcação), a receção avisa quem está na lista de espera e serve para esse médico e esse dia. A mensagem leva a ligação <b>Quero esta vaga</b>: o primeiro que aceitar fica com a marcação, já confirmada; os outros veem que já foi ocupada. Cada pessoa recebe no máximo 2 avisos por dia.</p>
+      <p class="s4" style="margin:0">Quando abre uma vaga (uma hora livre ou uma desmarcação), a receção avisa quem está na lista de espera e serve para esse médico e esse dia. A mensagem leva a ligação <b>Quero esta vaga</b>: quem a quer faz o pedido e fica em fila por ordem de chegada. A marcação só é criada depois de a receção ou o administrador aceitarem o pedido, em <a href="#/inicio">Início › Vagas por validar</a> ou na própria vaga da Agenda; o paciente é avisado da decisão. Cada pessoa recebe no máximo 2 avisos por dia.</p>
       <div class="s4"><span class="f">Enviar por</span> ${canais('vaga_canais', r.vaga.canais)}</div>
       ${fld('Assunto do e-mail', inp('vaga_assunto', v.vaga_assunto, 'maxlength="150"'), 's4')}
       ${fld('Mensagem (SMS e e-mail)', txt('vaga_texto', v.vaga_texto, 'rows="4" maxlength="600"'), 's4')}
-      <div class="s4 row"><span class="small muted">Pode usar {primeiro_nome} {dia_semana} {data} {hora} {medico} {clinica}. A linha com {link_vaga} é obrigatória: é a ligação para aceitar.</span><div class="spacer"></div>${previa('vaga')}</div>`)}
+      <div class="s4 row"><span class="small muted">Pode usar {primeiro_nome} {dia_semana} {data} {hora} {medico} {clinica}. A linha com {link_vaga} é obrigatória: é a ligação para pedir a vaga.</span><div class="spacer"></div>${previa('vaga')}</div>`)}
     ${dobra('au-aval', 'Pedido de avaliação', auEstado(r.avaliacao.ligado), `
       <div class="s4 au-regra">${chk('avaliacao_auto', r.avaliacao.ligado, 'Ligado')}
-        <span>${n('avaliacao_horas', 0, 72, 'Horas depois da consulta')} horas depois de uma consulta concluída, pergunta «Como correu?» de 1 a 5. Com 4 ou 5 mostra a ligação do Google da clínica; com 1 a 3 pede um comentário que fica só para a clínica.
+        <span>${n('avaliacao_horas', 0, 72, 'Horas depois da consulta')} horas depois de uma consulta concluída, pergunta «Como correu?» de 1 a 5. Todos os que respondem veem a ligação do Google da clínica, seja qual for a nota (é o que as regras do Google pedem); com 1 a 3 pode ainda deixar um comentário que fica só para a clínica.
         Cada paciente recebe no máximo um pedido a cada 6 meses. As respostas estão em <a href="#/avaliacoes">Relatórios › Avaliações</a>.</span></div>
       <div class="s2"><span class="f">Enviar por (o primeiro que a pessoa autorizar)</span> ${canais('avaliacao_canais', r.avaliacao.canais)}</div>
       ${fld('Ligação do Google para deixar opinião', inp('avaliacao_google', v.avaliacao_google, 'type="url" placeholder="https://g.page/r/…/review"'), 's2')}
       ${fld('Assunto do e-mail', inp('avaliacao_assunto', v.avaliacao_assunto, 'maxlength="150"'), 's4')}
       ${fld('Mensagem (SMS e e-mail)', txt('avaliacao_texto', v.avaliacao_texto, 'rows="4" maxlength="600"'), 's4')}
-      <div class="s4 row"><span class="small muted">A linha com {link_avaliacao} é obrigatória. Sem a ligação do Google, as notas 4 e 5 só recebem o agradecimento. No alojamento sem processo permanente, o pedido sai quando alguém está a usar a aplicação ou, o mais tardar, na manhã seguinte.</span><div class="spacer"></div>${previa('avaliacao')}</div>`, r.avaliacao.ligado)}
+      <div class="s4 row"><span class="small muted">A linha com {link_avaliacao} é obrigatória. Sem a ligação do Google, quem responde só recebe o agradecimento. No alojamento sem processo permanente, o pedido sai quando alguém está a usar a aplicação ou, o mais tardar, na manhã seguinte.</span><div class="spacer"></div>${previa('avaliacao')}</div>`, r.avaliacao.ligado)}
     <p class="small muted" style="margin:8px 0 0">WhatsApp: não está disponível. Precisava de uma conta WhatsApp Business ligada à API da Meta (ou de um parceiro), do número da clínica verificado e de cada modelo de mensagem aprovado pela Meta.</p>`;
   const form = el.closest('form');
   const ensaiar = async () => {
@@ -110,7 +110,7 @@ async function avisarVaga(v) {
     ${p.avisar.length ? `<h3 class="au-h">Recebem o aviso (${p.avisar.length})</h3><ul class="au-quem">${p.avisar.map(x => `<li><b>${esc(x.nome)}</b> <span class="muted">por ${auLista(x.canais.map(c => AU_CANAIS[c]))}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}</span></li>`).join('')}</ul>`
       : `<p class="empty" style="padding:4px 0 10px">Ninguém na lista de espera serve para esta vaga${p.fora.length ? '' : ': a lista está vazia para este médico'}.</p>`}
     ${p.fora.length ? `<h3 class="au-h">Ficam de fora (${p.fora.length})</h3><ul class="au-quem">${p.fora.map(x => `<li>${esc(x.nome)} <span class="muted">— ${esc(x.motivo)}</span></li>`).join('')}</ul>` : ''}
-    <p class="small muted" style="margin:10px 0 0">A mensagem leva a ligação «Quero esta vaga». O primeiro que aceitar fica com a marcação, já confirmada; os outros veem que já foi ocupada.</p>`,
+    <p class="small muted" style="margin:10px 0 0">A mensagem leva a ligação «Quero esta vaga». Quem a quiser faz o pedido; a marcação só fica feita depois de a receção ou o administrador o aceitarem (Início › Vagas por validar).</p>`,
   buttons: [{ label: 'Cancelar' }, ...(n ? [{ label: `Avisar ${pl(n, 'pessoa')}`, cls: 'primary', onClick: async () => {
     const r = await POST('automacoes/vaga', v);
     toast(r.enviados ? `Aviso enviado a ${r.enviados}` : 'O aviso não saiu: veja o histórico de mensagens', !r.enviados);
@@ -149,38 +149,116 @@ async function vagasPintar(corpo, cols, de, ate, t0, pxMin) {
     const el = document.createElement('button');
     el.type = 'button'; el.className = 'vaga-aviso'; el.dataset.vaga = a.id; el.tabIndex = -1;
     el.style.top = `${(toMin(fmtTime(a.inicio)) - t0) * pxMin}px`;
-    el.textContent = `Aviso enviado a ${a.n}`;
-    el.title = `Lista de espera avisada desta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): ${a.nomes || ''}. Ainda ninguém aceitou.`;
-    el.addEventListener('click', e => { e.stopPropagation(); modal({ title: 'Vaga avisada à lista de espera', semAlteracoes: true,
-      body: `<p style="margin:0 0 8px"><b>${fmtDate(a.inicio)}, ${fmtTime(a.inicio)}–${fmtTime(a.fim)}</b> · aviso enviado a ${a.n} em ${fmtDT(a.criado_em)}.</p><p style="margin:0 0 8px">${esc(a.nomes || '')}</p><p class="st st-nec" style="margin:0">Ainda ninguém aceitou</p>
-        <p class="small muted" style="margin:10px 0 0">Quando alguém aceitar, a marcação aparece aqui, já confirmada. Pode marcar esta hora a outra pessoa à mesma: quem abrir a ligação depois vê que a vaga já foi ocupada.</p>`,
+    el.textContent = a.pedidos ? `${pl(a.pedidos, 'pedido')} por validar` : `Aviso enviado a ${a.n}`;
+    el.classList.toggle('tem-pedidos', !!a.pedidos);
+    el.title = a.pedidos ? `${pl(a.pedidos, 'pessoa pediu', 'pessoas pediram')} esta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): aceite ou recuse.` : `Lista de espera avisada desta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): ${a.nomes || ''}. Ainda ninguém a pediu.`;
+    el.addEventListener('click', e => { e.stopPropagation(); if (a.pedidos) return vagaValidar(a.id); modal({ title: 'Vaga avisada à lista de espera', semAlteracoes: true,
+      body: `<p style="margin:0 0 8px"><b>${fmtDate(a.inicio)}, ${fmtTime(a.inicio)}–${fmtTime(a.fim)}</b> · aviso enviado a ${a.n} em ${fmtDT(a.criado_em)}.</p><p style="margin:0 0 8px">${esc(a.nomes || '')}</p><p class="st st-cin" style="margin:0">Ainda ninguém pediu a vaga</p>
+        <p class="small muted" style="margin:10px 0 0">Quando alguém a pedir, o pedido aparece aqui e no Início, para aceitar ou recusar. Pode marcar esta hora a outra pessoa à mesma: quem abrir a ligação depois vê que a vaga já foi ocupada.</p>`,
       buttons: [{ label: 'Fechar' }, { label: 'Avisar mais pessoas', onClick: () => { avisarVaga({ medico_id: a.medico_id, inicio: a.inicio, fim: a.fim }); } }] }); });
     col.appendChild(el);
   }
 }
 
+// ---------- pedidos de vaga («Quero esta vaga»): a receção ou o administrador aceitam ou recusam ----------
+// cartão do Início, junto de «Pediram para desmarcar» (modulos.js); d.vagas_por_validar vem do painel
+function vagasInicio(d) {
+  const v = d.vagas_por_validar || [];
+  if (!auPodeVaga() || !v.length) return '';
+  return `<div class="card" id="in-vagas"><div class="row between"><h3>Vagas por validar <span class="badge danger n">${v.length}</span></h3></div>
+    <ul class="od-hist">${v.slice(0, 5).map(x => `<li><span class="grow"><b class="num">${fmtDT(x.inicio)}</b> <span class="muted">· ${esc(x.medico_nome || '')}</span><br>
+      <span class="small">${esc(x.pedidos[0].nome)} <span class="num muted">${esc(x.pedidos[0].telemovel || '')}</span>${x.pedidos.length > 1 ? ` <span class="muted">· mais ${x.pedidos.length - 1} em fila</span>` : ''}${x.impedimento ? `<br><span class="danger">${esc(x.impedimento)}</span>` : ''}</span></span>
+      <button class="sm" data-vaga-validar="${x.aviso_id}" aria-label="Validar a vaga de ${fmtDT(x.inicio)}">Validar</button></li>`).join('')}</ul>
+    ${v.length > 5 ? `<div class="small muted" style="margin-top:6px">Mais ${v.length - 5} na Agenda, em cima de cada vaga.</div>` : ''}</div>`;
+}
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-vaga-validar]'); if (b) { e.preventDefault(); vagaValidar(Number(b.dataset.vagaValidar)); } });
+// a fila de uma vaga: aceitar o primeiro (cria a marcação, avisa-o e fecha os outros pedidos) ou recusar um pedido (o seguinte passa a primeiro)
+async function vagaValidar(avisoId) {
+  const todas = await act(() => GET('automacoes/vagas/pedidos'));
+  if (!todas) return;
+  const v = todas.find(x => x.aviso_id === avisoId);
+  if (!v) { toast('Esta vaga já não tem pedidos por validar'); return refreshCurrent(); }
+  const primeiro = v.pedidos[0];
+  const decidir = async (c, pedido, aceitar) => {
+    let motivo = null;
+    if (!aceitar) { motivo = await promptDlg(`Recusar o pedido de ${pedido.nome}`, 'Motivo (opcional; fica só para a clínica)'); if (motivo === null) return false; }
+    const r = await POST(`automacoes/vaga-${aceitar ? 'aceitar' : 'recusar'}/${pedido.id}`, aceitar ? {} : { motivo });
+    toast(aceitar ? `Consulta marcada para ${pedido.nome}${r.avisados ? ' · paciente avisado' : ' · sem SMS nem e-mail: avise por telefone'}` : `Pedido de ${pedido.nome} recusado${r.avisados ? ' · paciente avisado' : ''}`);
+    c.close(); refreshCurrent();
+    if (!aceitar && r.seguinte) vagaValidar(avisoId);
+    return false;
+  };
+  modal({ title: 'Validar vaga', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}–${fmtTime(v.fim)}</b> · ${esc(v.medico_nome || '')}</p>
+    ${v.impedimento ? `<p class="alert danger">${esc(v.impedimento)} Já não é possível aceitar: recuse ${v.pedidos.length > 1 ? 'os pedidos' : 'o pedido'} para avisar ${v.pedidos.length > 1 ? 'os pacientes' : 'o paciente'}.</p>` : ''}
+    <h3 class="au-h">Pediram esta vaga, por ordem de chegada (${v.pedidos.length})</h3>
+    <ul class="au-quem au-fila">${v.pedidos.map(x => `<li><span class="grow"><b class="num">${x.posicao}.º</b> <a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
+      <span class="muted small">· pediu ${fmtDT(x.pedido_em)}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}</span></span>
+      <button type="button" class="sm" data-recusar="${x.id}" aria-label="Recusar o pedido de ${esc(x.nome)}">Recusar</button></li>`).join('')}</ul>
+    <p class="small muted" style="margin:10px 0 0">Aceitar cria a marcação, já confirmada, e avisa o paciente por SMS/e-mail; ${v.pedidos.length > 1 ? 'os outros pedidos são fechados com uma mensagem a dizer que a vaga foi ocupada' : 'a vaga deixa de estar disponível'}. Recusar avisa o paciente e passa ao seguinte da fila.</p>`,
+  buttons: [{ label: 'Fechar' }, ...(v.impedimento ? [] : [{ label: `Aceitar ${primeiro.nome.split(' ')[0]}`, cls: 'primary', onClick: c => decidir(c, primeiro, true) }])],
+  onOpen: c => $$('[data-recusar]', c.body).forEach(b => b.onclick = () => act(() => decidir(c, v.pedidos.find(x => x.id === Number(b.dataset.recusar)), false))) });
+}
+
 // ---------- Relatórios › Avaliações ----------
+// Todas as avaliações recebidas, de qualquer nota. Cada uma começa «por rever»; só o administrador a aceita ou arquiva, e só ele regista à mão
+// as que chegam por outra via (telefone, ao balcão, Google). A receção vê a lista.
 const AU_NOTAS = ['', 'Muito mal', 'Mal', 'Assim-assim', 'Bem', 'Muito bem'];
-const AV = { pendentes: false };
+const AU_ESTADOS = { por_rever: ['Por rever', 'st-nec'], aceite: ['Aceite', 'st-real'], arquivada: ['Arquivada', 'st-cin'] };
+const AU_FILTRO = [['respondidas', 'Todas as respostas'], ['por_rever', 'Por rever'], ['aceite', 'Aceites'], ['arquivada', 'Arquivadas'], ['sem_resposta', 'Pedidos sem resposta']];
+const AV = { estado: 'respondidas', nota: '', medico_id: '', de: '', ate: '', pagina: 1 };
+function avaliacaoRegistar() {
+  modal({ title: 'Registar avaliação', body: `<form class="form-grid">
+      <div class="s4">${pacField('paciente_id', null, '', 'Paciente', true)}</div>
+      ${fld('Nota *', sel('nota', optsArr([5, 4, 3, 2, 1].map(n => [n, `${n} · ${AU_NOTAS[n]}`]), 5)), 's2')}
+      ${fld('Como chegou *', sel('origem', optsArr([['telefone', 'Telefone'], ['presencial', 'Presencial'], ['google', 'Google'], ['outro', 'Outro']], 'telefone')), 's2')}
+      ${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      ${fld('Data', inp('data', isoDate(), `type="date" max="${isoDate()}"`), 's2')}
+      ${fld('Comentário', txt('comentario', '', 'rows="3" maxlength="1000"'), 's4')}
+      <div class="s4 small muted">Fica marcada como registada por si e entra já como aceite.</div></form>`,
+  buttons: [{ label: 'Cancelar' }, { label: 'Registar', cls: 'primary', onClick: async c => {
+    const f = readForm($('form', c.body));
+    if (!f.paciente_id) throw new Error('Escolha o paciente');
+    await POST('automacoes/avaliacoes', { paciente_id: Number(f.paciente_id), nota: Number(f.nota), origem: f.origem, medico_id: f.medico_id ? Number(f.medico_id) : null, data: f.data || '', comentario: f.comentario || '' });
+    toast('Avaliação registada'); render();
+  } }],
+  onOpen: c => bindPacField($('form', c.body), 'paciente_id', () => $('[name=nota]', c.body).focus()) });
+}
 route('avaliacoes', async view => {
   if (!podeComercial()) { view.innerHTML = '<div class="page-head"><h1>Relatórios</h1></div><div class="empty">As avaliações dos pacientes só estão à vista do administrador e da receção.</div>'; return; }
-  const a = await ultima('avaliacoes', GET('automacoes/avaliacoes'));
-  const linhas = a.linhas.filter(l => AV.pendentes || l.nota != null), pend = a.pedidos - a.respostas, max = Math.max(1, ...a.distribuicao);
+  const admin = App.user.perfil === 'admin';
+  const a = await ultima('avaliacoes', GET('automacoes/avaliacoes?' + new URLSearchParams(Object.entries(AV).filter(([, v]) => v !== '' && v != null))));
+  const max = Math.max(1, ...a.distribuicao), vazio = !a.pedidos && !a.respostas && !AV.de && !AV.ate && !AV.medico_id;
   const nota = l => l.nota == null ? '<span class="muted">Sem resposta</span>' : `<span class="st ${l.nota >= 4 ? 'st-real' : 'st-nec'}"><b class="num">${l.nota}</b> · ${AU_NOTAS[l.nota]}</span>`;
-  view.innerHTML = `<div class="page-head"><h1>Relatórios</h1></div>${secTabs(SEC_REL, '#/avaliacoes')}
-    ${!a.pedidos ? `<div class="empty au-vazio"><p><b>Ainda não saiu nenhum pedido de avaliação.</b></p><p>Depois de cada consulta concluída, a aplicação pode perguntar ao paciente «Como correu?», de 1 a 5. As notas e os comentários aparecem aqui.</p>
-        <p>${a.ligado ? 'O pedido está ligado: o primeiro sai depois da próxima consulta concluída.' : `O pedido está desligado. ${App.user.perfil === 'admin' ? '<a href="#/config/mensagens">Ligar em Configuração › E-mail e SMS</a>' : 'O administrador liga-o em Configuração › E-mail e SMS.'}`}</p></div>`
-    : `<div class="au-resumo"><p class="au-media">${a.respostas ? `Média <b class="num">${num(a.media, 1)}</b> em 5` : 'Ainda sem respostas'}<span class="muted"> · ${pl(a.respostas, 'resposta')} a ${pl(a.pedidos, 'pedido')}${a.ligado ? '' : ' · pedido desligado'}</span></p>
-        ${a.respostas ? `<div class="au-dist" role="img" aria-label="Respostas por nota: ${a.distribuicao.map((n, i) => `${i + 1}: ${n}`).join(', ')}">${[5, 4, 3, 2, 1].map(i => `<div><span class="num">${i}</span><span class="au-barra"><i class="${i >= 4 ? 'bom' : 'mau'}" style="width:${a.distribuicao[i - 1] / max * 100}%"></i></span><span class="num">${a.distribuicao[i - 1]}</span></div>`).join('')}</div>` : ''}
-        ${a.por_medico.length > 1 ? `<p class="small muted" style="margin:0">Por médico: ${a.por_medico.map(m => `${esc(m.nome)} <b class="num">${num(m.media, 1)}</b> (${m.n})`).join(' · ')}</p>` : ''}</div>
-      <div class="row" style="margin:12px 0 6px">${pend ? `<label class="check"><input type="checkbox" id="av-pend" ${AV.pendentes ? 'checked' : ''}> Mostrar também os ${pend} pedidos sem resposta</label>` : ''}<div class="spacer"></div>
-        ${a.google ? '' : `<span class="small muted">Sem ligação do Google configurada: as notas 4 e 5 só recebem o agradecimento.</span>`}</div>
-      <div class="fichas-sm fichas-linhas">${table(linhas, [
+  const estado = l => { const e = AU_ESTADOS[l.estado]; return e ? `<span class="st ${e[1]}"${l.revisto_por ? ` title="${esc(`${e[0]} por ${l.revisto_por}, ${fmtDT(l.revisto_em)}`)}"` : ''}>${e[0]}</span>${l.revisto_por ? `<div class="small muted nowrap">${esc(l.revisto_por)} · <span class="num">${fmtDate(l.revisto_em)}</span></div>` : ''}` : ''; };
+  const acoes = l => !admin || l.nota == null ? '' : `${l.estado === 'aceite' ? '' : `<button class="sm" data-av="${l.id}" data-para="aceite" aria-label="Aceitar a avaliação de ${esc(l.paciente_nome)}">Aceitar</button> `}<details class="mais"><summary class="btn sm" aria-label="Mais opções: avaliação de ${esc(l.paciente_nome)}">Mais ⋯</summary><div class="mais-menu" role="menu">
+      ${l.estado === 'arquivada' ? '' : `<button role="menuitem" data-av="${l.id}" data-para="arquivada">Arquivar</button>`}${l.estado === 'por_rever' ? '' : `<button role="menuitem" data-av="${l.id}" data-para="por_rever">Voltar a «por rever»</button>`}</div></details>`;
+  view.innerHTML = `<div class="page-head"><h1>Relatórios</h1><div class="spacer"></div>${admin ? '<button class="primary" id="av-novo">Registar avaliação</button>' : ''}</div>${secTabs(SEC_REL, '#/avaliacoes')}
+    ${vazio ? `<div class="empty au-vazio"><p><b>Ainda não há avaliações.</b></p><p>Depois de cada consulta concluída, a aplicação pode perguntar ao paciente «Como correu?», de 1 a 5. As notas e os comentários aparecem aqui, todas, para o administrador rever.${admin ? ' As que chegam por telefone, ao balcão ou pelo Google registam-se em «Registar avaliação».' : ''}</p>
+        <p>${a.ligado ? 'O pedido está ligado: o primeiro sai depois da próxima consulta concluída.' : `O pedido está desligado. ${admin ? '<a href="#/config/mensagens">Ligar em Configuração › E-mail e SMS</a>' : 'O administrador liga-o em Configuração › E-mail e SMS.'}`}</p></div>`
+    : `<div class="au-resumo"><div class="au-medias"><p class="au-media">${a.respostas ? `Média <b class="num">${num(a.media, 1)}</b> em 5` : 'Ainda sem respostas'}<span class="muted"> · todas as ${pl(a.respostas, 'resposta')}</span></p>
+          <p class="au-media au-media2">${a.aceites.n ? `Só as aceites <b class="num">${num(a.aceites.media, 1)}</b>` : 'Ainda nenhuma aceite'}<span class="muted">${a.aceites.n ? ` · ${pl(a.aceites.n, 'aceite')}` : ''}${a.por_rever ? ` · <span class="st st-nec">${a.por_rever} por rever</span>` : ''}${a.arquivadas ? ` · ${pl(a.arquivadas, 'arquivada')}` : ''}</span></p></div>
+        ${a.respostas ? `<div class="au-dist" role="img" aria-label="Todas as respostas por nota: ${a.distribuicao.map((n, i) => `${i + 1}: ${n}, das quais ${a.aceites.distribuicao[i]} aceites`).join('; ')}"><div class="au-dist-h small muted"><span></span><span>Todas as respostas, por nota</span><span>aceites</span></div>
+          ${[5, 4, 3, 2, 1].map(i => `<div><span class="num">${i}</span><span class="au-barra"><i class="${i >= 4 ? 'bom' : 'mau'}" style="width:${a.distribuicao[i - 1] / max * 100}%"></i></span><span class="num">${a.distribuicao[i - 1]} <span class="muted">· ${a.aceites.distribuicao[i - 1]}</span></span></div>`).join('')}</div>` : ''}
+        <p class="small muted" style="margin:0">${a.por_medico.length > 1 ? `Por médico (todas): ${a.por_medico.map(m => `${esc(m.nome)} <b class="num">${num(m.media, 1)}</b> (${m.n})`).join(' · ')}. ` : ''}${pl(a.pedidos, 'pedido enviado', 'pedidos enviados')}${a.sem_resposta ? `, ${a.sem_resposta} sem resposta` : ''}${a.ligado ? '' : ' · pedido automático desligado'}${a.google ? '' : ' · sem ligação do Google configurada'}.</p></div>
+      <div class="row au-filtros" role="group" aria-label="Filtrar avaliações">
+        <label class="au-f"><span class="small muted">Estado</span><select id="av-estado" data-avf="estado">${optsArr(AU_FILTRO, AV.estado)}</select></label>
+        <label class="au-f"><span class="small muted">Nota</span><select id="av-nota" data-avf="nota"><option value="">Todas</option>${optsArr([5, 4, 3, 2, 1].map(n => [n, `${n} · ${AU_NOTAS[n]}`]), AV.nota)}</select></label>
+        ${a.medicos.length > 1 || AV.medico_id ? `<label class="au-f"><span class="small muted">Médico</span><select id="av-med" data-avf="medico_id"><option value="">Todos</option>${opts(a.medicos, AV.medico_id)}</select></label>` : ''}
+        <label class="au-f"><span class="small muted">De</span><input id="av-de" data-avf="de" type="date" value="${esc(AV.de)}"></label>
+        <label class="au-f"><span class="small muted">até</span><input id="av-ate" data-avf="ate" type="date" value="${esc(AV.ate)}"></label></div>
+      <div class="fichas-sm fichas-linhas">${table(a.linhas, [
         { h: 'Data', cls: 'nowrap f-meta', f: l => `<span class="num">${fmtDate(l.respondeu_em || l.pedido_em)}</span>` },
         { h: 'Paciente', cls: 'f-quem', f: l => `<a href="#/paciente/${l.paciente_id}">${esc(l.paciente_nome)}</a>` },
-        { h: 'Consulta', cls: 'f-linha f-meta', f: l => `${l.consulta ? `<span class="num">${fmtDate(l.consulta)}</span> · ` : ''}${esc(l.medico_nome || '')}` },
+        { h: 'Consulta', cls: 'f-linha f-meta', f: l => `${l.consulta ? `<span class="num">${fmtDate(l.consulta)}</span> · ` : ''}${esc(l.medico_nome || '')}${l.origem ? `<div class="small muted">Registada por ${esc(l.registado_por || '—')} · ${esc((a.origens[l.origem] || l.origem).toLowerCase())}</div>` : ''}` },
         { h: 'Nota', cls: 'nowrap f-est', f: nota },
         { h: 'Comentário (só para a clínica)', cls: 'f-linha au-com', f: l => esc(l.comentario || '') },
-      ], { empty: 'Ainda ninguém respondeu.', caption: 'Avaliações dos pacientes' })}</div>`}`;
-  const cb = $('#av-pend', view); if (cb) cb.onchange = () => { AV.pendentes = cb.checked; render(); };
+        { h: 'Estado', cls: 'f-meta', f: estado },
+        ...(admin ? [{ h: '', cls: 'right nowrap f-acoes', f: acoes }] : []),
+      ], { empty: 'Nenhuma avaliação com estes filtros.', caption: 'Avaliações dos pacientes' })}</div>
+      ${a.paginas > 1 ? `<nav class="row au-pag" aria-label="Páginas"><button class="sm" data-avp="${a.pagina - 1}" ${a.pagina <= 1 ? 'disabled' : ''}>Anterior</button><span class="small muted">Página <b class="num">${a.pagina}</b> de <span class="num">${a.paginas}</span> · ${a.total} avaliações</span><button class="sm" data-avp="${a.pagina + 1}" ${a.pagina >= a.paginas ? 'disabled' : ''}>Seguinte</button></nav>`
+        : `<p class="small muted" style="margin:8px 0 0">${pl(a.total, 'avaliação', 'avaliações')}${admin ? '' : ' · só o administrador aceita, arquiva ou regista avaliações'}.</p>`}`}`;
+  const novo = $('#av-novo', view); if (novo) novo.onclick = avaliacaoRegistar;
+  $$('[data-avf]', view).forEach(x => x.onchange = () => { AV[x.dataset.avf] = x.value; AV.pagina = 1; render(); });
+  $$('[data-avp]', view).forEach(x => x.onclick = () => { AV.pagina = Number(x.dataset.avp); render(); });
+  $$('[data-av]', view).forEach(x => x.onclick = () => act(async () => { await POST(`automacoes/avaliacoes/${x.dataset.av}`, { estado: x.dataset.para }); render(); }, { aceite: 'Avaliação aceite', arquivada: 'Avaliação arquivada', por_rever: 'Voltou a «por rever»' }[x.dataset.para]));
 });

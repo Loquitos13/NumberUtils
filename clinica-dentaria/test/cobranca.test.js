@@ -581,3 +581,95 @@ test('anular a fatura devolve a consulta a "por cobrar"; a oferta pode ser desfe
   assert.equal(r2.estado, 'cobrada');
   assert.ok(!(await ok('GET', `listagens/ofertas?de=${HOJE}&ate=${HOJE}`)).rows.some(x => x.tratamento_id === ts[0]));
 });
+
+// ---------- valor personalizado ao cobrar, com motivo opcional ----------
+test('ao cobrar pode alterar-se o valor de uma linha (com motivo opcional): entra pelo desconto do ato; documento, conta corrente e ato batem certo', async () => {
+  const { mid, pid, ts } = await consulta({ precos: [50, 30] });
+  const antes = await ok('GET', `consultas/${mid}/cobranca`);
+  assert.deepEqual(antes.linhas.map(l => [l.total, l.maximo, l.ajuste_motivo, l.conv]), [[50, 50, null, null], [30, 30, null, null]]);
+  const r = await ok('POST', `consultas/${mid}/cobrar`, { linhas: [{ tratamento_id: ts[0], valor: 40, motivo: '  Desconto   familiar ' }, { tratamento_id: ts[1] }], pagamentos: [{ mecanismo: 'NU', valor: 70 }] });
+  assert.equal(r.estado, 'cobrada');
+  const doc = r.documentos[0];
+  assert.equal(doc.total, 70);
+  assert.deepEqual(doc.linhas.map(l => [l.preco, l.desconto_pct, l.total]), [[50, 20, 40], [30, 0, 30]]);
+  assert.doesNotMatch(JSON.stringify(doc), /familiar/i, 'o motivo não vai para o documento fiscal');
+  assert.equal(await saldo(pid), 0);
+  const t = await ok('GET', `t/tratamentos/${ts[0]}`);
+  assert.deepEqual([t.preco, t.desconto_pct, t.ajuste_motivo], [50, 20, 'Desconto familiar']);
+  assert.equal((await ok('GET', `pacientes/${pid}/tratamentos`)).find(x => x.id === ts[0]).ajuste_motivo, 'Desconto familiar', 'aparece na lista de tratamentos da ficha');
+  const log = (await ok('GET', 'logs')).find(l => l.acao === 'cobrança: valor alterado');
+  assert.match(log.detalhe, new RegExp(`ato=${ts[0]} .*de 50,00 € para 40,00 €.*motivo=Desconto familiar`)); assert.equal(log.user_nome, 'Administrador'); assert.ok(log.data);
+  // um documento já emitido não se altera
+  const de_novo = await cobrar(mid, { linhas: [{ tratamento_id: ts[0], valor: 10 }], pagamentos: [{ mecanismo: 'NU', valor: 10 }] });
+  assert.equal(de_novo.status, 409); assert.match(de_novo.body.erro, /já está faturado/);
+  assert.equal((await ok('GET', `t/tratamentos/${ts[0]}`)).desconto_pct, 20);
+});
+
+test('valor personalizado: negativo, zero, acima do preço ou sem número → 400 com mensagem clara, e nada fica gravado', async () => {
+  const { mid, ts } = await consulta({ precos: [50] });
+  const tenta = async (valor, quem) => cobrar(mid, { linhas: [{ tratamento_id: ts[0], valor, motivo: 'x' }], pagamentos: [] }, quem);
+  for (const [valor, re] of [[-5, /não pode ser negativo/], [0, /Oferta/], [50.01, /não pode passar o preço do ato \(50,00 €\)/], ['abc', /Valor a cobrar inválido/], [1e9, /não pode passar o preço/]]) {
+    const r = await tenta(valor);
+    assert.equal(r.status, 400, `${valor}: ${JSON.stringify(r.body)}`); assert.match(r.body.erro, re);
+  }
+  const t = await ok('GET', `t/tratamentos/${ts[0]}`);
+  assert.deepEqual([t.desconto_pct || 0, t.ajuste_motivo, t.documento_id], [0, null, null]);
+  assert.equal((await ok('GET', `consultas/${mid}/cobranca`)).total, 50);
+});
+
+test('valor personalizado: valores que não dão percentagem redonda, IVA a 23 %, serviço proposto pela marcação e o médico no seu paciente', async () => {
+  const a = await consulta({ precos: [50] });
+  const ra = await ok('POST', `consultas/${a.mid}/cobrar`, { linhas: [{ tratamento_id: a.ts[0], valor: 33.33 }], pagamentos: [{ mecanismo: 'MB', valor: 33.33 }] });
+  assert.equal(ra.documentos[0].total, 33.33); assert.equal(await saldo(a.pid), 0);
+  assert.equal((await ok('GET', `t/tratamentos/${a.ts[0]}`)).ajuste_motivo, null, 'o motivo é opcional');
+  // ato com IVA: o valor escrito é o que o paciente paga, com IVA
+  const b = await consulta({});
+  const tb = (await ok('POST', 't/tratamentos', { paciente_id: b.pid, medico_id: MED, servico_id: SV23, descricao: 'Branqueamento', preco: 100, iva: 23, estado: 'realizado', data: HOJE, marcacao_id: b.mid })).id;
+  assert.equal((await ok('GET', `consultas/${b.mid}/cobranca`)).linhas[0].maximo, 123);
+  const rb = await ok('POST', `consultas/${b.mid}/cobrar`, { linhas: [{ tratamento_id: tb, valor: 100, motivo: 'Acerto' }], pagamentos: [{ mecanismo: 'NU', valor: 100 }] });
+  assert.equal(rb.documentos[0].total, 100); assert.equal(rb.documentos[0].linhas[0].preco, 100); assert.equal(await saldo(b.pid), 0);
+  // consulta sem atos: o serviço da marcação passa a ato, já com o valor personalizado
+  const c = await consulta({ servico_id: SV });
+  const rc = await ok('POST', `consultas/${c.mid}/cobrar`, { linhas: [{ servico_id: SV, valor: 30, motivo: 'Cortesia de 1.ª consulta' }], pagamentos: [{ mecanismo: 'NU', valor: 30 }] });
+  assert.equal(rc.documentos[0].total, 30);
+  const [tc] = await ok('GET', `pacientes/${c.pid}/tratamentos`);
+  assert.deepEqual([tc.preco, tc.desconto_pct, tc.ajuste_motivo], [40, 25, 'Cortesia de 1.ª consulta']);
+  // quem pode cobrar pode ajustar: o médico, na consulta do seu paciente
+  const d = await consulta({ precos: [60] });
+  const rd = await api('POST', `consultas/${d.mid}/cobrar`, { linhas: [{ tratamento_id: d.ts[0], valor: 45, motivo: 'Colega' }], pagamentos: [{ mecanismo: 'NU', valor: 45 }] }, 'medA');
+  assert.equal(rd.status, 200, JSON.stringify(rd.body)); assert.equal(rd.body.documentos[0].total, 45);
+  assert.equal((await ok('GET', 'logs')).find(l => l.acao === 'cobrança: valor alterado' && l.detalhe.includes(`ato=${d.ts[0]} `)).user_nome, 'medA');
+  // só o motivo, sem mexer no valor: fica no ato
+  const e = await consulta({ precos: [20] });
+  await ok('POST', `consultas/${e.mid}/cobrar`, { linhas: [{ tratamento_id: e.ts[0], valor: 20, motivo: 'Preço combinado ao telefone' }], pagamentos: [{ mecanismo: 'NU', valor: 20 }] });
+  const te = await ok('GET', `t/tratamentos/${e.ts[0]}`);
+  assert.deepEqual([te.desconto_pct || 0, te.ajuste_motivo], [0, 'Preço combinado ao telefone']);
+});
+
+test('valor personalizado com entidade: desconto da entidade respeitado; convenção com repartição → a janela recebe a parte do paciente para o atalho', async () => {
+  const ent = (await ok('POST', 't/entidades', { nome: 'Seguro Ajuste', desconto_pct: 10, ativo: 1 })).id;
+  const a = await consulta({ precos: [50], entidade_id: ent });
+  assert.deepEqual((await ok('GET', `consultas/${a.mid}/cobranca`)).linhas.map(l => [l.total, l.maximo]), [[45, 50]]);
+  const cheio = await cobrar(a.mid, { linhas: [{ tratamento_id: a.ts[0], valor: 50 }], pagamentos: [] });
+  assert.equal(cheio.status, 400); assert.match(cheio.body.erro, /desconto de Seguro Ajuste/);
+  const ra = await ok('POST', `consultas/${a.mid}/cobrar`, { linhas: [{ tratamento_id: a.ts[0], valor: 30 }], pagamentos: [{ mecanismo: 'NU', valor: 30 }] });
+  assert.equal(ra.documentos[0].total, 30); assert.equal(ra.documentos[0].linhas[0].desconto_pct, 40);
+  // ato de convenção: 50 € no total, 35 € da entidade, 15 € do paciente
+  const b = await consulta({ precos: [50] });
+  D.run("UPDATE tratamentos SET conv_entidade_id=?, parte_entidade=35, parte_paciente=15, conv_estado='por_faturar' WHERE id=?", ent, b.ts[0]);
+  const vb = await ok('GET', `consultas/${b.mid}/cobranca`);
+  assert.deepEqual(vb.linhas[0].conv, { paciente: 15, entidade: 35, nome: 'Seguro Ajuste' });
+  assert.equal(vb.total, 50, 'o atalho não é automático: por omissão cobra-se o valor do ato');
+  const rb = await ok('POST', `consultas/${b.mid}/cobrar`, { linhas: [{ tratamento_id: b.ts[0], valor: 15, motivo: 'Parte do paciente — Seguro Ajuste' }], pagamentos: [{ mecanismo: 'NU', valor: 15 }] });
+  assert.equal(rb.documentos[0].total, 15); assert.equal(await saldo(b.pid), 0);
+  const tb = await ok('GET', `t/tratamentos/${b.ts[0]}`);
+  assert.deepEqual([tb.parte_entidade, tb.parte_paciente, tb.conv_estado, tb.ajuste_motivo], [35, 15, 'por_faturar', 'Parte do paciente — Seguro Ajuste']);
+  // anulada a fatura, o ato volta a "por cobrar" com o valor e o motivo que tinha; pode repor-se o preço inteiro
+  await ok('POST', `documentos/${rb.documentos[0].id}/anular`, { motivo: 'engano' });
+  const vb2 = await ok('GET', `consultas/${b.mid}/cobranca`);
+  assert.deepEqual([vb2.linhas[0].total, vb2.linhas[0].maximo, vb2.linhas[0].ajuste_motivo], [15, 50, 'Parte do paciente — Seguro Ajuste']);
+  const rb2 = await ok('POST', `consultas/${b.mid}/cobrar`, { linhas: [{ tratamento_id: b.ts[0], valor: 50, motivo: '' }], pagamentos: [{ mecanismo: 'NU', valor: 50 }] });
+  assert.equal(rb2.documentos[0].total, 50);
+  const tb2 = await ok('GET', `t/tratamentos/${b.ts[0]}`);
+  assert.deepEqual([tb2.desconto_pct, tb2.ajuste_motivo], [0, null]);
+});

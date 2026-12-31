@@ -500,6 +500,13 @@ const MIGRACOES = [
   ...['categoria_clinica TEXT', 'modelo_nota_id INTEGER'].map(c => 'ALTER TABLE servicos ADD COLUMN ' + c),
   ...['dados_clinicos TEXT', 'fase INTEGER', 'alternativa TEXT'].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
   'ALTER TABLE perio_exames ADD COLUMN criado_por INTEGER',
+  // valor personalizado ao cobrar (cobranca.js): o motivo, opcional, fica no ato; o valor entra pelo desconto do ato
+  'ALTER TABLE tratamentos ADD COLUMN ajuste_motivo TEXT',
+  // avaliações revistas pelo administrador (estado: NULL = por rever, 'aceite', 'arquivada') e avaliações registadas à mão (origem + quem registou; sem consulta)
+  ...['estado TEXT', 'revisto_por INTEGER', 'revisto_em TEXT', 'origem TEXT', 'registado_por INTEGER'].map(c => 'ALTER TABLE avaliacoes ADD COLUMN ' + c),
+  'ALTER TABLE avaliacoes ALTER COLUMN marcacao_id DROP NOT NULL',
+  // «Quero esta vaga» passa a ser um pedido que a receção valida: pedido_estado NULL (só convidado), 'pendente', 'aceite', 'recusado', 'fechado' (a vaga foi para outra pessoa)
+  ...['pedido_estado TEXT', 'pedido_em TEXT', 'pedido_ordem INTEGER', 'decidido_por INTEGER', 'decidido_em TEXT', 'recusa_motivo TEXT'].map(c => 'ALTER TABLE vaga_convites ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],

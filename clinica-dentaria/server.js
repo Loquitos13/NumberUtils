@@ -1697,6 +1697,7 @@ async function api(req, res, url) {
         ambito,
         hoje: agendaPara(user, marc),
         pedidos_desmarcacao: listagem('pedidos-desmarcacao', new URLSearchParams(), user).rows.map(r => ({ id: r.id, paciente_nome: r.paciente_nome, telemovel: r.telemovel, inicio: r.inicio, motivo: r.desmarcar_motivo })),
+        vagas_por_validar: ['admin', 'rececao'].includes(user.perfil) ? AUTO.vagaPedidos() : [], // pedidos de vaga da lista de espera (automacoes.js)
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
