@@ -2054,6 +2054,114 @@ async function main() {
       await fecharModais();
       return `${n} modelos`;
     });
+    // ---------- telemóvel: barra inferior, folha «Mais», janelas em folha, fichas e filtros (ronda 7) ----------
+    {
+      const barraDe = pg => pg.evaluate(() => { const b = document.querySelector('#nav-movel'), s = document.querySelector('#side'), vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+        return { barra: vis(b), lateral: vis(s), itens: [...b.children].map(e => { const r = e.getBoundingClientRect(); return { r: e.dataset.r || e.id, t: e.querySelector('.nm-rot').textContent, w: r.width, h: r.height, fundo: r.bottom, atual: e.getAttribute('aria-current') }; }), vh: innerHeight,
+          sobra: Math.max(document.documentElement.scrollWidth - innerWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth) }; });
+      const DEST = { admin: ['inicio', 'agenda', 'pacientes', 'comercial'], rececao: ['inicio', 'agenda', 'pacientes', 'comercial'], ana: ['inicio', 'agenda', 'pacientes', 'proteses'] };
+      await check('Telemóvel: a 390 e 360 px há barra inferior (4 destinos do perfil + «Mais», alvos ≥ 44 px, item atual assinalado) e não há menu lateral; no computador é ao contrário', async () => {
+        await fecharModais(); const det = [];
+        for (const login of ['admin', 'rececao', 'ana']) {
+          const s = login === 'admin' ? { pg: page, nav, c: null } : await sessao(login);
+          try {
+            for (const [w, h] of [[390, 844], [360, 740]]) {
+              await s.pg.setViewportSize({ width: w, height: h }); await s.nav('#/agenda'); await s.nav('#/inicio');
+              const b = await barraDe(s.pg);
+              assert.ok(b.barra, `${login} ${w}: sem barra inferior`); assert.ok(!b.lateral, `${login} ${w}: o menu lateral continua à vista`);
+              assert.deepEqual(b.itens.map(i => i.r), [...DEST[login], 'nm-mais'], `${login} ${w}: destinos da barra`);
+              for (const i of b.itens) { assert.ok(i.w >= 44 && i.h >= 44, `${login} ${w}: «${i.t}» tem ${Math.round(i.w)}×${Math.round(i.h)} px`); assert.ok(i.fundo <= b.vh + 1, `${login} ${w}: «${i.t}» sai do ecrã`); }
+              assert.deepEqual(b.itens.filter(i => i.atual === 'page').map(i => i.r), ['inicio'], `${login} ${w}: item atual`);
+              assert.ok(b.sobra <= 0, `${login} ${w}: deslize horizontal`);
+            }
+            await s.pg.setViewportSize({ width: 1366, height: 768 }); await s.nav('#/inicio');
+            const d = await barraDe(s.pg); assert.ok(!d.barra, `${login} 1366: a barra inferior aparece no computador`); assert.ok(d.lateral, `${login} 1366: sem menu lateral`);
+            det.push(`${login}: ${DEST[login].join(', ')}`);
+          } finally { if (s.c) await s.c.close(); }
+        }
+        return det.join(' · ');
+      });
+      await check('Telemóvel: «Mais» abre a folha com o resto do menu pela ordem do menu lateral, prende o foco, fecha com Esc e ao tocar fora, navega e fica assinalado', async () => {
+        await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/inicio');
+        const lateral = await page.evaluate(() => [...document.querySelectorAll('#nav > a')].map(a => a.dataset.r));
+        assert.equal(await page.locator('#nm-folha').isHidden(), true, 'a folha começa fechada');
+        await page.click('#nm-mais'); await page.waitForSelector('#nm-folha .nm-painel');
+        await page.evaluate(() => Promise.all(document.querySelector('#nm-folha .nm-painel').getAnimations().map(a => a.finished))); // a folha sobe 24 px ao abrir: mede-se parada
+        const f = await page.evaluate(() => ({ itens: [...document.querySelectorAll('#nm-folha .nm-lista > a')].map(a => a.dataset.r), sep: document.querySelectorAll('#nm-folha .nm-sep').length, exp: document.querySelector('#nm-mais').getAttribute('aria-expanded'),
+          modal: document.querySelector('#nm-folha .nm-painel').getAttribute('aria-modal'), dentro: !!document.activeElement.closest('#nm-folha'), baixos: [...document.querySelectorAll('#nm-folha a, #nm-folha button')].filter(e => e.getBoundingClientRect().height < 44).length,
+          conta: [...document.querySelectorAll('#nm-folha .nm-conta button')].map(b => b.textContent.trim()), fundo: document.querySelector('#nm-folha .nm-painel').getBoundingClientRect().bottom <= innerHeight + 1 }));
+        assert.deepEqual(f.itens, lateral.filter(r => !['inicio', 'agenda', 'pacientes', 'comercial'].includes(r)), 'o resto do menu, pela mesma ordem');
+        assert.equal(f.sep, 1, 'o separador antes de Configuração'); assert.equal(f.exp, 'true'); assert.equal(f.modal, 'true'); assert.ok(f.dentro, 'o foco não entrou na folha'); assert.equal(f.baixos, 0, 'alvos da folha com menos de 44 px');
+        assert.deepEqual(f.conta, ['Novo paciente', 'Alterar palavra-passe', 'Sair']); assert.ok(f.fundo, 'a folha sai do ecrã');
+        for (let i = 0; i < 14; i++) { await page.keyboard.press(i % 5 === 4 ? 'Shift+Tab' : 'Tab'); assert.ok(await page.evaluate(() => !!document.activeElement.closest('#nm-folha')), `o foco saiu da folha ao ${i + 1}.º Tab`); }
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#nm-folha').isHidden(), true, 'Esc não fechou'); assert.equal(await page.evaluate(() => document.activeElement.id), 'nm-mais', 'o foco não voltou ao botão');
+        assert.equal(await page.getAttribute('#nm-mais', 'aria-expanded'), 'false');
+        await page.click('#nm-mais'); await page.waitForSelector('#nm-folha .nm-painel'); await page.mouse.click(195, 40);
+        assert.equal(await page.locator('#nm-folha').isHidden(), true, 'tocar fora não fechou');
+        await page.click('#nm-mais'); await page.click('#nm-folha .nm-lista a[data-r="stocks"]'); await idle();
+        assert.equal(await page.evaluate(() => location.hash), '#/stocks'); assert.equal(await page.locator('#nm-folha').isHidden(), true, 'a folha ficou aberta depois de navegar');
+        assert.ok(await page.evaluate(() => document.querySelector('#nm-mais').classList.contains('active') && !document.querySelector('#nav-movel [aria-current]')), '«Mais» não ficou assinalado');
+        await page.click('#nm-mais'); assert.equal(await page.getAttribute('#nm-folha .nm-lista a[data-r="stocks"]', 'aria-current'), 'page');
+        // Novo paciente saiu da barra de topo no telemóvel: abre-se daqui
+        await page.click('#nm-folha [data-nm="btn-new-pac"]'); await page.waitForSelector(`${modalTopo} input[name=nome]`);
+        assert.equal(await page.locator('#nm-folha').isHidden(), true); await fecharModais();
+        await page.click('#nav-movel a[data-r="agenda"]'); await idle(); assert.match(await page.evaluate(() => location.hash), /^#\/agenda/);
+        assert.equal(await page.getAttribute('#nav-movel a[data-r="agenda"]', 'aria-current'), 'page');
+        await page.setViewportSize({ width: 1366, height: 768 });
+        return `${f.itens.length} destinos em «Mais»`;
+      });
+      await check('Telemóvel: nenhum ecrã nem separador da ficha desliza para o lado a 390 e 360 px', async () => {
+        await fecharModais(); const maus = []; const rotas = [...ROTAS, '#/tarefas', '#/mensagens', '#/avaliacoes', '#/cheques', '#/stocks/movimentos', '#/stocks/produtos', '#/config/servicos', '#/config/utilizadores', '#/config/mensagens', ...FICHA_TABS.map(t => '#/paciente/1/' + t)];
+        for (const [w, h] of [[390, 844], [360, 740]]) {
+          await page.setViewportSize({ width: w, height: h });
+          for (const r of rotas) {
+            await nav(r); await page.evaluate(() => new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f)))); // as fichas das tabelas largas marcam-se no quadro seguinte
+            const m = await page.evaluate(() => { const mn = document.querySelector('#main'), vw = innerWidth; const fora = [...document.querySelectorAll('#view *')].find(e => { const q = e.getBoundingClientRect(); return q.width > 0 && q.right > vw + 1 && !e.closest('.cal, .odonto, .tbl-wrap, .tabs, .subnav, .cfg-nav, .mais-menu, .sr-only, [hidden]') && getComputedStyle(e).visibility !== 'hidden' && !['auto', 'scroll', 'hidden'].some(v => { for (let p = e.parentElement; p && p.id !== 'main'; p = p.parentElement) if (getComputedStyle(p).overflowX === v) return true; return false; }); });
+              return { sobra: Math.max(document.documentElement.scrollWidth - vw, mn.scrollWidth - mn.clientWidth), fora: fora ? fora.tagName.toLowerCase() + '.' + String(fora.className).slice(0, 30) : '', barra: document.querySelector('#nav-movel').getBoundingClientRect().bottom <= innerHeight + 1 }; });
+            if (m.sobra > 0 || m.fora || !m.barra) maus.push(`${w} ${r}: +${m.sobra}px ${m.fora}${m.barra ? '' : ' barra fora do ecrã'}`);
+          }
+        }
+        await page.setViewportSize({ width: 1366, height: 768 });
+        assert.deepEqual(maus.slice(0, 6), [], `${maus.length} ecrãs com deslize horizontal`);
+        return `${rotas.length} ecrãs × 2 larguras`;
+      });
+      await check('Telemóvel: a janela é uma folha de ecrã inteiro com título e botões presos; a tabela larga vira fichas com o título da coluna; os filtros recolhem num botão; no computador nada disto muda', async () => {
+        await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/faturacao'); await page.waitForSelector('#fx-body table.t.nm-fichas');
+        const t = await page.evaluate(() => { const tb = document.querySelector('#fx-body table.t'), tr = tb.tBodies[0].rows[0], cx = tb.parentElement, f = document.querySelector('.nm-filtros'), b = document.querySelector('.nm-filtros-b');
+          return { cabe: cx.scrollWidth <= cx.clientWidth + 1, rot: [...tr.cells].map(td => td.dataset.rot || (td.classList.contains('nm-tit') ? '*' : '')), cab: tb.tHead.getBoundingClientRect().width <= 2, filtrosEscondidos: !f.getClientRects().length, botao: b.getBoundingClientRect().height, exp: b.getAttribute('aria-expanded'), txt: b.textContent }; });
+        assert.ok(t.cabe, 'a lista de documentos desliza para o lado'); assert.ok(t.rot.includes('*') && t.rot.includes('Total') && t.rot.includes('Data'), `células sem título: ${t.rot}`); assert.ok(t.cab, 'o cabeçalho da tabela continua a ocupar espaço');
+        assert.ok(t.filtrosEscondidos, 'os filtros não recolheram'); assert.ok(t.botao >= 40, 'botão Filtros baixo'); assert.equal(t.exp, 'false'); assert.match(t.txt, /^Filtros\d\d\/\d\d/, 'o botão diz o período escolhido');
+        await page.click('.nm-filtros-b'); assert.ok(await page.locator('#fx-de').isVisible() && await page.locator('#fx-tipo').isVisible(), 'os filtros não abriram'); assert.equal(await page.getAttribute('.nm-filtros-b', 'aria-expanded'), 'true');
+        await page.selectOption('#fx-tipo', { index: 1 }); await idle(); assert.ok(await page.locator('#fx-body').count(), 'filtrar partiu o ecrã');
+        await page.click('#fx-new'); await page.waitForSelector(`${modalTopo} .modal`); await page.click(`${modalTopo} [data-add]`).catch(() => {}); await page.evaluate(() => new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f))));
+        const m = await page.evaluate(() => { const md = [...document.querySelectorAll('.modal-bg')].pop(), mo = md.querySelector('.modal'), r = mo.getBoundingClientRect(), h = mo.querySelector('header').getBoundingClientRect(), f = mo.querySelector('footer').getBoundingClientRect(); md.scrollTop = 400;
+          const h2 = mo.querySelector('header').getBoundingClientRect(), f2 = mo.querySelector('footer').getBoundingClientRect(), le = mo.querySelector('table.t');
+          return { larg: r.width, alt: r.height, vw: innerWidth, vh: innerHeight, cab: h.top, rod: f.bottom, cab2: h2.top, rod2: f2.bottom, linhas: le ? le.parentElement.scrollWidth - le.parentElement.clientWidth : 0, desc: le ? [...le.querySelectorAll('input[name=descricao]')].every(i => i.getBoundingClientRect().width > 200) : true,
+            peq: [...mo.querySelectorAll('button, select, input:not([type=checkbox]):not([type=hidden])')].filter(e => e.getClientRects().length && e.getBoundingClientRect().height < 40).length, zoom: [...mo.querySelectorAll('input:not([type=checkbox]):not([type=hidden]), select, textarea')].filter(e => parseFloat(getComputedStyle(e).fontSize) < 16).length }; });
+        assert.equal(m.larg, m.vw, 'a janela não ocupa a largura toda'); assert.ok(m.alt >= m.vh, 'a janela não ocupa a altura toda');
+        assert.ok(m.cab <= 1 && m.cab2 <= 1, 'o título não fica preso ao topo'); assert.ok(Math.abs(m.rod - m.vh) <= 1 && Math.abs(m.rod2 - m.vh) <= 1, `os botões não ficam presos ao fundo (${m.rod} e ${m.rod2} de ${m.vh})`);
+        assert.ok(m.linhas <= 1, 'as linhas do documento deslizam para o lado'); assert.ok(m.desc, 'a descrição da linha fica espremida'); assert.equal(m.peq, 0, 'campos ou botões com menos de 40 px'); assert.equal(m.zoom, 0, 'campos com letra abaixo de 16 px (o iOS amplia a página)');
+        await fecharModais();
+        // computador: a mesma lista é uma tabela, os filtros estão à vista e a janela é uma caixa
+        await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/agenda'); await nav('#/faturacao'); await page.waitForSelector('#fx-body table.t');
+        const d = await page.evaluate(() => ({ tabela: getComputedStyle(document.querySelector('#fx-body table.t')).display, filtros: !!document.querySelector('#fx-de').getClientRects().length, botao: [...document.querySelectorAll('.nm-filtros-b, .nm-dica')].some(e => e.getClientRects().length) }));
+        assert.equal(d.tabela, 'table'); assert.ok(d.filtros, 'filtros escondidos no computador'); assert.ok(!d.botao, 'botão Filtros ou aviso de deslize visível no computador');
+        await page.click('#fx-new'); await page.waitForSelector(`${modalTopo} .modal`);
+        assert.ok(await page.evaluate(() => { const r = [...document.querySelectorAll('.modal-bg')].pop().querySelector('.modal').getBoundingClientRect(); return r.width < innerWidth - 100 && r.top > 10; }), 'no computador a janela deixou de ser uma caixa');
+        await fecharModais();
+        return 'Faturação e Emitir documento a 390 px; tabela e caixa a 1366 px';
+      });
+      await check('Comercial › Hoje: os motivos têm tons diferentes (alerta, por fazer, à espera, rotina) e nenhum é só cinzento quando pede ação', async () => {
+        await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/comercial'); await page.waitForSelector('.cm-lista .badge');
+        const tons = await page.evaluate(() => { const o = {}; for (const b of document.querySelectorAll('.cm-card .cm-lista .badge')) { const k = b.textContent.replace(/ ·.*$/, '').replace(/\d+ dias?/, 'N dias').trim(); (o[k] = o[k] || new Set()).add(getComputedStyle(b).color + '|' + getComputedStyle(b, '::before').backgroundColor); } return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, [...v]])); });
+        const cor = k => { const e = Object.entries(tons).find(([n]) => n.startsWith(k)); assert.ok(e, `não há «${k}» na lista de hoje: ${Object.keys(tons)}`); assert.equal(e[1].length, 1, `«${k}» aparece com tons diferentes`); return e[1][0]; };
+        const desm = cor('Pediu para desmarcar'), novo = cor('Novo contacto'), rev = cor('Revisão em atraso'), orc = cor('Orçamento sem resposta');
+        assert.equal(new Set([desm, novo, rev, orc]).size, 4, `tons repetidos: ${JSON.stringify({ desm, novo, rev, orc })}`);
+        const vermelho = 'rgb(184, 32, 45)'; assert.ok(desm.endsWith(vermelho), 'pediu para desmarcar sem ponto vermelho'); assert.ok(novo.endsWith(vermelho), 'novo contacto sem ponto vermelho (pede ação)');
+        return Object.keys(tons).length + ' motivos, ' + new Set(Object.values(tons).flat()).size + ' tons';
+      });
+    }
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });
       assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/perio');

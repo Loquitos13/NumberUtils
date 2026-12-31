@@ -89,7 +89,7 @@
   // ---------- tabelas largas em fichas + filtros recolhidos (só em ecrã estreito) ----------
   // A tabela que não cabe passa a uma ficha por linha: o CSS mostra cada célula com o título da coluna (data-rot) à frente.
   const TITULAR = /^(paciente|cliente|nome|produto|artigo|contacto|entidade|descrição|designação|campanha|fornecedor|utilizador|tratamento|serviço|destinatário|para)$/i;
-  const FORA = '.fichas-sm, .perio, .od-wrap, .cal, .modal .tbl-wrap.fixa, #print-area';
+  const FORA = '.fichas-sm, #cm-res, .perio, .od-wrap, .cal, #print-area'; // já têm a sua própria disposição estreita
   function emFichas(t) {
     if (t.closest(FORA) || !t.tHead || !t.tHead.rows[0] || !t.tBodies[0] || !t.tBodies[0].rows.length) return;
     const caixa = t.parentElement, ths = [...t.tHead.rows[0].cells], modal = !!t.closest('.modal');

@@ -1442,6 +1442,19 @@ select.cm-e-perdido { border-left-color: #c4c9d2; }
   #view details > summary:not(.btn), .modal details > summary:not(.btn) { min-height: 40px; align-content: center; }
   table.perio input.perio-num { font-size: 16px; } /* sem ampliação do iOS ao tocar numa casa do periodontograma */
 }
+@media (max-width: 700px) {
+  /* ficha do paciente: cabeçalho mais baixo (ocupava meio ecrã antes dos separadores) */
+  .ficha-head { gap: 6px 12px; margin-bottom: 10px; } .ficha-id { gap: 10px; }
+  .ficha-id .avatar { width: 40px; height: 48px; font-size: 1rem; }
+  .ficha-quem h1 { font-size: 1.55rem; margin-bottom: 3px; }
+  .ficha-medicos { font-size: .92rem; }
+}
+/* toque: o realce de «passar o rato» ficava preso depois de tocar */
+@media (hover: none) {
+  .cal .slot:not(.closed):not(.past):hover, .mais-menu > button:hover, .mais-menu > a:hover, .rc-topo-b:hover, a.rc-topo-b:hover, .cm-seg label:hover input:not(:checked) + span { background: transparent; }
+  button.cm-btn:hover { background: transparent; border-color: #c4c9d2; } button.danger:hover { background: transparent; border-color: #e3b5b9; }
+  .mais-menu > button:active, .mais-menu > a:active { background: var(--hover); }
+}
 /* aviso por cima de uma grelha que desliza para o lado (só existe em ecrã estreito: é o nav-movel.js que o põe) */
 .nm-dica { display: none; }
 @media (max-width: 700px) {
