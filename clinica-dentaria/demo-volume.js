@@ -14,7 +14,7 @@ const INTERESSES = ['Implante unitário', 'Aparelho fixo', 'Alinhadores invisív
   'Coroa partida', 'Extração do siso', 'Prótese sobre implantes', 'Segunda opinião', 'Goteira para bruxismo'];
 const ORIG = ['Google', 'Instagram', 'Recomendação de paciente', 'Site', 'Facebook', 'Telefone', 'Presencial'];
 
-module.exports = function semearDemoVolume({ run, all, inserir, data, dia, rnd, int, de, SV, EST, P, G, pool, novas, sms, rececao, amanha, hm, p2, feriados, semAcentos }) {
+module.exports = function semearDemoVolume({ run, all, inserir, data, dia, rnd, int, de, SV, EST, P, G, pool, novas, sms, rececao, amanha, hm, p2, feriados, semAcentos, noDia, choque, DIAS }) {
   const resumo = t => crypto.createHash('sha256').update(t).digest('hex');
   const users = Object.fromEntries(all('SELECT id, login FROM users').map(u => [u.login, u.id]));
   const adultos = G.filter(p => !p.menor && !p.inativo), menores = G.filter(p => p.menor);
@@ -192,11 +192,51 @@ module.exports = function semearDemoVolume({ run, all, inserir, data, dia, rnd, 
       const v = util(m.d - 1), outros = adultos.filter(p => p.tel && p.id !== m.p.id && p.g % 9 === k).slice(0, 2), quem = k === 2 ? outros : [pool.find(p => p.id === m.p.id), ...outros];
       for (const p of quem) {
         conv.push([idsV[k], p.id, resumo(`demo-vaga-${k}-${p.id}`), `${data(v)}T09:${p2(20 + k * 7)}`]);
-        sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${m.iso.split('-').reverse().join('/')} às ${hm(m.t)}. Fica com ela quem responder primeiro: https://clinica.example/r/v…`, `${data(v)} 09:${p2(20 + k * 7)}:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
+        sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${m.iso.split('-').reverse().join('/')} às ${hm(m.t)}. Se a quiser, peça-a aqui (a clínica confirma por ordem de pedido): https://clinica.example/r/v…`, `${data(v)} 09:${p2(20 + k * 7)}:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
       }
     });
-    inserir('vaga_convites', ['aviso_id', 'paciente_id', 'token', 'enviado_em'], conv, false);
+    inserir('vaga_convites', ['aviso_id', 'paciente_id', 'token', 'enviado_em', 'pedido_estado', 'pedido_em', 'pedido_ordem', 'decidido_por', 'decidido_em'], conv.map(([aviso, pid, tk, em], i) => {
+      const k = idsV.indexOf(aviso), ganhou = k < 2 && pid === ocupadas[k].p.id, pediu = k < 2 && (ganhou || i % 2 === 0), h = em.slice(0, 11);
+      // quem ficou com a vaga pediu primeiro e a receção aceitou; os outros pedidos fecharam-se com ela
+      return [aviso, pid, tk, em, pediu ? (ganhou ? 'aceite' : 'fechado') : null, pediu ? `${h}${ganhou ? '09:48' : '10:31'}` : null, pediu ? (ganhou ? 1 : 2) : null, pediu ? rececao : null, pediu ? `${h}10:${p2(40 + k)}` : null];
+    }), false);
   }
+
+  // ---------- vagas dos próximos dias com pedidos por validar: uma com fila de três, uma com um pedido e outra com um pedido e uma recusa ----------
+  // (a seguir à vaga de amanhã, que é a primeira da lista; a consulta só passa a existir quando a receção aceitar)
+  {
+    const livres = [];
+    for (let n = amanha + 1; n <= amanha + 9 && livres.length < 3; n++) {
+      if (dia(n).getDay() === 0 || feriados.has(data(n))) continue;
+      const med = [2, 1, 4][livres.length];
+      if (!DIAS[med].includes(dia(n).getDay())) continue;
+      const [de0, ate0] = dia(n).getDay() === 6 ? [600, 720] : [[870, 1020], [600, 720], [930, 1050]][livres.length];
+      for (let t = de0; t <= ate0; t += 15) if (!choque(`m${med}|${data(n)}`, t, t + 30)) { livres.push({ med, n, t }); break; }
+    }
+    if (livres.length) {
+      const idsF = inserir('vaga_avisos', ['medico_id', 'inicio', 'fim', 'criado_por', 'criado_em'], livres.map((v, k) => [v.med, `${data(v.n)}T${hm(v.t)}`, `${data(v.n)}T${hm(v.t + 30)}`, rececao, `${data(-1 + (k > 0))}T${k ? '08:5' + k : '17:20'}`]));
+      // [pedido_estado, minutos depois do aviso, motivo da recusa] por pessoa avisada
+      const FILAS = [[['pendente', 14], ['pendente', 37], ['pendente', 95], [null]], [['pendente', 22], [null], [null]], [['recusado', 9, 'Precisa de uma consulta de uma hora: esta vaga é de 30 minutos.'], ['pendente', 41], [null]]];
+      const conv = [];
+      livres.forEach((v, k) => {
+        const quando = `${data(-1 + (k > 0))}T${k ? '08:5' + k : '17:20'}`, [h0, m0] = quando.slice(11).split(':').map(Number);
+        const quem = adultos.filter(p => p.tel && p.g % 7 === k + 2 && !noDia.get(data(v.n))?.has(p.id)).slice(0, FILAS[k].length);
+        let ordem = 0;
+        quem.forEach((p, i) => {
+          const [est, min, motivo] = FILAS[k][i], t = h0 * 60 + m0 + (min || 0), em = est ? `${quando.slice(0, 11)}${hm(t)}` : null;
+          conv.push([idsF[k], p.id, resumo(`demo-vaga-f${k}-${p.id}`), quando, est, em, est ? ++ordem : null, est === 'recusado' ? rececao : null, est === 'recusado' ? `${quando.slice(0, 11)}${hm(t + 25)}` : null, motivo || null]);
+          sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${data(v.n).split('-').reverse().join('/')} às ${hm(v.t)}. Se a quiser, peça-a aqui (a clínica confirma por ordem de pedido): https://clinica.example/r/v…`, `${quando.replace('T', ' ')}:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
+        });
+      });
+      inserir('vaga_convites', ['aviso_id', 'paciente_id', 'token', 'enviado_em', 'pedido_estado', 'pedido_em', 'pedido_ordem', 'decidido_por', 'decidido_em', 'recusa_motivo'], conv, false);
+    }
+  }
+
+  // ---------- valor alterado ao cobrar: alguns atos ficaram com outro valor e, quase sempre, com o motivo escrito ----------
+  const AJUSTE = ['Paciente antigo', 'Acordo com a Dra. Anacleta', 'Segundo ato na mesma consulta', 'Familiar de colaborador', 'Compensação pelo atraso', 'Arredondamento', '', 'Campanha de regresso às aulas'];
+  const ajustados = all("SELECT id FROM tratamentos WHERE estado='realizado' AND paciente_id > 45 AND paciente_id % 3 <> 0 AND cheque_id IS NULL AND oferta_motivo IS NULL AND COALESCE(desconto_pct, 0) = 0 AND preco >= 30 AND data < ? ORDER BY data DESC, id", data(0))
+    .filter((_, k) => k % 17 === 6).slice(0, 34);
+  if (ajustados.length) run(`UPDATE tratamentos t SET desconto_pct = v.p, ajuste_motivo = NULLIF(v.m, '') FROM (VALUES ${ajustados.map((t, k) => `(${Number(t.id)}, ${[10, 20, 15, 50, 25, 5, 10, 30][k % 8]}, '${AJUSTE[k % AJUSTE.length]}')`).join(',')}) v(id, p, m) WHERE t.id = v.id`);
 
   // ---------- pedidos de desmarcação: mais três pessoas responderam «não posso ir» à mensagem ----------
   const pedidos = novas.filter(m => m.d > amanha && m.d <= amanha + 9 && [EST.Marcada, EST['A Confirmar']].includes(m.estado) && m.p.tel && m.p.gerado && m.id % 4 === 1).slice(0, 3);

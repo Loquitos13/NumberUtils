@@ -477,7 +477,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
       inserir('lista_espera', ['paciente_id', 'medico_id', 'servico_id', 'preferencia', 'notas', 'criado_em'], quem.map((p, i) => [p.id, vaga.med, SV.C001.id, i ? (vaga.t < 780 ? 'Manhãs' : 'Tardes') : null, i ? null : 'Pode vir em qualquer dia, com um dia de aviso', `${data(-4 + i)} 11:${p2(15 + i * 20)}:00`]), false);
       const [aviso] = inserir('vaga_avisos', ['medico_id', 'inicio', 'fim', 'criado_por', 'criado_em'], [[vaga.med, `${data(amanha)}T${hm(vaga.t)}`, `${data(amanha)}T${hm(vaga.t + 30)}`, rececao, `${data(0)}T09:12`]]);
       inserir('vaga_convites', ['aviso_id', 'paciente_id', 'token', 'enviado_em'], quem.map(p => [aviso, p.id, resumo('demo-vaga-' + p.id), `${data(0)}T09:12`]), false);
-      for (const p of quem) sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${data(amanha).split('-').reverse().join('/')} às ${hm(vaga.t)}. Fica com ela quem responder primeiro: https://clinica.example/r/v…`, `${data(0)} 09:12:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
+      for (const p of quem) sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${data(amanha).split('-').reverse().join('/')} às ${hm(vaga.t)}. Se a quiser, peça-a aqui (a clínica confirma por ordem de pedido): https://clinica.example/r/v…`, `${data(0)} 09:12:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
     }
   }
   require('./demo-volume')({ run, all, inserir, data, dia, rnd, int, de, SV, EST, P, G, pool, novas, sms, rececao, amanha, hm, p2, feriados, semAcentos, noDia, choque, DIAS, GAB }); // orçamentos, próteses, stocks, funil, campanhas, cheques, registos…
@@ -526,4 +526,13 @@ module.exports = function semearDemoAlargado({ run, all }) {
   // ronda 5: uma das pessoas avisadas da vaga já a pediu (Início › Vagas por validar) e o administrador já aceitou algumas avaliações
   run("UPDATE vaga_convites SET pedido_estado='pendente', pedido_ordem=1, pedido_em=? WHERE id=(SELECT MIN(id) FROM vaga_convites)", `${data(0)}T09:40`);
   run("UPDATE avaliacoes SET estado='aceite', revisto_por=1, revisto_em=? WHERE nota IS NOT NULL AND id % 3 <> 0", `${data(0)}T08:50`);
+  // … foi revendo ao longo das semanas (as mais antigas não foram todas revistas hoje), arquivou algumas (as que não quer contar na média)
+  // e registou à mão as que chegaram por telefone, ao balcão e pelo Google
+  run("UPDATE avaliacoes SET revisto_em = substr(respondeu_em, 1, 10) || 'T18:' || lpad((id * 7 % 60)::text, 2, '0') WHERE estado='aceite' AND substr(respondeu_em, 1, 10) < ?", data(-2));
+  run("UPDATE avaliacoes SET estado='arquivada', revisto_por=1, revisto_em = substr(respondeu_em, 1, 10) || 'T18:30' WHERE nota IS NOT NULL AND id % 9 = 4 AND substr(respondeu_em, 1, 10) < ?", data(-1));
+  const aMao = pool.filter(p => p.gerado && !p.menor && p.id % 11 === 3).slice(0, 7);
+  inserir('avaliacoes', ['paciente_id', 'medico_id', 'token', 'pedido_em', 'respondeu_em', 'nota', 'comentario', 'estado', 'revisto_por', 'revisto_em', 'origem', 'registado_por'], [
+    [5, 'google', 'Equipa muito atenciosa, recomendo a toda a gente.', -3], [5, 'telefone', 'Ligou a agradecer: a prótese ficou perfeita.', -6], [4, 'presencial', 'Disse ao balcão que gostou, só achou a sala de espera fria.', -9],
+    [5, 'google', 'Clínica moderna e pontual.', -15], [2, 'telefone', 'Queixou-se de ter esperado pela chamada de confirmação.', -22], [5, 'presencial', null, -31], [4, 'outro', 'Deixou um cartão de agradecimento à Dra. Anacleta.', -44],
+  ].slice(0, aMao.length).map(([nota, origem, txt, n], k) => { const q = `${data(n)}T${p2(10 + k)}:${p2(k * 9 % 60)}`; return [aMao[k].id, 1 + k % 5, require('node:crypto').createHash('sha256').update('demo-avaliacao-mao-' + k).digest('hex'), q, q, nota, txt, 'aceite', 1, q, origem, 1]; }), false);
 };

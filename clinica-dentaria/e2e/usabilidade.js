@@ -1602,8 +1602,10 @@ async function main() {
     await check('Vagas por validar: o pedido aparece no Início; aceitar cria a marcação Confirmada e o cartão desaparece; 390 px', async () => {
       await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/inicio'); await page.waitForSelector('#in-vagas');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
-      assert.match(await page.locator('#in-vagas h3').innerText(), /^Vagas por validar\s+1$/);
-      const [v] = await page.evaluate(() => GET('automacoes/vagas/pedidos'));
+      const todas = await page.evaluate(() => GET('automacoes/vagas/pedidos')), [v] = todas;
+      assert.ok(todas.length >= 3 && todas.some(x => x.pedidos.length >= 3), 'a demonstração traz várias vagas por validar, uma delas com fila');
+      assert.equal(v.pedidos.length, 1, 'a primeira (a de amanhã) tem um só pedido');
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${todas.length}$`));
       const antes = await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10));
       assert.equal(antes.some(m => m.inicio === v.inicio && m.medico_id === v.medico_id && m.estado_categoria !== 'INATIVAS'), false, 'pedir não marcou nada');
       await page.click('#in-vagas [data-vaga-validar]'); await page.waitForSelector(`${modalTopo} .au-fila`);
@@ -1614,7 +1616,9 @@ async function main() {
       assert.ok((await toasts()).some(t => /^Consulta marcada para /.test(t.t) && !t.err), 'confirmação');
       const marc = (await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10))).filter(m => m.inicio === v.inicio && m.medico_id === v.medico_id);
       assert.deepEqual(marc.map(m => [m.paciente_id, m.estado_nome]), [[v.pedidos[0].paciente_id, 'Confirmada']]);
-      assert.equal(await page.locator('#in-vagas').count(), 0, 'sem pedidos, o cartão não aparece');
+      // a vaga aceite sai do cartão; as outras continuam por validar
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${todas.length - 1}$`));
+      assert.deepEqual((await page.evaluate(() => GET('automacoes/vagas/pedidos'))).map(x => x.aviso_id), todas.slice(1).map(x => x.aviso_id));
       await page.setViewportSize({ width: 1366, height: 768 });
       return `${v.pedidos[0].nome} → ${v.inicio.replace('T', ' ')}`;
     });
