@@ -83,7 +83,11 @@ before(async () => {
   await ok('POST', 't/tratamentos', { paciente_id: P2, medico_id: MB, descricao: 'Exodontia', estado: 'realizado', data: HOJE, preco: 50 });
   // uma oferta de P2 (relatório de ofertas)
   D.run("INSERT INTO tratamentos (paciente_id, medico_id, descricao, estado, data, preco, oferta_motivo, oferta_em) VALUES (?,?,'Destartarização','realizado',?,30,'cortesia',?)", P2, MB, HOJE, HOJE + ' 10:00');
-  for (const k of ['condicao', 'nota', 'anexo', 'cheque']) await novo[k](P2);
+  for (const k of ['condicao', 'nota', 'anexo', 'cheque', 'autorizacao']) await novo[k](P2);
+  // receção: uma tarefa da equipa sobre P2 e P2 na sala de espera do Dr. Beta (hoje)
+  await ok('POST', 'rececao/tarefas', { texto: 'Ligar ao paciente', paciente_id: P2 }, 'rececao');
+  const espera = (await ok('POST', 'marcacoes', { paciente_id: P2, medico_id: MB, inicio: `${HOJE}T08:00`, fim: `${HOJE}T08:15`, forcar: true, sem_aviso: 1 })).id;
+  await ok('PUT', `marcacoes/${espera}`, { estado_id: est('Presente'), forcar: true });
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -91,6 +95,7 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 let nCheque = 0;
 const novo = {
   marcacao: async p => { const [i, f] = proxHorario(); return (await ok('POST', 'marcacoes', { paciente_id: p, medico_id: p === P1 ? MA : MB, inicio: i, fim: f, forcar: true, sem_aviso: 1 })).id; },
+  presente: async p => { const id = await novo.marcacao(p); await ok('PUT', `marcacoes/${id}`, { estado_id: D.get("SELECT id FROM estados WHERE nome='Presente'").id, forcar: true }); return id; },
   tratamento: async p => (await ok('POST', 't/tratamentos', { paciente_id: p, descricao: 'Restauração', estado: 'planeado', preco: 10 })).id,
   condicao: async p => (await ok('POST', 't/dentes_condicoes', { paciente_id: p, dente: '11', condicao: 'carie' })).id,
   protese: async p => (await ok('POST', 't/proteses', { paciente_id: p, descricao: 'Coroa' })).id,
@@ -98,11 +103,17 @@ const novo = {
   nota: async p => (await ok('POST', 'notas', { paciente_id: p, texto: 'nota' })).id,
   perio: async p => (await ok('POST', `pacientes/${p}/perio`, { data: '2026-01-01', dados: {} })).id,
   anexo: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.pdf`, { ck: ck.admin, corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
+  imagem: async p => { const r = await pedido('POST', `pacientes/${p}/anexos?nome=a.png&categoria=RX`, { ck: ck.admin, corpo: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), tipo: 'application/octet-stream' }); assert.equal(r.status, 200, r.texto); return r.json.id; },
   orcamento: async p => (await ok('POST', 'orcamentos', { paciente_id: p, linhas: [{ descricao: 'Coroa', preco: 300, iva_id: ISE }] })).id,
   documento: async p => (await ok('POST', 'documentos', { tipo: 'FR', paciente_id: p, linhas: [{ descricao: 'Consulta', preco: 10, iva_id: ISE }] })).id,
   cheque: async p => (await ok('POST', 'cheques', { paciente_id: p, numero: 'T' + (++nCheque) + '-' + p, validade: DIA(60) })).id,
+  // documento para assinar (por assinar): um por paciente e modelo; pedir outro substitui o anterior
+  consent: async p => (await ok('POST', 'consentimentos', { paciente_id: p, modelo_id: await modeloImagem() })).id,
+  autorizacao: async p => (await ok('POST', 'autorizacoes', { paciente_id: p, descricao: 'Coroa', entidade_id: D.get('SELECT id FROM entidades ORDER BY id LIMIT 1').id })).id,
   sms: async p => Number(D.run("INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado) VALUES (?, '910000000', 'x', agora(), 'preparado')", p).lastInsertRowid),
 };
+let MOD_IMG;
+const modeloImagem = async () => MOD_IMG ??= (await ok('GET', 'consentimentos/modelos')).modelos.find(m => m.tipo === 'imagem').id;
 const PDF = { corpo: Buffer.from('%PDF-1.4 teste'), tipo: 'application/octet-stream' };
 
 // ---------- todas as rotas que expõem ou alteram dados de um paciente ----------
@@ -112,6 +123,13 @@ const ROTAS = [
   p => ['PUT', `pacientes/${p}/anamnese-extra`, {}],
   p => ['GET', `pacientes/${p}/portal`], p => ['GET', `pacientes/${p}/foto`], // Área do paciente na ficha (estado da conta, dependentes) e a fotografia
   p => ['POST', `pacientes/${p}/perio`, { data: '2026-02-01', dados: {} }],
+  // registo clínico: plano (fases e alternativas), implantes, imagens, dados do ato e miniaturas
+  ...['plano', 'implantes', 'imagens'].map(s => p => ['GET', `pacientes/${p}/${s}`]),
+  p => ['POST', `pacientes/${p}/plano/aceitar`, { alternativa: 'A' }], p => ['POST', `pacientes/${p}/plano/repor`, {}], // P1: 409 (sem alternativas), nunca 403
+  async p => ['PUT', `clinico/atos/${await novo.tratamento(p)}`, { fase: 1 }],
+  async p => ['GET', `clinico/atos/${await novo.tratamento(p)}/implante`], // P1: 404 (não é um implante)
+  async p => ['PUT', `clinico/imagens/${await novo.imagem(p)}/miniatura`, { data: 'data:image/jpeg;base64,/9j/4AAQ' }],
+  async p => ['GET', `clinico/imagens/${await novo.imagem(p)}/miniatura`], // P1: 404 (sem miniatura)
   p => ['POST', `pacientes/${p}/anexos?nome=x.pdf`, PDF.corpo, { tipo: PDF.tipo }],
   p => ['PUT', `anamnese/${p}`, { alergias: 'nenhuma' }],
   // cobrança da consulta
@@ -125,6 +143,13 @@ const ROTAS = [
   p => ['POST', `pacientes/${p}/adiantamento`, { valor: 10, pagamentos: [{ mecanismo: 'NU', valor: 10 }] }],
   async p => ['GET', `perio/${await novo.perio(p)}`],
   async p => ['PUT', `perio/${await novo.perio(p)}`, { notas: 'x' }],
+  // receção: lista de saída e "a sair" de uma consulta, tarefas com paciente (rececao.js)
+  async p => ['GET', `rececao/saida/${await novo.marcacao(p)}`],
+  async p => ['POST', `rececao/saida/${await novo.marcacao(p)}/dispensar`, { linha: 'nota' }],
+  async p => ['POST', `rececao/marcacoes/${await novo.presente(p)}/sair`, {}],
+  p => ['POST', 'rececao/tarefas', { texto: 'Ligar ao paciente', paciente_id: p }],
+  async p => ['POST', 'rececao/tarefas', { texto: 'Rever a consulta', marcacao_id: await novo.marcacao(p) }],
+  p => ['GET', `rececao/tarefas?paciente_id=${p}`],
   p => ['POST', 'notas', { paciente_id: p, texto: 'nota do médico' }],
   async p => ['GET', `marcacoes/${await novo.marcacao(p)}`],
   async p => ['PUT', `marcacoes/${await novo.marcacao(p)}`, { notas: 'x' }],
@@ -151,6 +176,16 @@ const ROTAS = [
   async p => ['POST', 'sms/preparar', { modelo_id: MODELO, marcacao_ids: [await novo.marcacao(p)] }],
   async p => ['POST', 'sms/marcar-enviado', { ids: [await novo.sms(p)] }],
   async p => ['GET', `anexos/${await novo.anexo(p)}/ficheiro`],
+  // documentos para assinar: pedir, ver, imprimir, assinar, recusar, validar e retirar (anular é só do administrador: test/consentimentos.test.js)
+  async p => ['POST', 'consentimentos', { paciente_id: p, modelo_id: await modeloImagem() }],
+  async p => ['POST', 'consentimentos', { paciente_id: P1, orcamento_id: await novo.orcamento(p) }], // orçamento de outro paciente num pedido do paciente visível
+  async p => ['GET', `consentimentos/${await novo.consent(p)}/html`],
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/assinar`, { nome: 'Paciente' }], // P1: 400 (falta a assinatura), nunca 403
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/recusar`, { motivo: 'x' }],
+  async p => ['POST', `consentimentos/${await novo.consent(p)}/validar`, {}],
+  async p => ['DELETE', `consentimentos/${await novo.consent(p)}`],
+  p => ['GET', `consentimentos?paciente_id=${p}`],
+  async p => ['GET', `consentimentos/${await novo.consent(p)}`], // fica um por assinar para cada paciente: é o que a lista «consentimentos» mostra
   // CRUD genérico: todas as tabelas com paciente_id (e a própria ficha)
   p => ['GET', `t/pacientes/${p}`],
   p => ['PUT', `t/pacientes/${p}`, { notas: 'x' }],
@@ -168,6 +203,12 @@ const ROTAS = [
   async p => ['POST', 'notas', { paciente_id: P1, texto: 'x', marcacao_id: await novo.marcacao(p) }],
   // agregado familiar: ligar uma ficha nova à família de outro paciente
   p => ['POST', 't/pacientes', { data_nasc: '1980-05-20', nome: 'Familiar', agregado_id: p }],
+  // convenções e autorizações (frente ENTIDADES): o preço convencionado do paciente e os pedidos de autorização dele
+  p => ['GET', `convencoes/preco?paciente_id=${p}`], p => ['GET', `autorizacoes?paciente_id=${p}`],
+  p => ['POST', 'autorizacoes', { paciente_id: p, descricao: 'Implante', entidade_id: D.get('SELECT id FROM entidades ORDER BY id LIMIT 1').id }],
+  async p => ['GET', `autorizacoes/${await novo.autorizacao(p)}`],
+  async p => ['PUT', `autorizacoes/${await novo.autorizacao(p)}`, { estado: 'pedida' }],
+  async p => ['POST', `autorizacoes/${await novo.autorizacao(p)}/anular`, { motivo: 'teste' }],
 ];
 
 async function executar(rota, p, quem) {
@@ -205,8 +246,8 @@ test('a mensagem de 403 é a combinada com o dono', async () => {
 });
 
 // ---------- listas e pesquisas: o médico não vê P2 por nenhuma via ----------
-const LISTAS = ['pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
-  'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar',
+const LISTAS = ['autorizacoes', 'autorizacoes?estado=todas', 'consentimentos', 'pacientes', 'pacientes?q=Paciente', 'pacientes?ativos=0', 't/pacientes', 't/pacientes?nome=Paciente%20Segredo', 't/tratamentos', 't/dentes_condicoes', 't/notas_clinicas', 't/proteses', 't/lista_espera', 't/anexos',
+  'orcamentos', 'documentos', 'cheques', 'proteses', 'espera', 'devedores', 'revisoes', 'aniversarios', 'sms/historico', 'dashboard', 'cobranca/pendentes', 'listagens/por-cobrar', 'rececao/tarefas', 'rececao/resumo',
   ...['agenda', 'confirmar', 'remarcacoes', 'faltas', 'espera', 'caixa', 'comissoes', 'pendentes', 'producao', 'orcamentos', 'movimentos', 'ofertas'].map(t => `listagens/${t}?de=${DIA(-300)}&ate=${HOJE}`)];
 test(`listas (${LISTAS.length}): o médico A só vê P1; receção vê P2`, async () => {
   const falhas = [];
@@ -236,8 +277,8 @@ test('o médico só vê as suas consultas na agenda; uma consulta sua com um pac
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
-  'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
-  'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */];
+  'stocks', 'qualidade', 'encomendas' /* sem dados de pacientes */, 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
+  'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */, 'automacoes' /* idem */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));
@@ -257,6 +298,21 @@ test('router: cada rota da API está classificada (com ou sem dados de pacientes
 test('comercial: o médico e o assistente não entram (nem veem nomes de pacientes que não são seus)', async () => {
   for (const quem of ['medA', 'medB', 'assistente']) for (const url of ['comercial/hoje', 'comercial/contactos', 'comercial/campanhas', `comercial/historico?paciente_id=${P1}`, 'comercial/indicadores'])
     assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
+});
+
+test('automações (lista de espera, avaliações, chamadas de retorno): o médico e o assistente não entram', async () => {
+  for (const quem of ['medA', 'medB', 'assistente']) for (const url of ['automacoes', 'automacoes/vagas?de=2031-01-01', 'automacoes/vaga?medico_id=1&inicio=2031-01-01T10:00&fim=2031-01-01T10:30', 'automacoes/avaliacoes', 'automacoes/retorno/ensaio'])
+    assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
+  assert.equal((await pedido('POST', 'automacoes/vaga', { ck: ck.medA, corpo: { medico_id: MA, inicio: '2031-06-02T10:00', fim: '2031-06-02T10:30' } })).status, 403);
+  assert.equal((await pedido('GET', 'automacoes/avaliacoes', { ck: ck.rececao })).status, 200);
+  // validar pedidos de vaga: só receção e administrador; aceitar e registar avaliações: só o administrador
+  for (const quem of ['medA', 'medB', 'assistente']) {
+    assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck[quem] })).status, 403, quem);
+    for (const url of ['automacoes/vaga-aceitar/1', 'automacoes/vaga-recusar/1', 'automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck[quem], corpo: {} })).status, 403, `${quem} ${url}`);
+    assert.deepEqual((await pedido('GET', 'dashboard', { ck: ck[quem] })).json.vagas_por_validar, [], `${quem}: o Início não mostra pedidos de vaga`);
+  }
+  assert.equal((await pedido('GET', 'automacoes/vagas/pedidos', { ck: ck.rececao })).status, 200);
+  for (const url of ['automacoes/avaliacoes', 'automacoes/avaliacoes/1']) assert.equal((await pedido('POST', url, { ck: ck.rececao, corpo: { estado: 'aceite' } })).status, 403, `receção ${url}`);
 });
 
 // ---------- atribuir / retirar ----------
@@ -410,6 +466,12 @@ test('agenda e painel do médico: marcações de pacientes não atribuídos sem 
 });
 
 // ---------- migração ----------
+test('tratamento com mais de 20 caracteres em "dente" é recusado ao gravar e não parte o Início', async () => {
+  const r = await pedido('POST', 't/tratamentos', { ck: ck.admin, corpo: { paciente_id: P1, descricao: 'Branqueamento', estado: 'realizado', data: HOJE, preco: 10, dente: '11,12,13,14,15,16,17,18' } });
+  assert.equal(r.status, 400, r.texto);
+  assert.equal((await pedido('GET', 'dashboard', { ck: ck.admin })).status, 200);
+});
+
 test('migração: base antiga fica com as atribuições semeadas; reabrir não duplica nem repõe as retiradas', () => {
   const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-migr-'));
   const corre = js => execFileSync(process.execPath, ['-e', `const D = require(${JSON.stringify(path.join(__dirname, '..', 'db.js'))}); ${js}`],

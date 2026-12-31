@@ -149,5 +149,5 @@ test('só o administrador elimina ficheiros; a receção pode editar os dados', 
 });
 
 test('a lista de categorias vem do servidor', async () => {
-  assert.deepEqual((await ok('GET', 'lookups')).anexo_categorias, ['RX', 'Foto intraoral', 'Consentimento', 'Relatório', 'Outro']);
+  assert.deepEqual((await ok('GET', 'lookups')).anexo_categorias, ['RX', 'RX panorâmica', 'Foto intraoral', 'Antes', 'Depois', 'Consentimento', 'Relatório', 'Outro']);
 });

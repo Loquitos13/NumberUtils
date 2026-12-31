@@ -37,7 +37,7 @@ function diasUteis(de, ate, feriados = new Set()) {
 
 // atos com o serviço, o desconto da entidade do paciente e o documento ativo (anulados e formação não contam)
 const SQL_T = `SELECT t.*, s.nome sv_nome, s.preco sv_preco, s.iva sv_iva, s.iva_id sv_iva_id, md.nome medico_nome, p.nome paciente_nome, e.desconto_pct ent_desc,
-  e.id ent_id, e.comparticipacao_pct ent_comp,
+  e.id ent_id, e.comparticipacao_pct ent_comp, (SELECT ce.nome FROM entidades ce WHERE ce.id=t.conv_entidade_id) conv_nome,
   d.id doc_id, d.numero doc_numero, d.tipo doc_tipo, d.total doc_total,
   COALESCE((SELECT SUM(valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0) doc_pago,
   COALESCE((SELECT SUM(total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) doc_nc
@@ -65,7 +65,43 @@ function linhaDe(t) {
   return { ...linhaRepartida({ descricao: t.descricao || t.sv_nome, dente: t.dente, servico_id: t.servico_id, tratamento_id: t.id, qtd: 1,
     preco: t.preco > 0 ? t.preco : t.sv_preco || 0, iva: doServico ? t.sv_iva : t.iva, iva_id: doServico ? t.sv_iva_id : t.iva_id },
   t.desconto_pct > 0 ? t.desconto_pct : t.ent_desc || 0, t.ent_comp),
-  oferta_motivo: t.oferta_motivo || null, oferta_chave: o?.chave || null, oferta_texto: o?.texto || null, data: t.data };
+  oferta_motivo: t.oferta_motivo || null, oferta_chave: o?.chave || null, oferta_texto: o?.texto || null, data: t.data, ajuste_motivo: t.ajuste_motivo || null,
+  // ato de convenção com repartição (convencoes.js): o que cabe a cada parte, para a janela oferecer "cobrar só a parte do paciente"
+  conv: t.conv_entidade_id && t.parte_paciente != null ? { paciente: t.parte_paciente, entidade: t.parte_entidade || 0, nome: t.conv_nome } : null };
+}
+// ---------- valor personalizado ao cobrar ----------
+// Quem cobra pode escrever o valor final de uma linha ({ valor, motivo? } no pedido), entre 0 e o preço do ato. O valor entra pelo mecanismo de
+// sempre, o desconto do ato (tratamentos.desconto_pct): documento, conta corrente e estatísticas fazem as contas como já faziam. O motivo é
+// opcional, fica no ato (ajuste_motivo) e no registo de auditoria, e não vai para o documento fiscal.
+const baseDe = l => ({ descricao: l.descricao, dente: l.dente, servico_id: l.servico_id, tratamento_id: l.tratamento_id, qtd: 1, preco: l.preco, iva: l.iva, iva_id: l.iva_id });
+const maximoDe = (l, comp) => linhaRepartida(baseDe(l), 0, comp).total; // o preço do ato sem desconto nenhum (com comparticipação, a parte do paciente)
+function ajustar(l, ped, pac) {
+  const motivo = ped.motivo == null ? undefined : String(ped.motivo).replace(/\s+/g, ' ').trim().slice(0, 120) || null;
+  if (ped.valor == null || ped.valor === '') return motivo === undefined ? l : { ...l, ajuste: { motivo } };
+  const n = typeof ped.valor === 'string' ? Number(ped.valor.replace(',', '.')) : ped.valor;
+  if (typeof n !== 'number' || !Number.isFinite(n)) throw erro(400, `Valor a cobrar inválido em "${l.descricao}": escreva um número, por exemplo 35,00`);
+  const v = r2(n), comp = pac.entidade_comparticipacao;
+  if (v < 0) throw erro(400, `O valor a cobrar em "${l.descricao}" não pode ser negativo.`);
+  if (v === l.total) return motivo === undefined ? l : { ...l, ajuste: { motivo } };
+  if (v === 0) throw erro(400, `Para não cobrar nada por "${l.descricao}", marque o ato como Oferta (com o motivo).`);
+  const max = maximoDe(l, comp);
+  if (v > max) throw erro(400, `O valor a cobrar em "${l.descricao}" não pode passar o preço do ato (${dec(max)} €). Para cobrar mais, altere o preço do ato na ficha do paciente.`);
+  // a percentagem com 2 casas quando dá o valor ao cêntimo; senão a exata
+  const exata = (1 - v / max) * 100;
+  let nl, pct;
+  for (pct of [Math.round(exata * 100) / 100, exata]) { nl = linhaRepartida(baseDe(l), pct, comp); if (nl.total === v) break; }
+  if (nl.total !== v) throw erro(400, `Não há desconto que dê exatamente ${dec(v)} € em "${l.descricao}": o valor possível mais próximo é ${dec(nl.total)} €.`);
+  // sem desconto no ato, a conta volta a usar o da entidade do paciente: o preço inteiro pede que se tire esse desconto na ficha
+  if (!(pct > 0) && pac.entidade_desconto > 0) throw erro(400, `"${l.descricao}" tem o desconto de ${pac.entidade_nome} (${String(pac.entidade_desconto).replace('.', ',')} %): para cobrar o preço inteiro, retire a entidade ou altere o ato na ficha do paciente.`);
+  return { ...l, ...nl, ajuste: { de: l.total, para: v, pct: Math.max(0, pct), motivo: motivo === undefined ? null : motivo } };
+}
+// grava o valor personalizado no ato e regista quem, de quanto para quanto e porquê (os documentos de formação não mexem nos atos)
+function gravarAjuste(l, user) {
+  const a = l.ajuste;
+  if (!a || !l.tratamento_id || user.formacao) return;
+  if (a.para == null) { run('UPDATE tratamentos SET ajuste_motivo=? WHERE id=?', a.motivo, l.tratamento_id); return; }
+  run('UPDATE tratamentos SET desconto_pct=?, ajuste_motivo=? WHERE id=?', a.pct, a.motivo, l.tratamento_id);
+  D.log(user.id, 'cobrança: valor alterado', `ato=${l.tratamento_id} "${l.descricao}" de ${dec(a.de)} € para ${dec(a.para)} €${a.motivo ? ` motivo=${a.motivo}` : ''}`.slice(0, 300));
 }
 // consulta sem atos: o serviço da marcação ao preço de tabela
 function proposta(servicoId, pid) {
@@ -239,6 +275,7 @@ function ver(alvo) {
   // por cobrar nesta consulta (as ofertas ainda sem documento aparecem marcadas: podem ser desfeitas)
   let linhas = nesta.filter(t => !t.doc_id && !t.cheque_id).map(linhaDe);
   if (!nesta.length && !m.sem_cobranca && m.servico_id) linhas = [proposta(m.servico_id, m.paciente_id)].filter(Boolean);
+  const comMaximo = l => ({ ...l, maximo: maximoDe(l, paciente.entidade_comparticipacao) }); // até onde o valor da linha pode ser alterado ao cobrar
   const pagas = linhas.filter(l => !l.oferta_motivo);
   const total = r2(pagas.reduce((a, l) => a + l.total, 0));
   const adiantamentos = saldosAdiantamento(m.paciente_id); // por abater: [{ numero, iva, saldo }]
@@ -246,11 +283,11 @@ function ver(alvo) {
   const docs = new Map();
   for (const t of nesta) if (t.doc_id) docs.set(t.doc_id, { id: t.doc_id, numero: t.doc_numero, tipo: t.doc_tipo, total: t.doc_total, em_divida: emDivida(t) });
   const cfg = D.getConfig();
-  return { marcacao: m, paciente, estado: estadoDe(m, nesta), n_atos: nesta.length, linhas, total, abate, a_pagar: r2(total - abate),
+  return { marcacao: m, paciente, estado: estadoDe(m, nesta), n_atos: nesta.length, linhas: linhas.map(comMaximo), total, abate, a_pagar: r2(total - abate),
     comparticipacao: r2(pagas.reduce((a, l) => a + (l.comparticipacao || 0), 0)), // parte da entidade (a faturar-lhe depois): não entra no total do paciente
     adiantamentos,
     // atos do paciente feitos noutras alturas e ainda por faturar: a janela deixa juntá-los
-    outros: feitos.filter(t => !nesta.includes(t) && porCobrar(t)).map(linhaDe),
+    outros: feitos.filter(t => !nesta.includes(t) && porCobrar(t)).map(linhaDe).map(comMaximo),
     // cheques-dentista que o paciente pode usar hoje: a janela oferece "Cheque-dentista" a quem paga
     cheques: get('SELECT 1 FROM cheques_dentista WHERE paciente_id=? LIMIT 1', m.paciente_id) ? CHEQUE.ativosDe(m.paciente_id).map(({ id, numero, valor, validade, estado, n_feitos }) => ({ id, numero, valor, validade, estado, n_feitos })) : [],
     documentos: [...docs.values()], sem_cobranca: m.sem_cobranca || null, oferta_modo: cfg.oferta_modo || 'registo' };
@@ -272,7 +309,7 @@ function concluir(mid, user) {
   return m.cobranca.estado;
 }
 
-// POST /api/consultas/:id/cobrar e /api/pacientes/:id/cobrar?data= { linhas?: [{ tratamento_id | servico_id, oferta_motivo?, oferta_texto? }], nif?,
+// POST /api/consultas/:id/cobrar e /api/pacientes/:id/cobrar?data= { linhas?: [{ tratamento_id | servico_id, oferta_motivo?, oferta_texto?, valor?, motivo? }], nif?,
 //   pagamentos?: [{ mecanismo | metodo, valor }], parcial?, sem_cobranca? } — sem `linhas`: tudo o que está por cobrar na consulta (ou o serviço
 //   da marcação, se não houver atos). Devolve { estado, documentos }.
 function cobrar(alvo, b, user) {
@@ -315,6 +352,7 @@ function cobrar(alvo, b, user) {
         if (!user.formacao) l.tratamento_id = Number(run(`INSERT INTO tratamentos (paciente_id, medico_id, servico_id, descricao, estado, data, preco, desconto_pct, iva, iva_id, marcacao_id)
           VALUES (?,?,?,?,'realizado',?,?,?,?,?,?)`, pid, m.medico_id, l.servico_id, l.descricao, dataAto, l.preco, c.paciente.entidade_desconto || 0, l.iva, l.iva_id, mid).lastInsertRowid);
       } else throw erro(400, 'Linha inválida: indique o ato');
+      if (!oferta) { l = ajustar(l, ped, c.paciente); gravarAjuste(l, user); } // valor personalizado: entra pelo desconto do ato, antes de emitir
       return { ...l, oferta_motivo: oferta };
     });
     const cfg = D.getConfig();

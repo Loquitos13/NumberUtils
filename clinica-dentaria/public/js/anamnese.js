@@ -6,7 +6,7 @@ function alertasHtml(p) {
   const a = p.anamnese || {};
   const alertas = [a.alergias && `Alergias: ${a.alergias}`, a.anticoagulantes && 'Anticoagulantes', a.cardiaco && 'Doença cardíaca', a.diabetes && 'Diabetes',
     a.hipertensao && 'Hipertensão', a.gravidez && 'Gravidez', a.hepatite && 'Hepatite', ...p.alertas_extra].filter(Boolean);
-  return alertas.length ? `<div class="alert danger" style="margin:10px 0 0">${alertas.map(esc).join(' · ')}</div>` : '';
+  return alertas.length ? `<div class="alert danger">${alertas.map(esc).join(' · ')}</div>` : '';
 }
 
 // desenha as perguntas ativas em el e devolve a função que grava as respostas

@@ -9,6 +9,8 @@ const cobMeios = () => { const m = meiosPagamento(), a = COB_ATALHOS.filter(n =>
 // valor do botão "Cobrar": o que o paciente vai pagar depois de abatido o adiantamento, quando o servidor o manda (a_pagar); senão, o valor dos atos
 const cobValor = c => c.a_pagar ?? c.valor;
 const COB_MOTIVOS = [['promocao', 'Promoção'], ['cortesia', 'Cortesia'], ['garantia', 'Garantia'], ['outro', 'Outro']];
+// sugestões para o motivo (opcional) de um valor alterado ao cobrar; escreve-se outro à vontade
+const COB_AJUSTES = ['Desconto familiar', 'Cortesia', 'Acerto de convenção', 'Preço combinado', 'Colaborador da clínica'];
 
 // estado da cobrança de uma marcação (vem do servidor em m.cobranca): chip, texto e ação "Cobrar"
 const cobrancaTxt = m => COB_ESTADOS[m.cobranca?.estado]?.[0].toLowerCase() || '';
@@ -49,6 +51,8 @@ function cobErro(campo, msg) {
 const cobImprimir = id => imprimirDoc(`documentos/${id}/html`).catch(e => toast(e.message, true));
 
 // alvo: o id da marcação, ou { paciente_id, data } para os atos registados na ficha fora de uma marcação (mesma janela, mesmas regras)
+// ato de convenção com repartição: a parte do paciente, se for menos do que a linha custa hoje (atalho «Cobrar só a parte do paciente»)
+const convAtalho = l => l.conv && l.conv.paciente > 0 && l.conv.paciente < l.total - 0.004 ? l.conv : null;
 async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
   const mid = typeof alvo === 'object' ? null : alvo;
   const url = acao => mid ? `consultas/${mid}/${acao}` : `pacientes/${alvo.paciente_id}/${acao}?data=${encodeURIComponent(alvo.data)}`;
@@ -60,27 +64,39 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     return;
   }
   const p = c.paciente;
-  for (const l of [...c.linhas, ...c.outros]) { l._of = !!l.oferta_motivo; l._mot = l.oferta_chave || 'cortesia'; l._txt = l.oferta_texto || ''; }
+  // _v: valor escrito por quem cobra (null = o do ato); _m: motivo, opcional; _aj: a linha «Alterar valor» está aberta
+  for (const l of [...c.linhas, ...c.outros]) { l._of = !!l.oferta_motivo; l._mot = l.oferta_chave || 'cortesia'; l._txt = l.oferta_texto || ''; l._v = null; l._m = l.ajuste_motivo || ''; l._aj = !!(l.ajuste_motivo || convAtalho(l)); }
+  const vl = l => l._v == null || !Number.isFinite(l._v) ? l.total : l._v; // o que a linha vai custar ao paciente
   const st = { outros: false, pags: [], cheque: null, concluir: true }; // pags: [{ metodo, valor }]; cheque: o cheque-dentista escolhido em "Quem paga" (o paciente não paga nada)
   const sel = () => [...c.linhas, ...(st.outros ? c.outros : [])];
   // contas iguais às do servidor: total dos atos pagos, adiantamentos abatidos por taxa de IVA, pago, em falta e troco (só o numerário dá troco)
   const contas = () => {
     const pagas = sel().filter(l => !l._of);
-    const total = r2(pagas.reduce((a, l) => a + l.total, 0));
+    const total = r2(pagas.reduce((a, l) => a + vl(l), 0));
     let abate = 0;
     for (const iva of new Set(c.adiantamentos.map(a => a.iva))) {
-      abate += Math.min(c.adiantamentos.filter(a => a.iva === iva).reduce((a, x) => a + x.saldo, 0), pagas.filter(l => l.iva === iva).reduce((a, l) => a + l.total, 0));
+      abate += Math.min(c.adiantamentos.filter(a => a.iva === iva).reduce((a, x) => a + x.saldo, 0), pagas.filter(l => l.iva === iva).reduce((a, l) => a + vl(l), 0));
     }
-    const comp = r2(pagas.reduce((a, l) => a + (l.comparticipacao || 0), 0)); // parte da entidade (terceiro pagador): não entra no que o paciente paga
+    const comp = r2(pagas.reduce((a, l) => a + (l.comparticipacao || 0) * (l.total ? vl(l) / l.total : 1), 0)); // parte da entidade (terceiro pagador): não entra no que o paciente paga
     const apagar = r2(total - abate), pago = r2(st.pags.reduce((a, x) => a + (Number(x.valor) || 0), 0));
     const num = r2(st.pags.filter(x => x.metodo === 'Numerário').reduce((a, x) => a + (Number(x.valor) || 0), 0));
     const troco = Math.max(0, r2(pago - apagar));
     return { total, comp, abate: r2(abate), apagar, pago, falta: Math.max(0, r2(apagar - pago)), troco, excesso: troco > num + 0.004, ofertas: sel().filter(l => l._of).length };
   };
   const linhaHtml = (l, i, g) => `<tr><td>${esc(l.descricao)}${l.proposta ? ' <span class="badge">serviço da marcação</span>' : ''}${g === 'o' ? ` <span class="muted small">${fmtDate(l.data)}</span>` : ''}</td>
-      <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco)}</td><td class="right num">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
+      <td class="num">${esc(l.dente || '')}</td><td class="right num">${eur(l.preco)}</td><td class="right num" data-desc="${g}${i}">${l.desconto_pct ? num(l.desconto_pct) + ' %' : ''}</td>
       <td class="right num" data-tot="${g}${i}">${eur(l.total)}</td>
-      <td class="nowrap"><label class="check" style="margin:0"><input type="checkbox" role="switch" data-of="${g}${i}" ${l._of ? 'checked' : ''} aria-label="Oferta: ${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}"> Oferta</label></td></tr>
+      <td class="cb-ops"><label class="check" style="margin:0"><input type="checkbox" role="switch" data-of="${g}${i}" ${l._of ? 'checked' : ''} aria-label="Oferta: ${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}"> Oferta</label>
+        <button type="button" class="sm" data-aj="${g}${i}" aria-expanded="${l._aj}" aria-label="Alterar o valor: ${esc(l.descricao)}${l.dente ? ' dente ' + esc(l.dente) : ''}">Alterar valor</button></td></tr>
+    <tr data-ajrow="${g}${i}" ${l._aj && !l._of ? '' : 'hidden'}><td colspan="6" class="cb-aj-td" style="background:var(--paper)"><div class="row cb-aj">
+      <label for="cb-ajv-${g}${i}" class="small">Valor a cobrar</label><input id="cb-ajv-${g}${i}" data-aj-v="${g}${i}" type="number" step="0.01" min="0" max="${l.maximo}" value="${l.total.toFixed(2)}" class="right num"> <span aria-hidden="true">€</span>
+      <label for="cb-ajd-${g}${i}" class="small">ou desconto</label><input id="cb-ajd-${g}${i}" data-aj-d="${g}${i}" type="number" step="0.01" min="0" class="right num" placeholder="0">
+      <select data-aj-u="${g}${i}" aria-label="Desconto em percentagem ou em euros" style="width:auto"><option value="pct">%</option><option value="eur">€</option></select>
+      <span class="field grow" style="margin:0"><input data-aj-m="${g}${i}" value="${esc(l._m)}" maxlength="120" list="cb-ajustes" placeholder="Motivo (opcional)" aria-label="Motivo do valor alterado (opcional): ${esc(l.descricao)}"></span>
+</div>
+      ${convAtalho(l) ? `<div class="row cb-aj cb-aj-conv"><button type="button" class="sm" data-aj-conv="${g}${i}">Cobrar só a parte do paciente (${eur(l.conv.paciente)})</button>
+        <span class="small muted">Convenção ${esc(l.conv.nome || '')}: ${eur(l.conv.paciente)} do paciente, ${eur(l.conv.entidade)} da entidade.</span></div>` : ''}
+      <div class="small muted cb-aj-nota">Até ${eur(l.maximo)} (o preço do ato). O motivo fica na ficha e no registo de auditoria; não sai na fatura.</div></td></tr>
     <tr data-ofrow="${g}${i}" ${l._of ? '' : 'hidden'}><td colspan="6" style="background:var(--paper)"><div class="row"><label for="cb-mot-${g}${i}" class="small">Motivo da oferta</label>
       <select id="cb-mot-${g}${i}" data-mot="${g}${i}" style="width:auto">${optsArr(COB_MOTIVOS, l._mot)}</select>
       <span class="field grow" style="margin:0"><input data-txt="${g}${i}" value="${esc(l._txt)}" maxlength="60" placeholder="Nota curta (obrigatória em «Outro»)" aria-label="Nota da oferta: ${esc(l.descricao)}"></span></div></td></tr>`;
@@ -90,7 +106,8 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     ${c.linhas.length || c.outros.length ? `<div class="tbl-wrap"><table class="t"><caption class="sr-only">Atos a cobrar</caption>
       <thead><tr><th>Ato</th><th>Dente</th><th class="right">Preço de tabela</th><th class="right">Desc.</th><th class="right">Total</th><th>Oferta</th></tr></thead>
       <tbody>${c.linhas.map((l, i) => linhaHtml(l, i, 'n')).join('')}</tbody>
-      <tbody id="cb-outros-l" hidden>${c.outros.map((l, i) => linhaHtml(l, i, 'o')).join('')}</tbody></table></div>` : ''}
+      <tbody id="cb-outros-l" hidden>${c.outros.map((l, i) => linhaHtml(l, i, 'o')).join('')}</tbody></table></div>
+      <datalist id="cb-ajustes">${COB_AJUSTES.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}
     ${c.linhas.length || !mid ? '' : `<div class="alert info">Esta consulta não tem atos registados nem serviço na marcação. Registe o ato na consulta${c.outros.length ? ', junte os atos por cobrar de outros dias' : ''} ou conclua-a sem cobrança (com o motivo).</div>`}
     ${c.outros.length ? `<label class="check" style="margin:6px 0 0"><input type="checkbox" id="cb-outros"> Juntar ${c.outros.length} ato(s) de outros dias ainda por cobrar · <span class="num">${eur(vOutros)}</span></label>` : ''}
     ${c.cheques?.length ? `<div class="row" style="margin-top:10px"><label for="cb-quem" class="small muted">Quem paga</label>
@@ -120,7 +137,10 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
   const principal = () => $('footer button.primary', el);
   const atualiza = () => {
     const t = contas();
-    sel().forEach(l => { const k = (c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l)); const td = $(`[data-tot="${k}"]`, el); td.innerHTML = l._of ? `<s class="muted">${eur(l.total)}</s> ${eur(0)}` : eur(l.total); });
+    sel().forEach(l => { const k = (c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l)); const td = $(`[data-tot="${k}"]`, el), mudou = !l._of && Math.abs(vl(l) - l.total) > 0.004;
+      td.innerHTML = l._of ? `<s class="muted">${eur(l.total)}</s> ${eur(0)}` : mudou ? `<s class="muted">${eur(l.total)}</s> <b>${eur(vl(l))}</b>` : eur(l.total);
+      const pct = l.maximo > 0 ? (1 - vl(l) / l.maximo) * 100 : 0;
+      $(`[data-desc="${k}"]`, el).textContent = mudou ? (pct > 0.004 ? num(Math.round(pct * 100) / 100) + ' %' : '') : l.desconto_pct ? num(l.desconto_pct) + ' %' : ''; });
     // com terceiro pagador, uma só linha diz quem paga o quê (a parte do paciente é o total dos atos desta fatura)
     $('#cb-totais', el).innerHTML = `${t.comp ? `<div class="muted" id="cb-partes">Paciente <span class="num">${eur(t.total)}</span> · ${esc(p.entidade_nome)} <span class="num">${eur(t.comp)}</span></div>`
       : t.abate || t.ofertas ? `<div class="muted">Total dos atos <span class="num">${eur(t.total)}</span></div>` : ''}
@@ -164,16 +184,23 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     if (ja >= 0) { st.pags[ja].valor = r2((Number(st.pags[ja].valor) || 0) + t.falta).toFixed(2); return desenhaPags(ja); }
     st.pags.push({ metodo: nome, valor: t.falta.toFixed(2) }); desenhaPags(st.pags.length - 1);
   };
+  // o que vai no pedido por um valor alterado: só nas linhas em que alguém mexeu (valor ou motivo)
+  const ajuste = l => l._of || (l._v == null && l._m.trim() === (l.ajuste_motivo || '')) ? {} : { valor: vl(l), motivo: l._m.trim() };
   const emitir = async (ctx, extra = {}) => {
     for (const l of sel()) if (l._of && l._mot === 'outro' && !l._txt.trim()) {
       const k = c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l);
       cobErro($(`[data-txt="${k}"]`, el), 'Escreva o motivo da oferta'); return false;
     }
+    for (const l of sel()) if (!l._of && l._v != null) { // valor alterado: entre 0 e o preço do ato (o servidor confirma)
+      const k = c.linhas.includes(l) ? 'n' + c.linhas.indexOf(l) : 'o' + c.outros.indexOf(l), campo = $(`[data-aj-v="${k}"]`, el);
+      const msg = !Number.isFinite(l._v) ? 'Escreva o valor a cobrar' : l._v < 0 ? 'O valor não pode ser negativo' : l._v === 0 ? 'Para não cobrar nada, marque «Oferta»' : l._v > l.maximo + 0.004 ? `Não pode passar o preço do ato (${eur(l.maximo)})` : '';
+      if (msg) { $(`[data-ajrow="${k}"]`, el).hidden = false; cobErro(campo, msg); return false; }
+    }
     if (st.cheque) {
       let r;
       try {
         r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
-          oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined })), cheque_id: st.cheque.id, cheque_concluir: st.concluir, ...extra });
+          oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined, ...ajuste(l) })), cheque_id: st.cheque.id, cheque_concluir: st.concluir, ...extra });
       } catch (e) {
         if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
         if (e.codigo === 'cheque_entidade' && App.user.perfil === 'admin') { ctx.close(); chqErro(e); return false; }
@@ -195,7 +222,7 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     let r;
     try {
       r = await POST(url('cobrar'), { linhas: sel().map(l => ({ tratamento_id: l.tratamento_id || undefined, servico_id: l.tratamento_id ? undefined : l.servico_id,
-        oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined })), nif: form.nif.value.trim(), pagamentos, parcial: t.pago > 0 && t.falta > 0.004, ...extra });
+        oferta_motivo: l._of ? l._mot : undefined, oferta_texto: l._of ? l._txt.trim() : undefined, ...ajuste(l) })), nif: form.nif.value.trim(), pagamentos, parcial: t.pago > 0 && t.falta > 0.004, ...extra });
     } catch (e) {
       if (e.codigo === 'relogio' && !extra.confirmar_relogio) return await confirmDlg(e.message, 'Emitir assim mesmo') ? emitir(ctx, { confirmar_relogio: true }) : false;
       if (/NIF/i.test(e.message)) cobErro(form.nif, e.message);
@@ -212,13 +239,28 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
       el = ctx.el; form = $('#cb', el);
       $$('[data-of]', el).forEach(x => x.onchange = () => {
         const k = x.dataset.of, l = k[0] === 'n' ? c.linhas[k.slice(1)] : c.outros[k.slice(1)];
-        l._of = x.checked; $(`[data-ofrow="${k}"]`, el).hidden = !x.checked;
+        l._of = x.checked; $(`[data-ofrow="${k}"]`, el).hidden = !x.checked; $(`[data-ajrow="${k}"]`, el).hidden = x.checked || !l._aj; $(`[data-aj="${k}"]`, el).disabled = x.checked;
         if (x.checked) $(`[data-mot="${k}"]`, el).focus();
         atualiza();
       });
       const linha = k => k[0] === 'n' ? c.linhas[k.slice(1)] : c.outros[k.slice(1)];
       $$('[data-mot]', el).forEach(x => x.onchange = () => { linha(x.dataset.mot)._mot = x.value; if (x.value === 'outro') $(`[data-txt="${x.dataset.mot}"]`, el).focus(); });
       $$('[data-txt]', el).forEach(x => x.oninput = () => { linha(x.dataset.txt)._txt = x.value; });
+      // valor alterado: o valor final e o desconto (% ou €, sobre o preço do ato) são o mesmo número visto de dois lados
+      const ajV = (k, v, de) => { // de: 'v' escrito no valor, 'd' escrito no desconto, nada = atalho
+        const l = linha(k), iv = $(`[data-aj-v="${k}"]`, el), id = $(`[data-aj-d="${k}"]`, el), u = $(`[data-aj-u="${k}"]`, el).value;
+        l._v = !Number.isFinite(v) ? NaN : Math.abs(r2(v) - l.total) < 0.005 ? null : r2(v); // NaN: campo vazio (o «Emitir» pede o valor)
+        if (de !== 'v') iv.value = vl(l).toFixed(2);
+        if (de !== 'd') { const d = r2(u === 'pct' ? (1 - vl(l) / l.maximo) * 100 : l.maximo - vl(l)); id.value = d > 0 ? d : ''; }
+        if (st.pags.length) { st.pags = []; desenhaPags(); } else atualiza(); // o total mudou: os valores já postos nos meios de pagamento deixaram de servir
+      };
+      $$('[data-aj]', el).forEach(b => b.onclick = () => { const k = b.dataset.aj, l = linha(k); l._aj = !l._aj; b.setAttribute('aria-expanded', l._aj); $(`[data-ajrow="${k}"]`, el).hidden = !l._aj; if (l._aj) { const i = $(`[data-aj-v="${k}"]`, el); i.focus(); i.select(); } });
+      $$('[data-aj-v]', el).forEach(i => i.oninput = () => ajV(i.dataset.ajV, i.value === '' ? NaN : Number(i.value), 'v'));
+      const doDesc = k => { const l = linha(k), d = Number($(`[data-aj-d="${k}"]`, el).value) || 0; ajV(k, $(`[data-aj-u="${k}"]`, el).value === 'pct' ? l.maximo * (1 - d / 100) : l.maximo - d, 'd'); };
+      $$('[data-aj-d]', el).forEach(i => i.oninput = () => doDesc(i.dataset.ajD));
+      $$('[data-aj-u]', el).forEach(i => i.onchange = () => { if ($(`[data-aj-d="${i.dataset.ajU}"]`, el).value) doDesc(i.dataset.ajU); });
+      $$('[data-aj-m]', el).forEach(i => i.oninput = () => { linha(i.dataset.ajM)._m = i.value; });
+      $$('[data-aj-conv]', el).forEach(b => b.onclick = () => { const k = b.dataset.ajConv, l = linha(k), m = $(`[data-aj-m="${k}"]`, el); ajV(k, l.conv.paciente); m.value = l._m = `Parte do paciente — ${l.conv.nome || 'entidade'}`; });
       const co = $('#cb-outros', el);
       if (co) co.onchange = () => { st.outros = co.checked; $('#cb-outros-l', el).hidden = !co.checked; atualiza(); };
       form.nif.oninput = atualiza;

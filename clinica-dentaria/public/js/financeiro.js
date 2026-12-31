@@ -103,7 +103,8 @@ function pagamentosEditor(root, total) {
     ler: () => pags.map(p => ({ metodo: p.metodo, valor: r2(valor(p)) })).filter(p => p.valor > 0), soma,
   };
 }
-async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR', ref, onDone } = {}) {
+// cliente: nome da entidade de um documento de origem sem paciente (fatura do cheque-dentista, fatura a uma seguradora) — a nota de crédito sai para a mesma entidade
+async function emitirDocumento({ paciente, cliente, tratamentos = [], linhas, tipo = 'FR', ref, onDone } = {}) {
   const lk = L();
   const ent = paciente ? byId(lk.entidades, paciente.entidade_id) : null;
   linhas = linhas || tratamentos.map(t => ({ servico_id: t.servico_id, tratamento_id: t.id, descricao: t.descricao, dente: t.dente, qtd: 1, preco: t.preco,
@@ -113,7 +114,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
   const medDefault = tratamentos[0]?.medico_id || paciente?.medico_id || App.user.medico_id;
   const nc = tipo === 'NC';
   modal({ title: nc ? `Nota de crédito — ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
-    <div class="s2">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
+    <div class="s2">${cliente ? fld('Cliente', `<input value="${esc(cliente)}" disabled>`) : pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     ${fld('Tipo de documento', sel('tipo', nc ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
     ${fld('Data *', inp('data', isoDate(), `type="date" required max="${isoDate()}"`))}
     ${nc ? fld('Motivo *', sel('ref_motivo', optsArr(motivosNC())), 's2') + `<p class="s4 small muted" style="margin:0">${esc(AJUDA_NC)}</p>`
@@ -124,7 +125,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
     ${fld('Observações', inp('notas', ''), 's4')}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Emitir', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
-    if (!f.paciente_id) throw new Error('Escolha o paciente');
+    if (!cliente && !f.paciente_id) throw new Error('Escolha o paciente');
     const ls = linhas.filter(l => l.descricao);
     if (!ls.length) throw new Error('Adicione pelo menos uma linha com descrição');
     if (!(total > 0)) throw new Error('O total do documento deve ser superior a zero');
@@ -134,7 +135,7 @@ async function emitirDocumento({ paciente, tratamentos = [], linhas, tipo = 'FR'
     if (pago && pg.soma() > total + 0.004) throw new Error(`Os pagamentos (${eur(pg.soma())}) excedem o total (${eur(total)})`);
     if (!await confirmDlg(`Emitir ${TIPO_NOME[f.tipo]} no valor de ${eur(total)}? Depois de emitido só pode ser anulado.`, 'Emitir')) return false;
     const { pg_metodo, pg_valor, ...campos } = f;
-    const d = await POSTemitir('documentos', { ...campos, paciente_id: Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
+    const d = await POSTemitir('documentos', { ...campos, paciente_id: cliente ? null : Number(f.paciente_id), medico_id: f.medico_id ? Number(f.medico_id) : null, linhas: ls, ref_documento_id: ref?.id,
       entidade_id: paciente?.entidade_id || null, pagamentos });
     toast(`${d.tipo_nome} ${d.numero} emitido(a)`);
     onDone && onDone(d); verDocumento(d.id);
@@ -181,7 +182,7 @@ async function emitirRecibo({ paciente, documento, documentos: preSel, onDone } 
       const box = $('#rc-docs', c.body);
       if (!sel0.size) docs.forEach(d => sel0.add(d.id));
       box.innerHTML = docs.length ? `<label class="f">Documentos em aberto</label><div class="tbl-wrap" style="max-height:220px">${table(docs, [
-        { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>` },
+        { h: '', f: d => `<input type="checkbox" data-rcd="${d.id}" ${sel0.has(d.id) ? 'checked' : ''}>` }, { h: 'Documento', f: d => `${docChip(d.tipo)} <span class="cod">${esc(d.numero)}</span>` },
         { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Total', cls: 'right', f: d => eur(d.total) }, { h: 'Em dívida', cls: 'right', f: d => `<b class="danger">${eur(d.em_divida)}</b>` }])}</div>`
         : '<div class="alert info">Sem faturas em aberto. Para receber dinheiro antes do tratamento, emita uma fatura-recibo de adiantamento. <button type="button" class="sm" id="rc-adiant">Receber adiantamento</button></div>';
       const ad = $('#rc-adiant', box); if (ad) ad.onclick = () => adiant(pid);
@@ -263,7 +264,7 @@ async function verDocumento(id) {
   const facto = (l, v) => `<div><dt class="muted small">${l}</dt><dd style="margin:0">${v}</dd></div>`;
   body.innerHTML = `<dl class="row" style="gap:6px 22px;margin:0 0 10px;align-items:flex-start">
     ${facto('Situação', docSituacao(d) + docMarcas(d))}
-    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="num">${esc(d.atcud || '—')}</span>`)}
+    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="cod">${esc(d.atcud || '—')}</span>`)}
     ${facto('Assinatura', h4 ? `<span class="num" title="1.º, 11.º, 21.º e 31.º caracteres da assinatura">${esc(h4)}</span>` : '<span class="muted">os recibos não são assinados</span>')}
     ${facto('Série', `<span class="num">${esc(serie)}</span>`)}
     ${facto('Ambiente', d.ambiente === 'producao' ? 'Produção' : 'Preparação <span class="muted small">(sem validade fiscal)</span>')}`}
@@ -274,10 +275,11 @@ async function verDocumento(id) {
   const buttons = [], corrige = App.user.perfil !== 'medico'; // o médico não anula nem emite notas de crédito (o servidor responde 403)
   if (podeAnular() && emitido && !d.legado) buttons.push({ label: 'Anular', cls: 'danger', left: true, onClick: () => { anularDlg(d.numero, `documentos/${d.id}/anular`, reabrir); } });
   if (corrige && emitido && DEBITO.includes(d.tipo) && !d.legado) buttons.push({ label: 'Nota de crédito', onClick: async () => {
-    const p = await GET('t/pacientes/' + d.paciente_id);
-    emitirDocumento({ paciente: p, tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
+    // documento a uma entidade (sem paciente): a nota de crédito vai para a mesma entidade
+    const p = d.paciente_id ? await GET('t/pacientes/' + d.paciente_id) : null;
+    emitirDocumento({ paciente: p, cliente: p ? null : d.cliente_nome || d.entidade_nome || 'Entidade do documento de origem', tipo: 'NC', ref: d, linhas: d.linhas.map(l => ({ servico_id: l.servico_id, tratamento_id: l.tratamento_id, descricao: l.descricao, dente: l.dente, qtd: l.qtd, preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, iva_id: l.iva_id })), onDone: () => render() });
   } });
-  if (d.em_divida > 0) buttons.push({ label: 'Receber pagamento', onClick: () => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d, onDone: () => render() }) });
+  if (d.em_divida > 0 && d.paciente_id) buttons.push({ label: 'Receber pagamento', onClick: () => emitirRecibo({ paciente: { id: d.paciente_id, nome: d.paciente_nome }, documento: d, onDone: () => render() }) });
   if (d.paciente_id) buttons.push({ label: 'Enviar por e-mail', onClick: async () => {
     const p = await GET('t/pacientes/' + d.paciente_id);
     const para = await promptDlg(`Enviar ${titulo}`, 'E-mail do destinatário', p.email || '');
@@ -292,15 +294,13 @@ async function verDocumento(id) {
 // ---------- conta corrente (ficha do paciente) ----------
 async function tabContaCorrente(el, p) {
   const cc = await GET(`pacientes/${p.id}/contacorrente`);
-  el.innerHTML = `<div class="facts">
-    <div class="fact"><div class="l">Faturado</div><div class="v">${eur(cc.faturado)}</div></div>
-    <div class="fact"><div class="l">Notas de crédito</div><div class="v">${eur(cc.creditos)}</div></div>
-    <div class="fact"><div class="l">Pago</div><div class="v ok">${eur(cc.pago)}</div></div>
-    <div class="fact"><div class="l">Saldo</div><div class="v ${cc.saldo > 0 ? 'danger' : ''}">${eur(cc.saldo)}</div></div></div>
-    <div class="card"><div class="row" style="margin-bottom:10px"><button class="primary" id="cc-fr">Novo documento</button><button id="cc-rc">Receber pagamento</button>
-      <div class="spacer"></div><button id="cc-print">Extrato</button></div>
+  // a conta numa frase: o saldo é o único número grande, e só a vermelho quando há dívida
+  el.innerHTML = `<div class="row between cc-topo"><p class="cc-resumo">${cc.movimentos.length ? `<span class="cc-saldo"><span class="muted">${cc.saldo > 0 ? 'Em dívida' : cc.saldo < 0 ? 'Crédito' : 'Saldo'}</span> <b class="num ${cc.saldo > 0 ? 'danger' : cc.saldo < 0 ? 'ok' : ''}">${eur(Math.abs(cc.saldo))}</b></span>
+      <span class="muted">Faturado <span class="num">${eur(cc.faturado)}</span> · pago <span class="num">${eur(cc.pago)}</span>${cc.creditos ? ` · notas de crédito <span class="num">${eur(cc.creditos)}</span>` : ''}</span>` : ''}</p>
+    <div class="row"><button id="cc-print">Extrato</button><button id="cc-rc">Receber pagamento</button><button class="primary" id="cc-fr">Novo documento</button></div></div>
+    <div class="card">
     <div class="fichas-sm fichas-linhas">${table(cc.movimentos, [
-      { h: 'Data', cls: 'f-meta f-data', f: m => fmtDate(m.data) }, { h: 'Documento', cls: 'f-quem', f: m => `<a href="#" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
+      { h: 'Data', cls: 'f-meta f-data', f: m => fmtDate(m.data) }, { h: 'Documento', cls: 'f-quem', f: m => `<a href="#" class="cod" data-doc="${m.documento_id}">${esc(m.numero)}</a>` },
       { h: 'Descrição', cls: 'f-linha', f: m => esc(m.descricao) + (m.anulado ? ' <span class="badge danger">anulado</span>' : '') },
       { h: 'Débito', cls: 'right f-meta', f: m => m.debito ? '<span class="f-rot">Débito </span>' + eur(m.debito) : '' }, { h: 'Crédito', cls: 'right f-meta', f: m => m.credito ? '<span class="f-rot">Crédito </span>' + eur(m.credito) : '' },
       { h: 'Saldo', cls: 'right bold f-val', f: m => '<span class="f-rot">Saldo </span>' + eur(m.saldo) },
@@ -357,7 +357,7 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
   const load = async () => {
     const q = { de: $('#fx-de').value, ate: $('#fx-ate').value, tipo: $('#fx-tipo').value };
     body.dataset.f = JSON.stringify(q);
-    const docs = await GET(`documentos?de=${q.de}&ate=${q.ate}&tipo=${q.tipo}`);
+    const docs = await ultima('documentos', GET(`documentos?de=${q.de}&ate=${q.ate}&tipo=${q.tipo}`));
     const ativos = docs.filter(d => d.estado === 'emitido');
     const tot = ativos.reduce((s, d) => s + (DEBITO.includes(d.tipo) ? d.total : d.tipo === 'NC' ? -d.total : 0), 0);
     $('#fx-list').innerHTML = docs.length ? docsTable(docs) + `<div class="row end" style="margin-top:8px"><span>${pl(docs.length, 'documento')} · Total faturado (líq. NC): <b>${eur(tot)}</b></span></div>`
@@ -369,7 +369,7 @@ route('faturacao', async (view, [sub = 'documentos', dia]) => {
   await load();
 });
 const DOC_COLS = [
-  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <b class="num">${esc(d.numero)}</b>${docMarcas(d)}`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
+  { h: 'Data', f: d => fmtDate(d.data) }, { h: 'Documento', f: d => `${docChip(d.tipo)} <span class="cod">${esc(d.numero)}</span>${docMarcas(d)}`, csv: d => d.numero }, { h: 'Tipo', f: d => esc(TIPO_NOME[d.tipo]) },
   { h: 'Cliente', f: d => esc(d.cliente_nome || d.paciente_nome), csv: d => d.cliente_nome || d.paciente_nome },
   { h: 'NIF', f: d => d.legado ? esc(d.paciente_nif) : d.cliente_nif === '999999990' ? '<span class="muted">Consumidor final</span>' : esc(d.cliente_nif), csv: d => d.legado ? d.paciente_nif : d.cliente_nif },
   { h: 'Total', cls: 'right', f: d => eur(d.total), csv: d => String(d.total).replace('.', ',') },
@@ -396,7 +396,7 @@ route('orcamentos', async (view) => {
     <select id="or-est" aria-label="Estado do orçamento" style="width:auto">${optsArr([['', 'Todos'], ['aberto', 'Em aberto'], ['aceite', 'Aceites'], ['recusado', 'Recusados'], ['anulado', 'Anulados']], 'aberto')}</select>
     <button class="primary" id="or-new">Novo orçamento</button></div>${secTabs(SEC_FAT, '#/orcamentos')}<div class="card" id="or-list"></div>`;
   const load = async () => {
-    const rows = await GET('orcamentos?estado=' + $('#or-est').value);
+    const rows = await ultima('orcamentos', GET('orcamentos?estado=' + $('#or-est').value));
     $('#or-list').innerHTML = table(rows, ORC_COLS, { onClick: o => verOrcamento(o.id), empty: 'Sem orçamentos' });
   };
   $('#or-est').onchange = load;
@@ -425,14 +425,14 @@ async function editOrcamento(id, { paciente, linhas } = {}) {
     const r = id ? await PUT('orcamentos/' + id, { ...payload, estado: o.estado }) : await POST('orcamentos', payload);
     toast('Orçamento guardado'); verOrcamento(r.id); if (['orcamentos', 'paciente'].includes(App.current)) render();
   } }],
-  onOpen: c => { bindPacField($('form', c.body), 'paciente_id'); linhasEditor($('#oe-linhas', c.body), ls); } });
+  onOpen: c => { bindPacField($('form', c.body), 'paciente_id'); linhasEditor($('#oe-linhas', c.body), ls); convOrcamento($('#oe-linhas', c.body), ls, $('form', c.body)); } });
 }
 // resumo no ecrã de um rascunho (o rascunho não se imprime: só o orçamento emitido é um documento)
 function orcResumo(o) {
   return `<p style="margin-top:0"><b>${esc(o.paciente_nome)}</b> <span class="muted">(proc. ${esc(o.paciente_numero)})</span>${o.medico_nome ? ' · ' + esc(o.medico_nome) : ''} · ${fmtDate(o.data)} · válido até ${fmtDate(o.validade)}</p>
     ${table(o.linhas, [{ h: 'Tratamento', f: l => esc(l.descricao) }, { h: 'Dente', f: l => esc(l.dente) }, { h: 'Qtd', cls: 'right', f: l => num(l.qtd) }, { h: 'Preço', cls: 'right', f: l => eur(l.preco) },
       { h: 'Desc.', cls: 'right', f: l => l.desconto_pct ? num(l.desconto_pct) + '%' : '' }, { h: 'Total', cls: 'right', f: l => eur(totLinha(l)) }])}
-    <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
+    <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${convOrcResumo(o)}${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
     <p class="small muted" style="margin-bottom:0">Rascunho: pode editar à vontade. “Emitir” dá-lhe número e assinatura para o entregar ao paciente — depois disso só se imprime ou anula.</p>`;
 }
 async function verOrcamento(id) {
@@ -469,6 +469,7 @@ async function verOrcamento(id) {
     } });
     if (o.estado === 'aberto') {
       buttons.push({ label: 'Recusado pelo paciente', onClick: async () => { await POST(`orcamentos/${id}/recusar`); toast('Orçamento recusado'); render(); } });
+      if (o.documento_id) buttons.push(orcAssinarBtn(o)); // o paciente assina a aceitação (consentimentos.js)
       buttons.push({ label: 'Aceite (criar plano)', cls: 'primary', onClick: async () => {
         await POST(`orcamentos/${id}/aceitar`); toast('Orçamento aceite: tratamentos adicionados ao plano'); go(`#/paciente/${o.paciente_id}/tratamentos`);
       } });

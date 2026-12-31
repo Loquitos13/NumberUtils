@@ -25,7 +25,7 @@ const cmRefresh = () => { if (App.current === 'comercial' || App.current === 'pa
 // número de linhas por fazer, no item do menu
 async function comercialContador(n) {
   const a = $('#nav a[data-r="comercial"]'); if (!a) return;
-  if (n === undefined) { try { n = (await GET('comercial/contagem')).n; } catch { return; } }
+  if (n === undefined) { try { n = (await api('GET', 'comercial/contagem', undefined, { fica: true })).n; } catch { return; } } // fica: o número do menu não é de ecrã nenhum
   let b = $('.cm-n', a);
   if (!b) { b = document.createElement('span'); b.className = 'cm-n'; a.appendChild(b); }
   b.textContent = n > 99 ? '99+' : n; b.hidden = !n;
@@ -189,7 +189,7 @@ async function cmContactos(body) {
   body.innerHTML = `<div class="cm-chips" id="cm-funil" role="group" aria-label="Estado no funil"></div>
     <div class="card cm-card"><input id="cm-q" value="${esc(CM.q)}" placeholder="Pesquisar por nome, telemóvel, e-mail ou interesse…" aria-label="Pesquisar contactos" style="margin-bottom:10px"><div id="cm-res"></div></div>`;
   const load = async () => {
-    const r = await GET(`comercial/contactos?estado=${CM.estado}&q=${encodeURIComponent(CM.q)}`);
+    const r = await ultima('contactos', GET(`comercial/contactos?estado=${CM.estado}&q=${encodeURIComponent(CM.q)}`));
     const k = r.contagens, abertos = k.novo + k.contactado + k.agendado, total = abertos + k.compareceu + k.perdido;
     $('#cm-funil').innerHTML = [['abertos', 'Em aberto', abertos], ...Object.entries(CM_ESTADOS).map(([e, [l]]) => [e, l, k[e]]), ['todos', 'Todos', total]]
       .map(([e, l, n]) => `<button class="${CM.estado === e ? 'active' : ''}" data-e="${e}" aria-pressed="${CM.estado === e}">${l} <b>${n}</b></button>`).join('');
@@ -249,7 +249,7 @@ async function cmContacto(id, prefill = {}) {
     ${fld('Responsável', sel('responsavel_id', opts(L().utilizadores, c.responsavel_id, { empty: '—' })))}
     ${id ? `${fld('Estado', sel('estado', optsArr(Object.entries(CM_ESTADOS).map(([e, [l]]) => [e, l]), c.estado)))}<div class="s3" data-motivo>${fld('Motivo da perda *', inp('perdido_motivo', c.perdido_motivo, 'placeholder="ex.: preço, foi a outra clínica"'))}</div>` : ''}
     <div class="s4">${chk('consentimento', c.consent_data, 'Autoriza contacto por telefone, SMS e e-mail (RGPD)')}
-      <span class="small muted">${c.consent_data ? `registado em ${fmtDate(c.consent_data)}` : 'sem autorização, não entra em campanhas'}</span></div>
+      <span class="small muted">${c.consent_data ? `registado em ${fmtDate(c.consent_data)}` : c.cancelou_em ? `cancelou pela ligação da mensagem em ${fmtDate(c.cancelou_em)}: não entra em campanhas` : 'sem autorização, não entra em campanhas'}</span></div>
   </form>
   ${id ? `<div class="row between cm-hist-head"><h3 style="margin:0">Histórico</h3><button type="button" class="sm" id="cm-c-reg">Registar contacto</button></div>${cmHistoricoHtml(c.historico)}` : ''}`;
   const guardar = async (ctx, forcar) => {
@@ -388,6 +388,7 @@ async function cmNovaCampanha(preset) {
       <div class="s4" id="cm-prev" aria-live="polite"></div>
       ${fld('2. Mensagem (modelo)', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')} ${chk('c_email', 0, 'E-mail')}</div></div>
+      <div class="s4 small" id="cm-sms-n" aria-live="polite"></div>
       ${fld('3. Nome da campanha', inp('nome', `${p ? p[1] : 'Campanha'} — ${MESES[hoje.getMonth()].toLowerCase()} ${hoje.getFullYear()}`, 'required maxlength="120"'), 's4')}
       <div class="s4 small muted">${est.sms ? 'SMS: envio ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas no histórico, não saem sozinhas.'} ${est.email ? 'E-mail: envio ativo.' : 'E-mail: não configurado.'}
         Os modelos editam-se em Configuração.</div>
@@ -408,6 +409,10 @@ async function cmNovaCampanha(preset) {
       let r; try { r = await POST('comercial/campanhas/previsao', f); } catch (e) { if (my === seq) el.innerHTML = `<div class="alert danger">${esc(e.message)}</div>`; return; }
       if (my !== seq) return;
       prev = r;
+      // tamanho do SMS, já com a ligação para deixar de receber que as campanhas levam no fim
+      const t = r.sms;
+      $('#cm-sms-n', form).innerHTML = !t ? '' : t.sem_endereco && t.envia ? '<div class="alert danger">Falta o Endereço público (Configuração › E-mail e SMS). Sem ele o SMS não levava a ligação para deixar de receber, por isso não é enviado.</div>'
+        : `<span class="muted">SMS: <b class="num">${t.caracteres}</b> caracteres = <b class="num">${t.partes}</b> SMS por pessoa${t.sufixo ? ', já com a ligação «Sair» no fim' : ''}.${t.unicode ? ' Com acentos cada SMS leva 70 caracteres.' : ''}</span>`;
       el.innerHTML = `<div class="cm-prev-n" id="cm-prev-n"></div>
         ${r.total ? `<div class="tbl-wrap cm-prev-lista">${table(r.lista, [{ h: '', sr: 'Enviar', f: x => x.fora ? '' : `<input type="checkbox" data-fica="${x.tipo}${x.id}" ${fora.has(x.tipo + x.id) ? '' : 'checked'} aria-label="Enviar a ${esc(x.nome)}">` },
     { h: 'Pessoa', f: x => esc(x.nome) }, { h: 'Porquê', f: x => `<span class="small">${esc(x.info)}</span>` },
@@ -419,7 +424,7 @@ async function cmNovaCampanha(preset) {
       const r = prev; if (!r) return;
       const tiradas = r.lista.filter(x => !x.fora && fora.has(x.tipo + x.id)).length, n = r.enviaveis - tiradas;
       prev.n = n; prev.excluir = r.lista.filter(x => !x.fora && fora.has(x.tipo + x.id)).map(x => x.tipo + x.id);
-      btn.disabled = !n || n > r.limite; btn.textContent = n ? `Enviar a ${n} pessoa${n > 1 ? 's' : ''}…` : 'Enviar';
+      btn.disabled = !n || n > r.limite || !!(r.sms && r.sms.sem_endereco && r.sms.envia); btn.textContent = n ? `Enviar a ${n} pessoa${n > 1 ? 's' : ''}…` : 'Enviar';
       $('#cm-prev-n', form).innerHTML = `<b class="num">${n}</b> ${n === 1 ? 'pessoa vai receber' : 'pessoas vão receber'}
         ${tiradas ? `<span class="badge">${tiradas} desmarcada${tiradas > 1 ? 's' : ''}</span>` : ''}${r.sem_consentimento ? ` <span class="badge">${r.sem_consentimento} sem consentimento</span>` : ''}${r.sem_contacto ? ` <span class="badge">${r.sem_contacto} sem contacto</span>` : ''}
         ${n > r.limite ? `<div class="alert danger">O máximo por envio é ${r.limite}. Aperte os filtros e envie por partes.</div>` : ''}`;

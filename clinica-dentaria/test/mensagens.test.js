@@ -326,10 +326,13 @@ test('aniversário: no dia, uma vez por ano; o e-mail (marketing) leva o cabeça
   const n = sms.length, k = mails.length;
   assert.equal((await cron()).aniversario, 1);
   assert.equal(sms.length, n + 1); assert.equal(mails.length, k + 1);
-  assert.match(sms[n].corpo.content, /^Parabéns Paciente\d+! A equipa da Clínica de Teste deseja-lhe um feliz aniversário\.$/);
+  // o SMS de marketing leva no fim a ligação para deixar de receber (a mesma do e-mail)
+  const fim = /^Parabéns Paciente\d+! A equipa da Clínica de Teste deseja-lhe um feliz aniversário\. Sair: (http:\/\/127\.0\.0\.1:\d+\/c\/p[0-9a-z]+\.[\w-]{22})$/.exec(sms[n].corpo.content);
+  assert.ok(fim, sms[n].corpo.content);
   const e = ler(mails[k].bruto);
   CANCELAR = /^<(http:\/\/127\.0\.0\.1:\d+(\/c\/p[0-9a-z]+\.[\w-]{22}))>$/.exec(e.h('List-Unsubscribe'))[2];
   assert.equal(e.h('List-Unsubscribe-Post'), 'List-Unsubscribe=One-Click');
+  assert.equal(fim[1], base + CANCELAR);
   assert.ok(e.html.includes(`${CANCELAR}" style="color:#6b7280">Não quero receber estas mensagens</a>`));
   assert.ok(e.texto.endsWith(`Não quero receber estas mensagens: ${base}${CANCELAR}`));
   assert.deepEqual(await cron(), { ok: true, lembretes: 0 });

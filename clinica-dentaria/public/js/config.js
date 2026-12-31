@@ -3,13 +3,13 @@
 const CFG_SECTIONS = [
   ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
   ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'], ['cheque', 'Cheque-dentista'],
-  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
+  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['clinico', 'Notas e dados clínicos'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
 ];
 // a navegação da configuração: cada grupo é um menu que abre as suas secções (20 separadores numa linha não cabiam)
 const CFG_GRUPOS = [
   ['Clínica', ['clinica', 'agenda', 'medicos', 'especialidades', 'gabinetes', 'utilizadores']],
   ['Faturação', ['fiscal', 'ivas', 'servicos', 'entidades', 'cheque']],
-  ['Consultas', ['estados', 'razoes', 'anamnese']],
+  ['Consultas', ['estados', 'razoes', 'anamnese', 'clinico']],
   ['Mensagens', ['mensagens', 'sms']],
   ['Fornecedores', ['laboratorios', 'armazens']],
   ['Sistema', ['painel', 'registos', 'importar', 'backup']],
@@ -116,6 +116,7 @@ route('config', async (view, [sec = 'clinica']) => {
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
   if (sec === 'cheque') return chequeConfig(body, admin);
+  if (sec === 'clinico') return clinicoConfig(body, admin);
   if (sec === 'fiscal') { if (admin) return fiscalSection(body); body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
   const c = L().config;
   const saveCfg = async (form) => { await act(() => PUT('config', readForm(form)), 'Configuração guardada'); await refreshLookups(); render(); };
@@ -246,9 +247,11 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Endereço público da aplicação', inp('url_publica', c.url_publica, `type="url" placeholder="${esc(location.origin)}"`), 's2')}
       ${fld('Enviar a partir das', inp('envio_de', c.envio_de || '08:00', 'type="time"'))}${fld('e até às', inp('envio_ate', c.envio_ate || '21:00', 'type="time"'))}
       <div class="s4 small muted">O endereço público é o que o paciente abre a partir da mensagem para confirmar ou avisar que não pode vir. Os envios automáticos só levam essa ligação se ele estiver preenchido.</div>
+      <div class="s4" id="cf-auto"></div>
       <div class="s4 row" style="margin-top:8px"><button type="button" id="msg-test-email">Testar e-mail</button><button type="button" id="msg-test-sms">Testar SMS</button><div class="spacer"></div><button class="primary" id="msg-save">Guardar</button></div>
     </form>`;
     const form = $('#cf-msg');
+    autoConfig($('#cf-auto'), c); // chamadas de retorno, lista de espera, avaliações (automacoes.js)
     const forn = $('#smtp-forn'), nota = () => { $('#smtp-nota').textContent = SMTP[forn.value]?.[4] || 'Use os dados de envio (SMTP) da conta de e-mail da clínica. Confirme sempre com «Testar e-mail».'; };
     forn.onchange = () => { const v = SMTP[forn.value]; if (v) { if (v[1]) form.smtp_host.value = v[1]; form.smtp_porta.value = v[2]; form.smtp_seguranca.value = v[3]; App.dirty = true; } nota(); };
     nota();
@@ -265,7 +268,7 @@ route('config', async (view, [sec = 'clinica']) => {
     const guardar = async () => {
       const f = readForm(form);
       for (const [a] of AUTOS) { const k = a + '_canais'; f[k] = [f[k + '_sms'] && 'sms', f[k + '_email'] && 'email'].filter(Boolean).join(','); delete f[k + '_sms']; delete f[k + '_email']; f[a + '_auto'] = String(f[a + '_auto']); }
-      f.url_publica = String(f.url_publica || '').trim().replace(/\/+$/, '');
+      f.url_publica = String(f.url_publica || '').trim().replace(/\/+$/, ''); autoGuardar(f);
       await PUT('config', f); await refreshLookups(); App.dirty = false;
     };
     $('#msg-save').onclick = async () => { await act(guardar, 'Configuração guardada'); };
@@ -277,10 +280,11 @@ route('config', async (view, [sec = 'clinica']) => {
     if (!admin) { body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
     const us = await GET('users');
     const PERFIS = [['admin', 'Administrador'], ['medico', 'Médico'], ['rececao', 'Receção'], ['assistente', 'Assistente']];
-    body.innerHTML = `<div class="row end" style="margin-bottom:10px"><button class="primary" id="us-new">Novo utilizador</button></div>${table(us, [
-      { h: 'Nome', f: u => `<b>${esc(u.nome)}</b>` }, { h: 'Login', f: u => esc(u.login) }, { h: 'Perfil', f: u => esc((PERFIS.find(p => p[0] === u.perfil) || [])[1]) },
-      { h: 'Médico associado', f: u => esc(byId(L().medicos, u.medico_id)?.nome || '') }, { h: 'Ativo', f: u => u.ativo ? 'Sim' : 'Não' }], { onClick: u => editU(u), rowCls: u => u.ativo ? '' : 'off' })}
-      <p class="muted small">Perfis: <b>Administrador</b> — acesso total incl. configuração; <b>Médico</b> — agenda filtrada pelo próprio; <b>Receção/Assistente</b> — operação diária.</p>`;
+    body.innerHTML = `<div class="row end" style="margin-bottom:10px"><button class="primary" id="us-new">Novo utilizador</button></div><div class="fichas-sm fichas-linhas">${table(us, [
+      { h: 'Nome', cls: 'f-quem', f: u => `<b>${esc(u.nome)}</b>${u.ativo ? '' : ' <span class="badge">Inativo</span>'}` },
+      { h: 'Login', cls: 'f-linha f-meta', f: u => `<span class="f-rot">Login: </span>${esc(u.login)}` }, { h: 'Perfil', cls: 'f-est', f: u => esc((PERFIS.find(p => p[0] === u.perfil) || [])[1]) },
+      { h: 'Médico associado', cls: 'f-linha f-meta', f: u => u.medico_id ? '<span class="f-rot">Médico associado: </span>' + esc(byId(L().medicos, u.medico_id)?.nome || '') : u.perfil === 'medico' ? '<span class="badge danger" title="Sem médico associado não vê pacientes">Por associar</span>' : '' }], { onClick: u => editU(u), rowCls: u => u.ativo ? '' : 'off' })}</div>
+      <p class="muted small">Carregue numa linha para editar. <b>Administrador</b>: tudo, incluindo a configuração. <b>Médico</b>: só as suas consultas e os seus pacientes. <b>Receção</b> e <b>Assistente</b>: o dia a dia da clínica.</p>`;
     const editU = u => {
       const isNew = !u; u = u || { perfil: 'rececao', ativo: 1 };
       modal({ title: isNew ? 'Novo utilizador' : 'Editar utilizador', body: `<form class="form-grid">
@@ -323,42 +327,82 @@ route('config', async (view, [sec = 'clinica']) => {
 
 // ---------- painel do administrador: o estado do sistema numa página ----------
 // vermelho = há alguma coisa por fazer; azul = está feito; cinzento = informação
-async function painelAdmin(body) {
-  if (App.user.perfil !== 'admin') { body.innerHTML = '<div class="alert">Sem permissão: o painel é só para administradores.</div>'; return; }
-  const p = await GET('admin'), f = p.fiscal, u = p.utilizadores, n = p.numeros, q = p.cheques;
-  const mb = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : (b / 1e6).toFixed(1).replace('.', ',') + ' MB';
-  const lin = (ok, titulo, texto, href, acao) => `<tr><td class="nowrap"><span class="badge ${ok === null ? '' : ok ? 'info' : 'danger'}">${ok === null ? 'Info' : ok ? 'Feito' : 'Por fazer'}</span></td>
-    <td><b>${titulo}</b><br><span class="muted small">${texto}</span></td><td class="right nowrap">${href ? `<a href="${href}">${acao}</a>` : ''}</td></tr>`;
-  const estado = [
+const painelMb = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : (b / 1e6).toFixed(1).replace('.', ',') + ' MB';
+// linhas do estado do sistema, a partir da resposta de GET /api/admin: { ok (true feito, false por fazer, null informação), titulo, texto, href, acao }
+// usadas em Configuração › Sistema › Painel (todas) e no Início do administrador (só as que estão por fazer)
+function painelLinhas(p) {
+  const f = p.fiscal, u = p.utilizadores, q = p.cheques;
+  const lin = (ok, titulo, texto, href, acao) => ({ ok, titulo, texto, href, acao });
+  return [
     f.bloqueada || !f.integridade_ok ? lin(false, 'Faturação bloqueada', 'A verificação de integridade dos documentos falhou. Não se emitem documentos até resolver.', '#/config/fiscal', 'Ver')
-      : f.ambiente === 'producao' ? lin(true, 'Faturação certificada em produção', `${f.series} série(s) ativa(s). Integridade verificada.`, '#/config/fiscal', 'Ver')
+      : f.ambiente === 'producao' ? lin(true, 'Faturação certificada em produção', `${pl(f.series, 'série ativa', 'séries ativas')}. Integridade verificada.`, '#/config/fiscal', 'Ver')
       : lin(false, 'Faturação em preparação', f.falta.length ? 'Os documentos ainda não têm validade fiscal. Falta: ' + esc(f.falta.join('; ')) + '.' : 'Está tudo pronto para entrar em produção.', '#/config/fiscal', 'Completar'),
-    lin(!!p.copia.ultima && p.copia.dias <= 7, 'Cópia de segurança', p.copia.ultima ? `Última cópia descarregada há ${p.copia.dias} dia(s).` : 'Ainda não foi descarregada nenhuma cópia.', '#/config/backup', 'Fazer cópia'),
-    p.saft.documentos ? lin(p.saft.enviado, `SAF-T de ${p.saft.mes}`, p.saft.enviado ? 'Marcado como enviado à AT.' : `${p.saft.documentos} documento(s) nesse mês. Entregue o ficheiro no Portal das Finanças e marque-o como enviado.`, '#/saft', 'Abrir') : '',
+    lin(!!p.copia.ultima && p.copia.dias <= 7, 'Cópia de segurança', p.copia.ultima ? (p.copia.dias ? `Última cópia descarregada há ${pl(p.copia.dias, 'dia')}.` : 'Última cópia descarregada hoje.') : 'Ainda não foi descarregada nenhuma cópia.', '#/config/backup', 'Fazer cópia'),
+    p.saft.documentos ? lin(p.saft.enviado, `SAF-T de ${p.saft.mes}`, p.saft.enviado ? 'Marcado como enviado à AT.' : `${pl(p.saft.documentos, 'documento')} nesse mês. Entregue o ficheiro no Portal das Finanças e marque-o como enviado.`, '#/saft', 'Abrir') : '',
     lin(p.mensagens.email || p.mensagens.sms, 'E-mail e SMS', [p.mensagens.email ? 'E-mail configurado' : 'E-mail por configurar', p.mensagens.sms ? 'SMS configurado' : 'SMS por configurar',
-      p.mensagens.automaticos ? `${p.mensagens.automaticos} envio(s) automático(s) ligado(s)` : 'envios automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
+      p.mensagens.automaticos ? pl(p.mensagens.automaticos, 'envio automático ligado', 'envios automáticos ligados') : 'envios automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
     p.mensagens.automaticos && !p.mensagens.url_publica ? lin(false, 'Endereço público por definir', 'As mensagens automáticas saem sem a ligação para o paciente confirmar ou desmarcar.', '#/config/mensagens', 'Definir') : '',
     p.mensagens.cron ? '' : lin(false, 'Tarefas agendadas desligadas', 'Falta a variável CRON_SECRET (16 ou mais caracteres) no alojamento: sem ela não saem lembretes automáticos.', '', ''),
     p.segredos && !p.segredos.cifrados ? lin(false, 'Palavras-passe de envio por cifrar', 'A palavra-passe do e-mail e a chave do fornecedor de SMS estão guardadas sem cifra na base de dados. Defina a variável SEGREDO_APP (32 ou mais caracteres) no alojamento e volte a arrancar.', '', '') : '',
     p.segredos?.ilegiveis?.length ? lin(false, 'Palavras-passe de envio por repor', 'A palavra-passe do e-mail ou a chave de SMS foram cifradas com outra chave (por exemplo, uma cópia reposta noutra máquina). Volte a escrevê-las.', '#/config/mensagens', 'Escrever') : '',
-    u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', `${u.por_mudar_pw} utilizador(es) ainda não escolheram a sua palavra-passe.`, '#/config/utilizadores', 'Ver') : '',
-    u.sem_medico ? lin(false, 'Médicos sem ficha associada', `${u.sem_medico} utilizador(es) com perfil de médico não estão ligados a um médico e não veem pacientes.`, '#/config/utilizadores', 'Corrigir') : '',
+    u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', (u.por_mudar_pw === 1 ? '1 utilizador ainda não escolheu a sua palavra-passe.' : `${u.por_mudar_pw} utilizadores ainda não escolheram a sua palavra-passe.`), '#/config/utilizadores', 'Ver') : '',
+    u.sem_medico ? lin(false, 'Médicos sem ficha associada', (u.sem_medico === 1 ? '1 utilizador com perfil de médico não está ligado a um médico e não vê pacientes.' : `${u.sem_medico} utilizadores com perfil de médico não estão ligados a um médico e não veem pacientes.`), '#/config/utilizadores', 'Corrigir') : '',
     q.total ? lin(!q.a_caducar && !q.por_faturar && q.entidade_ok, 'Cheques-dentista', [!q.entidade_ok && 'falta o NIF da entidade que os paga', q.a_caducar && `${q.a_caducar} a caducar por utilizar`,
-      q.por_faturar && `${q.por_faturar} por faturar`, q.por_receber && `${q.por_receber} faturado(s) à espera de pagamento`].filter(Boolean).join(' · ') || 'Nada a caducar nem por faturar.', q.entidade_ok ? '#/cheques' : '#/config/cheque', q.entidade_ok ? 'Abrir' : 'Preencher') : '',
+      q.por_faturar && `${q.por_faturar} por faturar`, q.por_receber && `${pl(q.por_receber, 'faturado', 'faturados')} à espera de pagamento`].filter(Boolean).join(' · ') || 'Nada a caducar nem por faturar.', q.entidade_ok ? '#/cheques' : '#/config/cheque', q.entidade_ok ? 'Abrir' : 'Preencher') : '',
     lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
-  ].join('');
+    ...entidadesPainel(p),
+    demoFatSeguir(p.dados?.demo_faturacao) ? lin(false, 'Dados de demonstração', `A preparar a faturação de exemplo: <span class="demo-fat">${demoFatTexto(p.dados.demo_faturacao)}</span>. Avança sozinha enquanto um administrador tiver a aplicação aberta; esta linha desaparece quando acabar.`, '', '') : '',
+  ].filter(Boolean);
+}
+// Dados de demonstração num alojamento (DEMO=1): a faturação de exemplo faz-se aos lotes. Enquanto houver trabalho, o browser do administrador
+// pede o lote seguinte (um pedido de cada vez) e atualiza o progresso onde ele estiver à vista. → true enquanto houver trabalho
+let demoFatAtivo = false;
+const demoFatTexto = e => `${e.feitos} de ${e.total || '…'} documentos`;
+function demoFatSeguir(e) {
+  if (!e) return false;
+  if (!demoFatAtivo) {
+    demoFatAtivo = true;
+    (async () => {
+      for (let falhas = 0; falhas < 5;) {
+        let r; try { r = await api('POST', '/admin/demo', {}); falhas = 0; } catch { falhas++; await new Promise(f => setTimeout(f, 4000)); continue; }
+        if (!r.pendente) { document.querySelectorAll('.demo-fat').forEach(s => { s.textContent = 'concluída'; }); break; }
+        document.querySelectorAll('.demo-fat').forEach(s => { s.textContent = demoFatTexto(r.pendente); });
+      }
+      demoFatAtivo = false;
+    })();
+  }
+  return true;
+}
+// Início do administrador: o mês em números, o que está por tratar e os atalhos; o que é técnico fica recolhido em "Sistema"
+function painelInicio(p) {
+  const n = p.numeros, u = p.utilizadores, porTratar = painelLinhas(p).filter(l => l.ok === false);
+  const num = (l, v, sub) => `<div><dt>${l}</dt><dd class="num">${v}</dd>${sub ? `<dd class="small muted">${sub}</dd>` : ''}</div>`;
+  return `<div class="card" id="in-painel"><div class="row between"><h3>Painel${porTratar.length ? ` <span class="badge danger n" title="Por tratar">${porTratar.length}</span>` : ''}</h3><a class="lnk" href="#/config/painel">Ver tudo</a></div>
+    <dl class="pn-nums">${num('Faturado este mês', eur(n.faturado_mes), 'recebido ' + eur(n.recebido_mes))}${num('Marcações este mês', n.marcacoes_mes, pl(n.documentos_mes, 'documento emitido', 'documentos emitidos'))}
+      ${num('Pacientes ativos', n.pacientes, n.pacientes_mes ? `${pl(n.pacientes_mes, 'novo')} este mês` : 'nenhum novo este mês')}</dl>
+    ${porTratar.length ? `<ul class="pn-avisos" aria-label="Por tratar">${porTratar.map(l => `<li><span class="grow"><b>${l.titulo}</b><br><span class="muted small">${l.texto}</span></span>${l.href ? `<a class="lnk" href="${l.href}">${l.acao}</a>` : ''}</li>`).join('')}</ul>`
+      : '<div class="muted small pn-ok">Nada por tratar: faturação, cópia de segurança e mensagens em ordem.</div>'}
+    <div class="row pn-atalhos"><a class="btn sm" href="#/estatisticas">Estatísticas</a><a class="btn sm" href="#/config/utilizadores">Utilizadores</a><a class="btn sm" href="#/config/backup">Cópia de segurança</a></div>
+    <details class="mais-dados"><summary>Sistema</summary><div class="small muted" style="margin-top:6px">Dados guardados: ${painelMb(p.dados.base_bytes)}${p.dados.ficheiros ? ` e ${pl(p.dados.ficheiros, 'anexo')} (${painelMb(p.dados.ficheiros_bytes)})` : ''} · ${pl(u.ativos, 'utilizador ativo', 'utilizadores ativos')}, ${u.sessoes.length} com sessão aberta ·
+      ${pl(u.falhados_24h, 'entrada falhada', 'entradas falhadas')} em 24 horas · versão ${esc(p.versao)}, ${p.alojamento === 'remoto' ? 'alojada na Internet' : 'instalada neste computador'}. <a href="#/config/registos">Registos</a></div></details></div>`;
+}
+async function painelAdmin(body) {
+  if (App.user.perfil !== 'admin') { body.innerHTML = '<div class="alert">Sem permissão: o painel é só para administradores.</div>'; return; }
+  const p = await GET('admin'), u = p.utilizadores, n = p.numeros, mb = painelMb;
+  const estado = painelLinhas(p).map(({ ok, titulo, texto, href, acao }) => `<tr><td class="nowrap"><span class="badge ${ok === null ? '' : ok ? 'info' : 'danger'}">${ok === null ? 'Info' : ok ? 'Feito' : 'Por fazer'}</span></td>
+    <td><b>${titulo}</b><br><span class="muted small">${texto}</span></td><td class="right nowrap">${href ? `<a href="${href}">${acao}</a>` : ''}</td></tr>`).join('');
   body.innerHTML = `
     <div class="facts">
-      <div class="fact"><div class="l">Pacientes ativos</div><div class="v">${n.pacientes}</div><div class="small muted">${n.pacientes_mes} novo(s) este mês</div></div>
-      <div class="fact"><div class="l">Marcações este mês</div><div class="v">${n.marcacoes_mes}</div><div class="small muted">${n.documentos_mes} documento(s) emitido(s)</div></div>
+      <div class="fact"><div class="l">Pacientes ativos</div><div class="v">${n.pacientes}</div><div class="small muted">${pl(n.pacientes_mes, 'novo')} este mês</div></div>
+      <div class="fact"><div class="l">Marcações este mês</div><div class="v">${n.marcacoes_mes}</div><div class="small muted">${pl(n.documentos_mes, 'documento emitido', 'documentos emitidos')}</div></div>
       <div class="fact"><div class="l">Faturado este mês</div><div class="v">${eur(n.faturado_mes)}</div><div class="small muted">Recebido ${eur(n.recebido_mes)}</div></div>
-      <div class="fact"><div class="l">Dados guardados</div><div class="v">${mb(p.dados.base_bytes)}</div><div class="small muted">${p.dados.ficheiros} anexo(s), ${mb(p.dados.ficheiros_bytes)}</div></div>
+      <div class="fact"><div class="l">Dados guardados</div><div class="v">${mb(p.dados.base_bytes)}</div><div class="small muted">${p.dados.ficheiros ? `${pl(p.dados.ficheiros, 'anexo')}, ${mb(p.dados.ficheiros_bytes)}` : 'sem anexos'}</div></div>
     </div>
     <h2>Estado do sistema</h2>
     <div class="tbl-wrap"><table id="pa-estado"><tbody>${estado}</tbody></table></div>
     <div class="grid g2" style="margin-top:12px">
-      <div><h2>Quem está ligado</h2>${table(u.sessoes, [{ h: 'Utilizador', f: r => esc(r.nome) }, { h: 'Perfil', f: r => esc(r.perfil) }, { h: 'Entrou', cls: 'nowrap', f: r => fmtDT(r.desde) }], { empty: 'Ninguém' })}
-        <div class="small muted" style="margin-top:6px">${u.ativos} utilizador(es) ativo(s). <a href="#/config/utilizadores">Gerir utilizadores</a></div></div>
+      <div><h2>Quem está ligado</h2>${table(u.sessoes, [{ h: 'Utilizador', f: r => esc(r.nome) }, { h: 'Perfil', f: r => esc({ admin: 'Administrador', medico: 'Médico', rececao: 'Receção', assistente: 'Assistente' }[r.perfil] || r.perfil) }, { h: 'Entrou', cls: 'nowrap', f: r => fmtDT(r.desde) }], { empty: 'Ninguém' })}
+        <div class="small muted" style="margin-top:6px">${pl(u.ativos, 'utilizador ativo', 'utilizadores ativos')}. <a href="#/config/utilizadores">Gerir utilizadores</a></div></div>
       <div><h2>Atividade recente</h2>${table(p.atividade, [{ h: 'Quando', cls: 'nowrap', f: r => fmtDT(r.data) }, { h: 'Quem', f: r => esc(r.user_nome || '—') }, { h: 'O quê', f: r => `${esc(r.acao)}${r.detalhe ? ` <span class="muted small">${esc(String(r.detalhe).slice(0, 60))}</span>` : ''}` }], { empty: 'Sem registos' })}
         <div class="small muted" style="margin-top:6px"><a href="#/config/registos">Ver todos os registos</a></div></div>
     </div>

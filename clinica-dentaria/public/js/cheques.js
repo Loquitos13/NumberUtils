@@ -18,7 +18,7 @@ function chqMais(c) {
   if (!chqGere()) return [];
   const aberto = ['por_utilizar', 'em_tratamento', 'utilizado', 'caducado'].includes(c.estado);
   return [['por_utilizar', 'em_tratamento'].includes(c.estado) && ['atos', 'Ligar atos…'], c.estado === 'em_tratamento' && ['concluir', 'Concluir sem faturar'], c.estado === 'utilizado' && ['reabrir', 'Reabrir tratamento'],
-    c.documento_id && c.estado !== 'pago' && ['doc', 'Ver fatura'], c.estado === 'pago' && ['desfazer', 'Desfazer «pago»'], aberto && ['editar', 'Editar…'], aberto && ['anular', 'Anular cheque…']].filter(Boolean);
+    c.documento_id && c.estado !== 'pago' && ['doc', 'Ver fatura'], c.recibo_id && ['recibo', 'Ver recibo'], c.estado === 'pago' && (c.recibo_id ? ['anular-recibo', 'Anular recibo…'] : ['desfazer', 'Desfazer «pago»']), aberto && ['editar', 'Editar…'], aberto && ['anular', 'Anular cheque…']].filter(Boolean);
 }
 const chqAcoesHtml = c => {
   const a = chqAcao(c), mais = chqMais(c).filter(([k]) => !a || k !== a[0]);
@@ -36,6 +36,9 @@ function chqLigar(root, rows, redo, paciente) {
       if (a === 'atos') return chequeAtos(c, redo);
       if (a === 'editar') return chequeForm(c, p, redo);
       if (a === 'doc') return verDocumento(c.documento_id);
+      if (a === 'recibo') return verDocumento(c.recibo_id);
+      // desfazer o "pago" é anular o recibo, pelo caminho de sempre (documentos/:id/anular): o cheque volta a faturado, por receber
+      if (a === 'anular-recibo') return anularDlg(c.recibo_numero, `documentos/${c.recibo_id}/anular`, () => { toast(`O cheque n.º ${c.numero} voltou a faturado, por receber`); redo(); });
       if (a === 'pago') return chequePago(c, redo);
       if (a === 'faturar') return await chequeFaturar(c, redo);
       if (a === 'concluir' || a === 'reabrir' || a === 'desfazer') {
@@ -69,10 +72,18 @@ async function chequeFaturar(c, redo, extra = {}) {
 function chequePago(c, redo) {
   modal({ title: `Recebido do SNS — cheque n.º ${c.numero}`, size: 'sm', semCtrlS: true, body: `<form class="form-grid">
       <div class="s4 small muted">${esc(c.documento_numero || '')} · ${eur(c.valor)} · ${esc(c.paciente_nome || '')}</div>
-      ${fld('Data do recebimento', inp('data', isoDate(), `type="date" max="${isoDate()}" required autofocus`), 's2')}${fld('Meio', sel('metodo', optsArr(meiosPagamento(), 'Transferência')), 's2')}
-      <div class="s4 small muted">Fica registada a data; não é emitido recibo.</div></form>`,
+      ${fld('Data do pagamento', inp('data', isoDate(), `type="date" max="${isoDate()}" required autofocus`), 's2')}${fld('Meio', sel('metodo', optsArr(meiosPagamento(), 'Transferência')), 's2')}
+      <div class="s4 small muted">É emitido o recibo da fatura, em nome da entidade pagadora e com esta data. A fatura fica saldada.</div></form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Dar como pago', cls: 'primary', onClick: async x => {
-    await POST(`cheques/${c.id}/estado`, { estado: 'pago', ...readForm($('form', x.body)) }); toast('Cheque dado como pago'); redo();
+    const f = readForm($('form', x.body));
+    if (!f.data) throw new Error('Indique a data do pagamento');
+    let r;
+    try { r = await POST(`cheques/${c.id}/estado`, { estado: 'pago', ...f }); } catch (e) {
+      if (e.codigo !== 'relogio' || !await confirmDlg(e.message, 'Emitir assim mesmo')) throw e;
+      r = await POST(`cheques/${c.id}/estado`, { estado: 'pago', ...f, confirmar_relogio: true });
+    }
+    toast(r.recibo_numero ? `Cheque n.º ${c.numero} dado como pago: recibo ${r.recibo_numero}` : 'Cheque dado como pago'); redo();
+    if (r.recibo_id) verDocumento(r.recibo_id);
   } }] });
 }
 
@@ -95,7 +106,7 @@ async function chequeForm(c, p, onSaved) {
     if (!pid) throw new Error('Escolha o paciente');
     if (!f.numero.trim()) throw new Error('Escreva o número do cheque');
     if (!f.validade) throw new Error('Indique a validade (a data que vem no cheque)');
-    const corpo = { numero: f.numero, validade: f.validade, ordem: f.ordem, data_emissao: f.data_emissao, medico_id: f.medico_id ? Number(f.medico_id) : null, notas: f.notas, ...(f.tipo ? { tipo: f.tipo } : {}), ...(f.valor !== '' ? { valor: Number(f.valor) } : {}) };
+    const corpo = { numero: f.numero, validade: f.validade, ordem: f.ordem, data_emissao: f.data_emissao, medico_id: f.medico_id ? Number(f.medico_id) : null, notas: f.notas, ...(f.tipo ? { tipo: f.tipo } : {}), ...(f.valor ? { valor: f.valor } : {}) }; // vazio (null): fica o valor por omissão, que o servidor conhece
     novo ? await POST('cheques', { ...corpo, paciente_id: pid }) : await PUT('cheques/' + c.id, corpo);
     toast(novo ? 'Cheque-dentista registado' : 'Cheque guardado'); onSaved && onSaved();
   } }], onOpen: x => {
@@ -123,6 +134,29 @@ async function chequeAtos(c, redo) {
   } }] : [])] });
 }
 
+// ---------- "Pago por" no odontograma e na consulta ----------
+// cheques que o paciente pode usar agora (por utilizar ou em tratamento, dentro da validade); sem cheques na ficha nem se pergunta ao servidor
+const chequesAtivos = async p => p.cheques?.total ? (await GET(`cheques?paciente_id=${p.id}&estado=ativos`)).rows.filter(c => !c.fora_de_prazo) : [];
+// escolha compacta para os atos que se registam a seguir; sem cheque ativo não aparece nada
+const pagoPorHtml = (chqs, escolhido) => !chqs.length ? '' : `<div class="pago-por"><span class="small muted" id="pago-por-l">Pago por</span><span class="seg" role="group" aria-labelledby="pago-por-l">
+    <button type="button" data-pago="" class="${escolhido ? '' : 'on'}" aria-pressed="${!escolhido}">Paciente</button>${chqs.map(c => `<button type="button" data-pago="${c.id}" class="${escolhido === c.id ? 'on' : ''}" aria-pressed="${escolhido === c.id}"
+      title="Cheque-dentista n.º ${esc(c.numero)} · ${eur(c.valor)} · válido até ${fmtDate(c.validade)}: paga o SNS, o paciente não paga">Cheque n.º ${esc(c.numero)}</button>`).join('')}</span></div>`;
+// marca de um ato numa lista: "Cheque" (carregar desliga, enquanto o cheque não estiver faturado) ou, havendo cheque ativo, "+ Cheque" para o ligar
+function chequeMarca(t, chqs) {
+  if (t.cheque_id) {
+    return ['faturado', 'pago'].includes(t.cheque_estado) ? `<span class="badge chq-m" title="Faturado ao SNS pelo cheque-dentista n.º ${esc(t.cheque_numero)}">Cheque</span>`
+      : `<button type="button" class="badge chq-m" data-chq-des="${t.id}" title="Pago pelo cheque-dentista n.º ${esc(t.cheque_numero)}. Carregue para voltar a ser pago pelo paciente." aria-label="Cheque n.º ${esc(t.cheque_numero)}: retirar ${esc(t.descricao)} do cheque">Cheque</button>`;
+  }
+  return chqs.length && !t.documento_id && !t.oferta_motivo ? `<button type="button" class="badge chq-m nao" data-chq-lig="${t.id}" title="Passar para o cheque-dentista: paga o SNS, o paciente não paga" aria-label="Passar ${esc(t.descricao)} para o cheque-dentista">+ Cheque</button>` : '';
+}
+// liga as marcas de um contentor: usa a rota de sempre (cheques/:id/atos), que valida paciente, validade, fatura e perfil
+function chequeMarcasLigar(root, trat, chqs, escolhido, redo) {
+  const mudar = (b, fn, msg) => { b.onclick = async () => { b.disabled = true; try { await fn(); toast(msg()); } catch (e) { toast(e.message, true); } redo(); }; };
+  $$('[data-chq-des]', root).forEach(b => { const t = byId(trat, b.dataset.chqDes); mudar(b, () => POST(`cheques/${t.cheque_id}/atos`, { desligar: [t.id] }), () => `${t.descricao}: volta a ser pago pelo paciente`); });
+  $$('[data-chq-lig]', root).forEach(b => { const t = byId(trat, b.dataset.chqLig), c = byId(chqs, escolhido()) || chqs[0];
+    mudar(b, () => POST(`cheques/${c.id}/atos`, { ligar: [t.id] }), () => `${t.descricao}: pago pelo cheque n.º ${c.numero}`); });
+}
+
 // ---------- ficha do paciente: separador "Cheque-dentista" ----------
 async function tabCheques(el, p) {
   const r = await GET(`cheques?paciente_id=${p.id}`), redo = () => render();
@@ -131,12 +165,12 @@ async function tabCheques(el, p) {
   el.innerHTML = `<div class="card"><div class="row" style="margin-bottom:10px"><h2 class="h-card" style="margin:0">Cheque-dentista</h2><div class="spacer"></div>
       ${chqGere() ? '<button class="primary" id="chq-novo">Registar cheque</button>' : ''}</div>
     ${chqGere() && r.entidade && !r.entidade.configurada && r.rows.length ? `<div class="alert" style="margin-bottom:10px">Falta o NIF da entidade que paga os cheques: sem ele não se emite a fatura. ${App.user.perfil === 'admin' ? '<a href="#/config/cheque">Preencher</a>' : 'Peça ao administrador para o preencher em Configuração › Cheque-dentista.'}</div>` : ''}
-    <div class="tbl-wrap">${table(r.rows, [
-    { h: 'N.º', cls: 'nowrap', f: c => `<b class="num">${esc(c.numero)}</b>${c.ordem ? ` <span class="muted small">${c.ordem}.º</span>` : ''}` },
-    { h: 'Válido até', cls: 'nowrap num', f: c => fmtDate(c.validade) }, { h: 'Estado', f: chequeChip },
-    { h: 'Atos pelo cheque', f: atos }, { h: 'Valor', cls: 'right nowrap', f: c => eur(c.valor) },
-    { h: 'Fatura', cls: 'nowrap', f: c => c.documento_id ? `<a href="#" data-chq="doc" data-id="${c.id}" class="num">${esc(c.documento_numero)}</a>${c.pago_em ? `<div class="small muted">pago ${fmtDate(c.pago_em)}</div>` : ''}` : '' },
-    { h: '', cls: 'right nowrap', f: chqAcoesHtml },
+    <div class="tbl-wrap fichas-sm fichas-linhas chq-l">${table(r.rows, [
+    { h: 'N.º', cls: 'nowrap f-quem', f: c => `<span class="f-rot">Cheque </span><b class="num">${esc(c.numero)}</b>${c.ordem ? ` <span class="muted small">${c.ordem}.º</span>` : ''}` },
+    { h: 'Válido até', cls: 'nowrap num f-meta', f: c => `<span class="f-rot">até </span>${fmtDate(c.validade)}` }, { h: 'Estado', cls: 'f-est', f: chequeChip },
+    { h: 'Atos pelo cheque', cls: 'f-linha', f: atos }, { h: 'Valor', cls: 'right nowrap f-val', f: c => eur(c.valor) },
+    { h: 'Fatura', cls: 'nowrap f-linha', f: c => c.documento_id ? `<a href="#" data-chq="doc" data-id="${c.id}" class="num">${esc(c.documento_numero)}</a>${c.pago_em ? `<div class="small muted">pago ${fmtDate(c.pago_em)}${c.recibo_id ? ` · <a href="#" data-chq="recibo" data-id="${c.id}" class="num">${esc(c.recibo_numero)}</a>` : ''}</div>` : ''}` : '' },
+    { h: '', cls: 'right nowrap f-fim', f: chqAcoesHtml },
   ], { empty: 'Sem cheques-dentista registados. Quando o paciente trouxer um, registe o número e a validade.', rowCls: c => ['caducado', 'anulado'].includes(c.estado) ? 'off' : '' })}</div></div>`;
   if ($('#chq-novo')) $('#chq-novo').onclick = () => chequeForm(null, p, redo);
   chqLigar(el, r.rows, redo, p);
@@ -154,7 +188,15 @@ route('cheques', async view => {
     { h: 'Valor', cls: 'right nowrap', f: c => eur(c.valor), csv: c => String(c.valor).replace('.', ',') },
     { h: 'Fatura', cls: 'nowrap', f: c => c.documento_id ? `<a href="#" data-chq="doc" data-id="${c.id}" class="num">${esc(c.documento_numero)}</a>` : '', csv: c => c.documento_numero || '' },
     { h: 'Faturado em', cls: 'nowrap num', f: c => fmtDate(c.documento_data) }, { h: 'Recebido em', cls: 'nowrap num', f: c => fmtDate(c.pago_em) },
+    { h: 'Recibo', cls: 'nowrap', f: c => c.recibo_id ? `<a href="#" data-chq="recibo" data-id="${c.id}" class="num">${esc(c.recibo_numero)}</a>` : '', csv: c => c.recibo_numero || '' },
   ];
+  // no ecrã: menos colunas (o utente SNS vai por baixo do nome; a data vai com a fatura e com o recibo). O ficheiro exportado leva as colunas todas (cols).
+  const vis = [{ ...cols[0], cls: 'nowrap f-meta', f: c => `<span class="f-rot">Cheque </span><b class="num">${esc(c.numero)}</b>` },
+    { h: 'Paciente', cls: 'f-quem', f: c => `<a href="#/paciente/${c.paciente_id}/cheques">${esc(c.paciente_nome)}</a>${c.paciente_sns ? `<div class="small muted num">SNS ${esc(c.paciente_sns)}</div>` : ''}` },
+    { ...cols[3], cls: 'f-fora' }, { ...cols[4], cls: 'nowrap num f-meta', f: c => `<span class="f-rot">até </span>${fmtDate(c.validade)}` }, { ...cols[5], cls: 'f-est' }, { ...cols[6], cls: 'right num f-fora' }, { ...cols[7], cls: 'right nowrap f-val' },
+    { h: 'Fatura', cls: 'nowrap f-linha', f: c => c.documento_id ? `${cols[8].f(c)}<div class="small muted num">${fmtDate(c.documento_data)}</div>` : '' },
+    { h: 'Recebido', cls: 'nowrap f-fora', f: c => c.pago_em ? `<span class="num">${fmtDate(c.pago_em)}</span>${c.recibo_id ? `<div class="small">${cols[11].f(c)}</div>` : ''}` : '' },
+    { h: '', cls: 'right nowrap f-fim', f: chqAcoesHtml }];
   view.innerHTML = `<div class="page-head"><h1>Faturação</h1><div class="spacer"></div>${chqGere() ? '<button class="primary" id="chq-novo">Registar cheque</button>' : ''}</div>
     ${secTabs(SEC_FAT, '#/cheques')}
     ${chqGere() && r.entidade && !r.entidade.configurada ? `<div class="alert" id="chq-ent">Falta o NIF da entidade que paga os cheques-dentista (a ULS da área da clínica): sem ele não se emite a fatura. ${App.user.perfil === 'admin' ? '<a href="#/config/cheque">Preencher em Configuração › Cheque-dentista</a>' : 'Peça ao administrador para o preencher em Configuração › Cheque-dentista.'}</div>` : ''}
@@ -164,8 +206,8 @@ route('cheques', async view => {
     <div class="card"><div class="row" style="margin-bottom:10px">
       <select id="chq-estado" aria-label="Estado" style="width:auto">${optsArr([['', 'Todos os estados'], ['ativos', 'Por utilizar e em tratamento'], ...r.estados], CHQ.estado)}</select>
       <input type="month" id="chq-mes" aria-label="Mês" value="${esc(CHQ.mes)}" style="width:auto"> ${CHQ.mes ? '<button class="sm ghost" id="chq-mes-x">Todos os meses</button>' : ''}
-      <div class="spacer"></div><span class="muted small">${r.rows.length} cheque(s)</span><button class="sm" id="chq-csv">Exportar</button></div>
-      <div class="tbl-wrap">${table(r.rows, [...cols, { h: '', cls: 'right nowrap', f: chqAcoesHtml }], { empty: CHQ.estado || CHQ.mes ? 'Nenhum cheque com este filtro' : 'Ainda não há cheques-dentista registados', rowCls: c => ['caducado', 'anulado'].includes(c.estado) ? 'off' : '' })}</div>
+      <div class="spacer"></div><span class="muted small">${pl(r.rows.length, 'cheque')}</span><button class="sm" id="chq-csv">Exportar</button></div>
+      <div class="tbl-wrap fichas-sm fichas-linhas chq-l">${table(r.rows, vis, { empty: CHQ.estado || CHQ.mes ? 'Nenhum cheque com este filtro.' : 'Ainda não há cheques-dentista. Quando um paciente trouxer um, registe o número e a validade em «Registar cheque».', rowCls: c => ['caducado', 'anulado'].includes(c.estado) ? 'off' : '' })}</div>
       <div class="small muted" style="margin-top:6px">O mês é o da validade (cheques por usar), o da fatura (faturados) ou o do recebimento (pagos).</div></div>`;
   $('#chq-estado').onchange = e => { CHQ.estado = e.target.value; render(); };
   $('#chq-mes').onchange = e => { CHQ.mes = e.target.value; render(); };

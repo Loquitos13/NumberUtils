@@ -5,7 +5,7 @@ route('pacientes', async (view) => {
   view.innerHTML = `<div class="page-head"><h1>${App.user.perfil === 'medico' ? 'Os meus pacientes' : 'Pacientes'}</h1><div class="spacer"></div>
     <label class="check"><input type="checkbox" id="pl-inat"> Incluir inativos</label>
     <button id="pl-csv">Exportar</button></div>
-    <div class="card"><input id="pl-q" placeholder="Pesquisar por nome, NIF, telemóvel, e-mail ou n.º de processo…" style="margin-bottom:12px"><div id="pl-res"></div></div>`;
+    <div class="card"><input id="pl-q" placeholder="Pesquisar por nome, NIF, telemóvel, e-mail ou n.º de processo…"><div id="pl-res"></div></div>`;
   let rows = [], lim = 500;
   const cols = [
     // telemóvel (.fichas-sm): fica o n.º, o nome e o telemóvel numa linha por paciente; o resto está na ficha
@@ -14,7 +14,7 @@ route('pacientes', async (view) => {
     { h: 'Médico', cls: 'f-fora', f: p => esc(p.medico_nome) }, { h: 'Entidade', cls: 'f-fora', f: p => esc(p.entidade_nome) },
   ];
   const load = async () => {
-    rows = await GET(`pacientes?limit=${lim}&ativos=${$('#pl-inat').checked ? 0 : 1}&q=${encodeURIComponent($('#pl-q').value)}`);
+    rows = await ultima('pacientes', GET(`pacientes?limit=${lim}&ativos=${$('#pl-inat').checked ? 0 : 1}&q=${encodeURIComponent($('#pl-q').value)}`));
     const q = $('#pl-q').value.trim();
     $('#pl-res').innerHTML = !rows.length ? `<div class="empty">${q ? `Nenhum paciente com «${esc(q)}».` : 'Ainda não há pacientes.'}<div style="margin-top:8px"><button type="button" id="pl-novo">${q ? `Criar paciente «${esc(q)}»` : 'Novo paciente'}</button></div></div>`
       : `<div class="tbl-wrap fichas-sm">${table(rows, cols, { onClick: p => go('#/paciente/' + p.id), rowCls: p => p.ativo ? '' : 'off', caption: 'Pacientes' })}</div>
@@ -50,7 +50,7 @@ async function editPaciente(id, onSaved, prefill = {}) {
     <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar — titular (deixe vazio se for o titular)')}</div>
     ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor) — na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
     <datalist id="dl-nac">${['Portuguesa', 'Brasileira', 'Angolana', 'Cabo-verdiana', 'Espanhola', 'Francesa', 'Inglesa', 'Ucraniana', 'Romena'].map(n => `<option value="${n}">`).join('')}</datalist>
-    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}
+    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}${fld('Validade do seguro', inp('seguro_validade', p.seguro_validade, 'type="date"'))}
     ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
     ${fld('Razão da 1.ª visita', sel('razao_visita_id', opts(lk.razoes, p.razao_visita_id, { empty: '—', label: 'descricao', only: x => x.ativo })), 's2')}
     ${fld('Observações', txt('notas', p.notas), 's4')}
@@ -94,10 +94,10 @@ function escolherFoto(pid) {
 
 // ---------- ficha do paciente ----------
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
-  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
+  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos'], ['plano', 'Plano por fases'], ['imagens', 'Imagens']];
 
 // os separadores de todos os dias ficam à vista; os de uso raro vão para "Mais" (o que estiver aberto aparece no próprio botão)
-const FICHA_RAROS = ['perio', 'anamnese', 'proteses', 'anexos', 'contactos'];
+const FICHA_RAROS = ['perio', 'plano', 'imagens', 'anamnese', 'proteses', 'anexos', 'contactos'];
 function fichaTabs(id, tab, p) {
   if (!FICHA_TABS.some(([k]) => k === tab)) tab = 'resumo';
   const tabs = FICHA_TABS.filter(([k]) => (k !== 'contactos' || podeComercial()) && (k !== 'cheques' || tab === 'cheques' || p.cheques?.total || p.cheques?.elegivel));
@@ -109,26 +109,31 @@ function fichaTabs(id, tab, p) {
 
 route('paciente', async (view, [id, tab = 'resumo']) => {
   const p = await GET(`pacientes/${id}/resumo`);
-  view.innerHTML = `<div class="card" style="padding:14px 16px">
-    <div class="row">
-      <button type="button" id="pf-foto" class="ghost" style="padding:0;border-radius:50%" title="Alterar foto" aria-label="${p.foto ? '' : esc(iniciais(p.nome)) + ', '}Alterar foto de ${esc(p.nome)}">${p.foto ? `<img class="avatar" src="${esc(p.foto)}" alt="">`
+  // cabeçalho da ficha: o nome é a coisa maior do ecrã; por baixo, uma linha de dados; a conta só ganha cor quando há dívida ou crédito
+  const sd = p.saldo.saldo, conta = sd > 0 ? `<span class="muted small">Em dívida</span><span class="ficha-valor danger num">${eur(sd)}</span>` : sd < 0 ? `<span class="muted small">Crédito</span><span class="ficha-valor ok num">${eur(-sd)}</span>` : '<span class="muted small">Conta em dia</span>';
+  view.innerHTML = `<header class="ficha-head">
+    <div class="ficha-id">
+      <button type="button" id="pf-foto" class="ghost" title="Alterar foto" aria-label="${p.foto ? '' : esc(iniciais(p.nome)) + ', '}Alterar foto de ${esc(p.nome)}">${p.foto ? `<img class="avatar" src="${esc(p.foto)}" alt="">`
         : `<span class="avatar">${esc(iniciais(p.nome))}</span>`}</button>
-      <div><h1 style="margin:0">${p.titulo && p.titulo !== 'Criança' ? `<span class="muted" style="font-weight:400">${esc(p.titulo)}</span> ` : ''}${esc(p.nome)} ${p.ativo ? '' : '<span class="badge">Inativo</span>'}</h1>
-        <div class="muted small">Processo n.º ${esc(p.numero)} · ${p.data_nasc ? `${fmtDate(p.data_nasc)} (${idade(p.data_nasc)} anos)` : 'sem data de nascimento'}
-        ${p.nif ? ' · NIF ' + esc(p.nif) : ''}${p.telemovel ? ' · Tlm. ' + esc(p.telemovel) : ''}${p.entidade_nome ? ' · ' + esc(p.entidade_nome) : ''}</div>
-        <div class="small">Médicos: ${p.medicos.map(a => esc(a.nome) + (a.motivo ? ` <span class="muted">(${esc(a.motivo)})</span>` : '')).join(' · ') || '<span class="muted">nenhum atribuído</span>'}
+      <div class="ficha-quem"><h1>${p.titulo && p.titulo !== 'Criança' ? `<span class="muted" style="font-weight:400">${esc(p.titulo)}</span> ` : ''}${esc(p.nome)} ${p.ativo ? '' : '<span class="badge">Inativo</span>'}</h1>
+        <div class="ficha-dados">Processo n.º <span class="cod">${esc(p.numero)}</span> · ${p.data_nasc ? `${idade(p.data_nasc)} anos <span class="muted">(${fmtDate(p.data_nasc)})</span>` : 'sem data de nascimento'}
+        ${p.nif ? ' · NIF <span class="num">' + esc(p.nif) + '</span>' : ''}${p.telemovel ? ' · Tlm. <span class="num">' + esc(p.telemovel) + '</span>' : ''}${p.entidade_nome ? ' · ' + esc(p.entidade_nome) : ''}</div>
+        <div class="ficha-medicos"><span class="muted">Médicos:</span> ${p.medicos.map(a => esc(a.nome) + (a.motivo ? ` <span class="muted">(${esc(a.motivo)})</span>` : '')).join(' · ') || '<span class="muted">nenhum atribuído</span>'}
           ${['admin', 'rececao'].includes(App.user.perfil) ? '<button type="button" class="ghost sm" id="pf-medicos">Atribuir…</button>' : ''}</div></div>
-      <div class="spacer"></div>
-      ${p.saldo.saldo > 0 ? `<button type="button" id="pf-saldo" class="ghost right" title="Receber pagamento" aria-label="Saldo em dívida ${eur(p.saldo.saldo)}: receber pagamento">` : '<div class="right">'}<div class="muted small">Saldo</div><div class="bold ${p.saldo.saldo > 0 ? 'danger' : 'ok'}" style="font-size:1.2rem">${eur(p.saldo.saldo)}</div>${p.saldo.saldo > 0 ? '</button>' : '</div>'}
+    </div>
+    <div class="ficha-lado">
+      ${sd > 0 ? `<button type="button" id="pf-saldo" class="ghost ficha-conta" title="Receber pagamento" aria-label="Saldo em dívida ${eur(sd)}: receber pagamento">${conta}</button>` : `<div class="ficha-conta">${conta}</div>`}
       <div class="row" style="flex-wrap:nowrap"><button id="pf-edit">Editar</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
           <button role="menuitem" id="pf-vaga">Procurar vaga</button><button role="menuitem" id="pf-esp">Lista de espera</button><button role="menuitem" id="pf-print">Imprimir ficha</button>${p.foto ? '<button role="menuitem" id="pf-foto-rm">Remover foto</button>' : ''}</div></details></div>
     </div>
+    <div class="ficha-avisos">
     ${alertasHtml(p)}<div id="pf-portal"></div>
-    ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}" style="margin:10px 0 0">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
-    ${p.anamnese?.atualizado_em ? '' : `<div class="alert" style="margin:10px 0 0">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
-    ${!p.rgpd_consent ? '<div class="alert" style="margin:10px 0 0">Sem consentimento RGPD registado.</div>' : ''}
-  </div>
+    ${(tab === 'cheques' ? [] : p.cheques?.ativos || []).map(c => `<div class="alert${c.alerta ? '' : ' info'}">Cheque-dentista n.º <b class="num">${esc(c.numero)}</b> ${c.estado === 'em_tratamento' ? 'em tratamento' : 'por utilizar'}, válido até ${fmtDate(c.validade)}${c.alerta ? ` (${c.dias > 0 ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : 'caduca hoje'})` : ''}. <a href="#/paciente/${p.id}/cheques">Ver cheque</a></div>`).join('')}
+    ${p.anamnese?.atualizado_em ? '' : `<div class="alert">Anamnese por preencher. <a href="#/paciente/${p.id}/anamnese">Preencher anamnese</a></div>`}
+    <div id="pf-docs"></div>
+    </div>
+  </header>
   ${fichaTabs(id, tab, p)}
   <div id="pf-body"></div>`;
   $$('.mais-menu button', view).forEach(b => b.addEventListener('click', () => { b.closest('details').open = false; }));
@@ -140,10 +145,11 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   $('#pf-print').onclick = () => imprimirFicha(p);
   if ($('#pf-foto-rm')) $('#pf-foto-rm').onclick = () => act(async () => { await PUT('t/pacientes/' + p.id, { foto: null }); render(); }, 'Foto removida');
   portalNaFicha(p);
+  docsNaFicha(p); // RGPD em falta e documentos por assinar (consentimentos.js)
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, documentos: tabDocumentos, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac, plano: tabPlano, imagens: tabImagens };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -175,40 +181,43 @@ async function tabResumo(el, p) {
   const [trat, notas] = await Promise.all([GET(`pacientes/${p.id}/tratamentos`), GET(`pacientes/${p.id}/notas`)]);
   const plan = trat.filter(t => t.estado === 'planeado');
   const morada = [p.morada, [p.cod_postal, p.localidade].filter(Boolean).join(' ')].filter(Boolean).map(esc).join('<br>');
-  el.innerHTML = `<div class="grid g3">
-    <div class="card"><h2 style="font-size:.92rem">Contactos</h2>
-      <div>${morada || '<span class="muted">Sem morada</span>'}</div>
-      <dl class="kv" style="margin-top:8px"><dt>Telemóvel</dt><dd class="num">${esc(p.telemovel || '—')}</dd>${p.telefone ? `<dt>Telefone</dt><dd class="num">${esc(p.telefone)}</dd>` : ''}<dt>E-mail</dt><dd>${esc(p.email || '—')}</dd></dl>
-      ${p.sns || p.cc || p.profissao ? `<div class="muted small" style="margin-top:8px">${[p.sns && 'SNS: ' + esc(p.sns), p.cc && 'CC: ' + esc(p.cc), p.profissao && 'Profissão: ' + esc(p.profissao)].filter(Boolean).join(' · ')}</div>` : ''}
-      <div class="muted small" style="margin-top:8px">${[p.medico_nome && `Médico: ${esc(p.medico_nome)}`, p.razao_nome && `1.ª visita: ${esc(p.razao_nome)}`, p.origem && `Chegou por: ${esc(p.origem)}`, `Criado em ${fmtDate(p.criado_em)}`,
-        p.alterado_em && `Alterado por ${esc(p.alterado_por_nome || '—')} em ${fmtDT(p.alterado_em)}`].filter(Boolean).join('<br>')}</div>
-      ${p.contacto_emergencia || p.telefone_emergencia ? `<div style="margin-top:8px"><span class="danger bold">Emergência:</span> ${esc(p.contacto_emergencia || '')} ${esc(p.telefone_emergencia || '')}</div>` : ''}
-      ${p.nacionalidade || p.idioma ? `<div class="muted small" style="margin-top:4px">${esc(p.nacionalidade || '')}${p.idioma ? ' · idioma ' + esc(p.idioma) : ''}</div>` : ''}
-      ${p.agregado.length || p.titular_nome ? `<h2 style="font-size:.92rem;margin-top:14px">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}
+  // folha de rosto: duas colunas de rótulo à esquerda e valor à direita, como um formulário preenchido; o que não existe não ocupa espaço
+  const kv = (l, v, cls = '') => v ? `<dt>${l}</dt><dd class="${cls}">${v}</dd>` : '';
+  const st = p.stats, sd = p.saldo;
+  const assid = [st.realizadas && pl(st.realizadas, 'realizada'), st.futuras && pl(st.futuras, 'futura'), st.faltas ? `<span class="danger">${pl(st.faltas, 'falta')}</span>` : (st.total ? 'sem faltas' : ''), st.inativas && pl(st.inativas, 'desmarcada')].filter(Boolean).join(' · ');
+  const conta = sd.faturado || sd.pago || sd.saldo ? [`faturado ${eur(sd.faturado)}`, `pago ${eur(sd.pago)}`, sd.saldo > 0 ? `<b class="danger">em dívida ${eur(sd.saldo)}</b>` : sd.saldo < 0 ? `<span class="ok">crédito ${eur(-sd.saldo)}</span>` : 'nada em dívida'].join(' · ').replace(/^f/, 'F') : 'Sem movimentos';
+  el.innerHTML = `<div class="ficha-rosto">
+    <section><h2 class="h-card">Contactos</h2>
+      <dl class="kv">${kv('Telemóvel', esc(p.telemovel || ''), 'num')}${kv('Telefone', esc(p.telefone || ''), 'num')}${kv('E-mail', esc(p.email || ''))}${kv('Morada', morada)}
+        ${p.contacto_emergencia || p.telefone_emergencia ? kv('<span class="danger">Emergência</span>', `${esc(p.contacto_emergencia || '')} <span class="num">${esc(p.telefone_emergencia || '')}</span>`) : ''}
+        ${kv('SNS', esc(p.sns || ''), 'num')}${kv('Cartão de Cidadão', esc(p.cc || ''), 'num')}${kv('Profissão', esc(p.profissao || ''))}${kv('Nacionalidade', esc(p.nacionalidade || ''))}${kv('Idioma', esc(p.idioma || ''))}
+        ${kv('Médico assistente', esc(p.medico_nome || ''))}${kv('1.ª visita', esc(p.razao_nome || ''))}${kv('Chegou por', esc(p.origem || ''))}
+        ${kv('Ficha criada', fmtDate(p.criado_em))}${p.alterado_em ? kv('Alterada', `${fmtDT(p.alterado_em)} <span class="muted">por ${esc(p.alterado_por_nome || '—')}</span>`) : ''}</dl>
+      ${!p.telemovel && !p.telefone && !p.email ? '<div class="muted">Sem contactos. <button type="button" class="ghost sm" id="pf-edit2">Preencher</button></div>' : ''}
+      ${p.agregado.length || p.titular_nome ? `<h2 class="h-card">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}
         ${p.agregado.map(m => `<div><a href="#/paciente/${m.id}">${esc(m.nome)}</a> <span class="muted small">${m.id === p.agregado_id ? '(titular)' : ''}${m.data_nasc ? ' ' + idade(m.data_nasc) + ' anos' : ''}</span></div>`).join('')}` : ''}
-      ${p.notas ? `<div class="alert info" style="margin-top:10px">${esc(p.notas)}</div>` : ''}</div>
-    <div class="card"><h2 style="font-size:.92rem">Consultas</h2>
-      <div><span class="muted">Próxima:</span> ${p.proxima ? `<a href="#" id="pf-prox" title="Abrir a marcação"><b>${fmtDT(p.proxima.inicio)}</b></a> · ${esc(p.proxima.medico_nome)}<br><span class="small">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</span>
-        ${p.proxima.nao_atribuido ? '' : '<div class="row" style="margin-top:6px"><button type="button" class="sm" id="pf-remarcar">Remarcar</button></div>'}`
-        : '<span class="muted">sem consulta marcada</span> <button type="button" class="sm" id="pf-marcar" style="margin-left:6px">Marcar</button>'}</div>
-      <div style="margin-top:10px"><span class="muted">Última:</span> ${p.ultima ? `${fmtDT(p.ultima.inicio)} · ${esc(p.ultima.medico_nome)} · ${esc(p.ultima.estado_nome)}` : '—'}</div>
-      <h2 style="font-size:.92rem;margin-top:16px">Financeiro</h2>
-      <div class="grid g3 small"><div><div class="muted">Faturado</div><b>${eur(p.saldo.faturado)}</b></div><div><div class="muted">Pago</div><b>${eur(p.saldo.pago)}</b></div>
-      <div><div class="muted">Em dívida</div><b class="${p.saldo.saldo > 0 ? 'danger' : ''}">${eur(p.saldo.saldo)}</b></div>
-      <div><div class="muted">Crédito</div><b class="ok">${eur(p.saldo.saldo < 0 ? -p.saldo.saldo : 0)}</b></div><div><div class="muted">Por realizar</div><b class="${p.por_realizar > 0 ? 'danger' : ''}">${eur(p.por_realizar)}</b></div></div>
-      <h2 style="font-size:.92rem;margin-top:16px">Assiduidade</h2>
-      <div class="grid g3 small"><div><div class="muted">Realizadas</div><b>${p.stats.realizadas || 0}</b></div><div><div class="muted">Faltas</div><b class="${p.stats.faltas ? 'danger' : ''}">${p.stats.faltas || 0}</b></div>
-      <div><div class="muted">Desmarcadas</div><b>${p.stats.inativas || 0}</b></div><div><div class="muted">Futuras</div><b>${p.stats.futuras || 0}</b></div><div><div class="muted">Total</div><b>${p.stats.total || 0}</b></div></div></div>
-    <div class="card"><h2 style="font-size:.92rem">Plano de tratamento (${plan.length})</h2>
-      ${plan.length ? plan.slice(0, 8).map(t => `<div class="row between small" style="padding:3px 0;border-bottom:1px solid var(--line2)"><span>${t.dente ? `<b>${esc(t.dente)}</b> ` : ''}${esc(t.descricao)}</span><span class="danger">${eur(liqTrat(t))}</span></div>`).join('')
-        + (plan.length > 8 ? `<div class="small" style="padding:4px 0"><a href="#/paciente/${p.id}/tratamentos">Ver todos (${plan.length})</a></div>` : '')
-        + `<div class="row between" style="margin-top:6px"><b>Por fazer${plan.length > 8 ? ` (${plan.length})` : ''}</b><b class="danger">${eur(plan.reduce((s, t) => s + liqTrat(t), 0))}</b></div>` : '<div class="muted">Sem tratamentos planeados</div>'}
-    </div></div>
-    <div class="card"><h2 style="font-size:.92rem">Últimas notas clínicas</h2>${notas.slice(0, 5).map(n => `<div style="padding:6px 0;border-bottom:1px solid var(--line2)"><div class="muted small">${fmtDT(n.data.replace(' ', 'T'))} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="muted">Sem notas</div>'}</div>`;
+      ${p.notas ? `<h2 class="h-card">Observações</h2><div class="ficha-obs">${esc(p.notas)}</div>` : ''}</section>
+    <section><h2 class="h-card">Consultas e conta</h2>
+      <dl class="kv">
+        <dt>Próxima consulta</dt><dd>${p.proxima ? `<a href="#" id="pf-prox" title="Abrir a marcação"><b class="num">${fmtDT(p.proxima.inicio)}</b></a> · ${esc(p.proxima.medico_nome)}${p.proxima.nao_atribuido ? '' : ' <button type="button" class="sm" id="pf-remarcar">Remarcar</button>'}
+          <div class="small muted">${[p.proxima.servico_nome, p.proxima.estado_nome].filter(Boolean).map(esc).join(' · ')}</div>`
+          : '<span class="muted">sem consulta marcada</span> <button type="button" class="sm" id="pf-marcar">Marcar</button>'}</dd>
+        ${kv('Última consulta', p.ultima ? `<span class="num">${fmtDT(p.ultima.inicio)}</span> · ${esc(p.ultima.medico_nome)} <span class="muted">· ${esc(p.ultima.estado_nome)}</span>` : '')}
+        ${kv('Assiduidade', assid)}
+        <dt>Conta</dt><dd>${conta}${p.por_realizar > 0 ? `<div class="small muted">Por realizar: ${eur(p.por_realizar)}</div>` : ''}</dd>
+        ${plan.length ? '' : `<dt>Plano de tratamento</dt><dd><span class="muted">Sem plano de tratamento</span> · <a href="#/paciente/${p.id}/odontograma">Criar</a></dd>`}
+        ${notas.length ? '' : `<dt>Notas clínicas</dt><dd><span class="muted">Sem notas</span> · <a href="#/paciente/${p.id}/notas">Escrever</a></dd>`}</dl>
+      ${plan.length ? `<h2 class="h-card">Plano de tratamento <span class="muted" style="font-weight:400">(${plan.length})</span></h2>
+        <div class="ficha-plano">${plan.slice(0, 8).map(t => `<div class="row between"><span>${t.dente ? `<b class="num">${esc(t.dente)}</b> ` : ''}${esc(t.descricao)}</span><span class="num">${eur(liqTrat(t))}</span></div>`).join('')}
+        <div class="row between ficha-plano-tot"><span>Por fazer${plan.length > 8 ? ` · <a href="#/paciente/${p.id}/tratamentos">ver todos (${plan.length})</a>` : ''}</span><b class="danger num">${eur(plan.reduce((s, t) => s + liqTrat(t), 0))}</b></div></div>` : ''}
+    </section></div>
+    ${notas.length ? `<section class="ficha-notas"><h2 class="h-card">Últimas notas clínicas</h2>${notas.slice(0, 5).map(n => `<div class="nota"><div class="muted small">${fmtDT(n.data.replace(' ', 'T'))} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('')}</section>` : ''}`;
+  if ($('#pf-edit2')) $('#pf-edit2').onclick = () => $('#pf-edit').click();
   // telefone a tocar: da ficha vê-se a próxima consulta e remarca-se sem passar por outro ecrã
   if ($('#pf-prox')) $('#pf-prox').onclick = e => { e.preventDefault(); openMarcacao({ id: p.proxima.id }); };
   if ($('#pf-remarcar')) $('#pf-remarcar').onclick = () => remarcarNaGrelha(p.proxima);
   if ($('#pf-marcar')) $('#pf-marcar').onclick = () => novaMarcacao();
+  fichaImplantes(el, p);
 }
 
 // ---------- anamnese ----------
@@ -236,6 +245,7 @@ async function tabNotas(el, p) {
     <div class="row end" style="margin-top:8px">${fld('Médico', sel('nt-med', opts(ativos(L().medicos), App.user.medico_id || p.medico_id, { empty: '—' }), 'id="nt-med"'))}<button class="primary" id="nt-add" data-save>Guardar nota</button></div></div>
     <div class="card">${notas.map(n => `<div style="padding:10px 0;border-bottom:1px solid var(--line2)"><div class="row between"><span class="muted small">${fmtDT(n.data)} · ${esc(n.medico_nome || '')} ${n.user_nome ? '(registado por ' + esc(n.user_nome) + ')' : ''}</span>
       <button class="ghost sm icon" data-del="${n.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button></div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="empty">Sem notas clínicas</div>'}</div>`;
+  notaModeloLigar($('#nt-txt'));
   $('#nt-add').onclick = async e => {
     const b = e.currentTarget, texto = $('#nt-txt').value.trim(); if (!texto) return toast('Escreva a nota', true);
     if (b.disabled) return; b.disabled = true; // duplo clique / Ctrl+S não cria duas notas
@@ -297,8 +307,8 @@ async function tabTratamentos(el, p) {
       { h: 'Data', cls: 'nowrap f-meta f-ini', f: t => `<span class="num">${fmtDate(t.data)}</span>` }, { h: 'Dente', cls: 'nowrap f-meta', f: t => `${t.dente ? '<span class="f-rot">dente </span>' : ''}<b class="num">${esc(t.dente || '')}</b>${t.faces ? ' <span class="muted small">' + esc(t.faces) + '</span>' : ''}` },
       { h: 'Tratamento', cls: 'f-quem', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap f-meta', f: t => esc(t.medico_nome) },
       { h: 'Estado', cls: 'nowrap f-est', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
-      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') },
-      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
+      { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') + convPartes(t) + (t.ajuste_motivo ? `<div class="small muted cb-motivo" title="Motivo do valor alterado ao cobrar">Valor alterado: ${esc(t.ajuste_motivo)}</div>` : '') },
+      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${clinBotao(t)}${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
     ], { empty: st.filtro === 'todos' ? 'Sem tratamentos registados' : 'Nenhum tratamento neste estado', rowCls: t => 'row-' + t._e })}</div>
     <div class="row" style="margin-top:8px">
       <button class="sm ghost" id="tr-all">${todosSel() ? 'Desmarcar todos' : 'Selecionar todos'}</button>
@@ -329,7 +339,7 @@ async function tabTratamentos(el, p) {
     const all = todosSel(); vis.forEach(t => all ? st.sel.delete(t.id) : st.sel.add(t.id));
     $$('[data-sel]', el).forEach(c => { c.checked = st.sel.has(Number(c.dataset.sel)); }); sync();
   };
-  $('#tr-new', el).onclick = () => editTratamento(null, p, redo);
+  $('#tr-new', el).onclick = () => editTratamento(null, p, redo); clinLigar(el, trat, p, redo);
   $$('[data-ed]', el).forEach(b => b.onclick = () => editTratamento(byId(trat, b.dataset.ed), p, redo));
   $$('[data-del]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar este tratamento?', 'Eliminar', true)) { await act(() => DEL('t/tratamentos/' + b.dataset.del)); redo(); } });
   $$('[data-doc]', el).forEach(a => a.onclick = e => { e.preventDefault(); verDocumento(Number(a.dataset.doc)); });
@@ -373,7 +383,7 @@ function editTratamento(t, p, onSaved) {
   modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid">
     ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição', inp('descricao', t.descricao), 's4')}
-    ${fld('Dente(s)', inp('dente', t.dente, 'placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}
+    ${fld('Dente(s)', inp('dente', t.dente, 'maxlength="20" placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}
     ${fld('Estado', sel('estado', optsArr([['planeado', 'Necessário'], ['realizado', 'Feito']], t.estado)))}${fld('Data', inp('data', t.data, 'type="date"'))}
     ${fld('Médico', sel('medico_id', opts(lk.medicos, t.medico_id, { only: x => x.ativo })), 's2')}
     ${fld('Preço (€)', inp('preco', t.preco ?? '', 'type="number" step="0.01"'))}${fld('Desconto %', inp('desconto_pct', t.desconto_pct ?? ent?.desconto_pct ?? 0, 'type="number" step="0.01"'))}
@@ -393,7 +403,7 @@ function editTratamento(t, p, onSaved) {
       if (antes) await POST(`cheques/${antes}/atos`, { desligar: [tid] });
       if (novoChq) await POST(`cheques/${novoChq}/atos`, { ligar: [tid] });
     }
-    toast('Tratamento guardado'); onSaved();
+    toast('Tratamento guardado'); onSaved(); avisoConsentimento(p.id, f.servico_id, f.estado);
   } }], onOpen: c => {
     const form = $('form', c.body);
     if (faturado) $$('input, select', form).forEach(x => { if (x.name !== 'notas') x.disabled = true; });

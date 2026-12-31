@@ -90,9 +90,12 @@ const mudar = (c, estado, user, extra = '', ...params) => {
 const desligarAtos = c => run('UPDATE tratamentos SET cheque_id=NULL WHERE cheque_id=?', c.id).changes;
 const temFeitos = "EXISTS (SELECT 1 FROM tratamentos t WHERE t.cheque_id=c.id AND t.estado='realizado')";
 
+// o que a fatura do cheque (d) já tem recebido: recibos ativos
+const SQL_PAGO = "COALESCE((SELECT SUM(pg.valor) FROM pagamentos pg WHERE pg.documento_id=d.id AND pg.estado='ativo'),0)";
 // Põe os estados em dia sem temporizador (corre na leitura e na tarefa diária; é idempotente):
 // - o cheque passa a "em tratamento" quando um ato ligado fica feito;
 // - a fatura do cheque foi anulada (ou creditada por inteiro): volta a "tratamento concluído", por faturar;
+// - o recibo do cheque foi anulado: o cheque "pago" volta a "faturado", por receber;
 // - validade ultrapassada: caduca o cheque por utilizar ou em tratamento sem atos feitos (os atos planeados deixam de estar ligados).
 //   Com atos já feitos não caduca sozinho — o trabalho foi feito dentro da validade e falta concluir e faturar; a lista assinala-o.
 function atualizar() {
@@ -101,14 +104,20 @@ function atualizar() {
   const semFatura = all(`SELECT c.* FROM cheques_dentista c LEFT JOIN documentos d ON d.id=c.documento_id WHERE c.estado IN ('faturado','pago') AND (d.id IS NULL OR d.estado<>'emitido'
     OR COALESCE((SELECT SUM(n.total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) >= d.total - 0.004)`);
   for (const c of semFatura) { mudar(c, 'utilizado', null, ', documento_id=NULL, pago_em=NULL, pago_metodo=NULL'); log(null, c, 'a fatura foi anulada ou creditada: volta a ficar por faturar'); }
+  // o recibo do cheque foi anulado (Faturação › Anular, receção ou administrador): a fatura volta a estar por receber
+  const semRecibo = all(`SELECT c.* FROM cheques_dentista c JOIN documentos d ON d.id=c.documento_id AND d.estado='emitido' WHERE c.estado='pago'
+    AND EXISTS (SELECT 1 FROM pagamentos pg WHERE pg.documento_id=d.id) AND ${SQL_PAGO} < d.total - 0.004`);
+  for (const c of semRecibo) { mudar(c, 'faturado', null, ', pago_em=NULL, pago_metodo=NULL'); log(null, c, 'o recibo foi anulado: a fatura volta a ficar por receber'); }
   const caducados = all(`SELECT c.* FROM cheques_dentista c WHERE c.estado IN ('por_utilizar','em_tratamento') AND c.validade < ? AND NOT ${temFeitos}`, h);
   for (const c of caducados) { desligarAtos(c); mudar(c, 'caducado', null); }
-  return { caducados: caducados.length, por_faturar_de_novo: semFatura.length };
+  return { caducados: caducados.length, por_faturar_de_novo: semFatura.length, por_receber_de_novo: semRecibo.length };
 }
 
 const SQL = `SELECT c.*, p.nome paciente_nome, p.numero paciente_numero, p.sns paciente_sns, p.telemovel, md.nome medico_nome, d.numero documento_numero, d.data documento_data, u.nome criado_por_nome,
   (SELECT COUNT(*) FROM tratamentos t WHERE t.cheque_id=c.id) n_atos,
-  (SELECT COUNT(*) FROM tratamentos t WHERE t.cheque_id=c.id AND t.estado='realizado') n_feitos
+  (SELECT COUNT(*) FROM tratamentos t WHERE t.cheque_id=c.id AND t.estado='realizado') n_feitos,
+  (SELECT MAX(pg.recibo_id) FROM pagamentos pg WHERE pg.documento_id=c.documento_id AND pg.estado='ativo') recibo_id,
+  (SELECT r.numero FROM documentos r WHERE r.id=(SELECT MAX(pg.recibo_id) FROM pagamentos pg WHERE pg.documento_id=c.documento_id AND pg.estado='ativo')) recibo_numero
   FROM cheques_dentista c JOIN pacientes p ON p.id=c.paciente_id LEFT JOIN medicos md ON md.id=c.medico_id LEFT JOIN documentos d ON d.id=c.documento_id LEFT JOIN users u ON u.id=c.criado_por`;
 // o que a interface precisa para pintar a linha: dias até caducar e se está em alerta
 function vista(c, conf = cfg()) {
@@ -296,7 +305,7 @@ function faturar(id, b, user) {
   });
 }
 
-// POST /api/cheques/:id/estado { estado, motivo?, data?, metodo? } — concluir / reabrir / pago / anular
+// POST /api/cheques/:id/estado { estado, motivo?, data?, metodo?, confirmar_relogio? } — concluir / reabrir / pago (emite o recibo) / anular
 function estado(id, b, user) {
   soRececao(user, 'mudar o estado de um cheque-dentista');
   return D.tx(() => {
@@ -309,18 +318,27 @@ function estado(id, b, user) {
     } else if (para === 'em_tratamento') { // reabrir
       if (c.estado !== 'utilizado') throw recusa();
       mudar(c, 'em_tratamento', user);
-    } else if (para === 'pago') {
+    } else if (para === 'pago') { // a entidade pagou: sai o recibo (RG) da fatura do cheque, pelo núcleo fiscal, como em qualquer recebimento
       if (c.estado !== 'faturado') throw c.estado === 'pago' ? erro(409, 'Este cheque já está dado como pago. Atualize a página.') : erro(409, 'Só um cheque faturado se pode dar como pago.');
+      if (user.formacao) throw erro(409, 'O recebimento do cheque-dentista não se regista em modo de formação.');
       const data = b.data || hoje();
       if (!FISCAL.dataValida(data) || data > hoje()) throw erro(400, 'Data de recebimento inválida (não pode ser futura)');
       if (data < c.documento_data) throw erro(400, `A data de recebimento não pode ser anterior à da fatura (${dataPt(c.documento_data)})`);
-      const metodo = String(b.metodo || 'Transferência').slice(0, 40);
-      run('UPDATE cheques_dentista SET pago_em=?, pago_metodo=? WHERE id=?', data, metodo, id);
+      const metodo = String(b.metodo || 'Transferência').trim().slice(0, 40) || 'Transferência';
+      // a linha do cheque só muda uma vez de "faturado" para "pago": um segundo pedido (duplo clique, duas pessoas) não chega ao recibo
+      if (!run("UPDATE cheques_dentista SET pago_em=?, pago_metodo=? WHERE id=? AND estado='faturado'", data, metodo, id).changes) throw erro(409, 'Este cheque já está dado como pago. Atualize a página.');
+      const d = get(`SELECT d.id, d.numero, d.data, d.entidade_id, d.total - ${SQL_PAGO}
+        - COALESCE((SELECT SUM(n.total) FROM documentos n WHERE n.ref_documento_id=d.id AND n.tipo='NC' AND n.estado='emitido'),0) em_divida FROM documentos d WHERE d.id=?`, c.documento_id);
+      const v = r2(d.em_divida);
+      const rg = v > 0.004 ? FISCAL.emitir({ tipo: 'RG', faturar_entidade: true, entidade_id: d.entidade_id, data, ref_documento_id: d.id, notas: `Cheque-dentista n.º ${c.numero} (PNPSO)`,
+        linhas: [{ descricao: `Liquidação ${d.numero} de ${dataPt(d.data)}`, preco: v, ref_documento: d.numero }],
+        pagamentos: [{ metodo, valor: v, documento_id: d.id }], confirmar_relogio: b.confirmar_relogio }, user) : null;
       mudar(c, 'pago', user);
-      log(user, c, `recebido em ${dataPt(data)} por ${metodo} (${c.documento_numero})`);
-    } else if (para === 'faturado') { // desfazer o "pago" (engano)
+      log(user, c, `recebido em ${dataPt(data)} por ${metodo} (${c.documento_numero})${rg ? ` · recibo ${get('SELECT numero FROM documentos WHERE id=?', rg).numero}` : ''}`);
+    } else if (para === 'faturado') { // desfazer o "pago": só anulando o recibo (o cheque acompanha, em atualizar)
       if (c.estado !== 'pago') throw recusa();
-      mudar(c, 'faturado', user, ', pago_em=NULL, pago_metodo=NULL');
+      if (c.recibo_id) throw erro(409, `Este cheque foi dado como pago com o recibo ${c.recibo_numero}. Para desfazer, anule esse recibo (receção ou administrador): o cheque volta a ficar faturado, por receber.`, 'cheque_recibo');
+      mudar(c, 'faturado', user, ', pago_em=NULL, pago_metodo=NULL'); // "pago" de uma versão anterior, sem recibo
     } else if (para === 'anulado') {
       if (['faturado', 'pago'].includes(c.estado)) throw erro(409, `Este cheque está faturado (${c.documento_numero}). Anule primeiro o documento, em Faturação; o cheque volta a ficar por faturar e já pode ser anulado.`, 'cheque_faturado');
       if (c.estado === 'anulado') throw recusa();

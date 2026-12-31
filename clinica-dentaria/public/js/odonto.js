@@ -15,7 +15,8 @@ async function semDuplo(dono, b, fn) {
 async function odontograma(el, p, opts = {}) {
   const st = el._od ||= { sel: new Set(), faces: new Set(), dec: false };
   const m = opts.marcacao;
-  const [conds, trat] = await Promise.all([GET('t/dentes_condicoes?paciente_id=' + p.id), GET(`pacientes/${p.id}/tratamentos`)]);
+  const [conds, trat, chqs] = await Promise.all([GET('t/dentes_condicoes?paciente_id=' + p.id), GET(`pacientes/${p.id}/tratamentos`), chequesAtivos(p)]);
+  if (!byId(chqs, st.pago)) st.pago = null; // "Pago por": o paciente (por omissão) ou um cheque-dentista ativo, para os atos que se registam a seguir
   const lk = L();
   const filtro = st.filtro || 'tudo';
   const state = {};
@@ -63,27 +64,27 @@ async function odontograma(el, p, opts = {}) {
   // serviços agrupados por especialidade
   const grupos = {};
   for (const sv of ativos(lk.servicos)) (grupos[byId(lk.especialidades, sv.especialidade_id)?.nome || 'Outros'] ||= []).push(sv);
-  const freq = await servicosFrequentes(m?.medico_id || App.user.medico_id);
+  const freq = await servicosFrequentes(m?.medico_id || App.user.medico_id); await convCarregar(p);
   const atalhos = [...ativos(lk.servicos).filter(x => x.atalho), ...freq.map(f => byId(lk.servicos, f.servico_id)).filter(x => x && x.ativo)]
     .filter((x, k, a) => a.findIndex(y => y.id === x.id) === k).slice(0, 12);
   const svSel = byId(lk.servicos, st.serv);
   const picker = `<div class="tp">
-      <div class="tp-sel ${svSel ? '' : 'od-hint'}" id="tp-sel">${svSel ? `<b>${esc(svSel.nome)}</b><span class="num">${eur(svSel.preco)}</span>` : '<span class="muted">Escolha o tratamento abaixo</span>'}</div>
+      <div class="tp-sel ${svSel ? '' : 'od-hint'}" id="tp-sel">${svSel ? `<b>${esc(svSel.nome)}</b><span class="num">${convPreco(p, svSel, true)}</span>` : '<span class="muted">Escolha o tratamento abaixo</span>'}</div>
       ${atalhos.length ? `<div class="tp-chips" aria-label="Atalhos">${atalhos.map(x => `<button type="button" class="chip ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" title="${esc(x.nome)} — ${eur(x.preco)} · duplo clique: marcar necessário">${esc(nomeCurto(x.nome))}</button>`).join('')}</div>` : ''}
       <input id="od-q" type="search" placeholder="Procurar tratamento…" autocomplete="off">
-      <div class="tp-list" id="tp-list">${Object.entries(grupos).map(([g, l]) => `<div class="tp-g" data-g>${esc(g)}</div>${l.map(x => `<button type="button" class="tp-i ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" data-txt="${esc((x.nome + ' ' + (x.codigo || '')).toLowerCase())}"><span>${esc(x.nome)}</span><span class="num muted">${eur(x.preco)}</span></button>`).join('')}`).join('')}</div>
+      <div class="tp-list" id="tp-list">${Object.entries(grupos).map(([g, l]) => `<div class="tp-g" data-g>${esc(g)}</div>${l.map(x => `<button type="button" class="tp-i ${st.serv === x.id ? 'on' : ''}" data-sv="${x.id}" data-txt="${esc((x.nome + ' ' + (x.codigo || '')).toLowerCase())}"><span>${esc(x.nome)}</span><span class="num muted">${convPreco(p, x)}</span></button>`).join('')}`).join('')}</div>
     </div>`;
   // partes do painel que dependem da seleção (redesenhadas sem voltar ao servidor)
   const selHtml = () => { const s = selList();
     return `<div class="od-target">${s.length ? `<span class="muted">Dente${s.length > 1 ? 's' : ''}</span> <b class="num">${s.join(', ')}</b>` : '<span class="muted">Nenhum dente selecionado: o tratamento fica para a boca toda.</span><br><span class="small muted">Clique nos dentes para os selecionar; pode escolher vários.</span>'}</div>
-      ${s.length ? `<div class="faces" role="group" aria-label="Faces">${Object.entries(FACES).map(([k, l]) => `<button type="button" class="face ${st.faces.has(k) ? 'on' : ''}" data-face="${k}" title="${l}" aria-pressed="${st.faces.has(k)}">${k}</button>`).join('')}<span class="small muted">faces</span></div>` : ''}`; };
+      ${s.length ? `<div class="faces" role="group" aria-label="Faces">${Object.entries(FACES).map(([k, l]) => `<button type="button" class="face ${st.faces.has(k) ? 'on' : ''}" data-face="${k}" title="${l}" aria-pressed="${st.faces.has(k)}">${k}</button>`).join('')}<span class="small muted">faces</span></div>` : ''}${s.length === 1 ? `<button type="button" class="ghost sm" id="od-imgs">Imagens deste dente</button>` : ''}`; };
   const histHtml = () => { const s = selList(); if (!s.length) return '';
     const seen = new Set(); const hist = s.flatMap(n => S(n).items).filter(i => { const k = i.kind + i.id; if (seen.has(k)) return false; seen.add(k); return true; });
     return `<h3 style="margin:14px 0 4px">Histórico</h3>${hist.length ? `<ul class="od-hist">${hist.map(i => i.kind === 'c'
       ? `<li><span class="dot" style="background:${COND[i.condicao]?.c}"></span><span class="grow">${esc(COND[i.condicao]?.l || i.condicao)} <span class="muted">${esc(i.dente)}${i.faces ? ' ' + esc(i.faces) : ''}</span><br><span class="muted small">${fmtDate(i.data)}</span></span>
          <button class="ghost sm icon" data-dc="${i.id}" title="Eliminar" aria-label="Eliminar"><i data-ic="trash"></i></button></li>`
       : `<li class="${i.estado === 'planeado' ? 'is-nec' : 'is-feito'}"><span class="mark"></span><span class="grow">${esc(i.descricao)} <span class="muted">${esc(i.dente)}${i.faces ? ' ' + esc(i.faces) : ''}</span><br><span class="muted small">${fmtDate(i.data)}</span></span>
-         ${i.estado === 'planeado' ? `<button class="sm" data-done="${i.id}">Feito</button><button class="sm" data-ag="${i.id}" title="${i.marcacao_inicio ? 'Agendado ' + fmtDT(i.marcacao_inicio) : 'Agendar'}">${i.marcacao_inicio && i.marcacao_inicio >= isoDate() ? fmtDate(i.marcacao_inicio).slice(0, 5) : 'Agendar'}</button>` : ''}${i.documento_id || (i.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-dt="${i.id}" title="Eliminar" aria-label="Eliminar"><i data-ic="trash"></i></button>`}</li>`).join('')}</ul>` : '<p class="muted small">Sem registos.</p>'}`; };
+         ${chequeMarca(i, chqs)}${i.estado === 'planeado' ? `<button class="sm" data-done="${i.id}">Feito</button><button class="sm" data-ag="${i.id}" title="${i.marcacao_inicio ? 'Agendado ' + fmtDT(i.marcacao_inicio) : 'Agendar'}">${i.marcacao_inicio && i.marcacao_inicio >= isoDate() ? fmtDate(i.marcacao_inicio).slice(0, 5) : 'Agendar'}</button>` : ''}${i.documento_id || (i.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-dt="${i.id}" title="Eliminar" aria-label="Eliminar"><i data-ic="trash"></i></button>`}</li>`).join('')}</ul>` : '<p class="muted small">Sem registos.</p>'}`; };
 
   el.innerHTML = `<div class="od-wrap">
     <section class="card od-chart">
@@ -99,6 +100,7 @@ async function odontograma(el, p, opts = {}) {
     </section>
     <section class="card od-panel">
       <div id="od-selinfo">${selHtml()}</div>
+      ${pagoPorHtml(chqs, st.pago)}
       <div class="od-actions">
         <button class="nec" id="od-nec">Marcar necessário</button>
         <button class="primary" id="od-feito">${m ? 'Feito nesta consulta' : 'Feito'}</button>
@@ -110,15 +112,21 @@ async function odontograma(el, p, opts = {}) {
     </section></div>`;
 
   const redraw = async () => { await odontograma(el, p, opts); opts.onChange && opts.onChange(); };
+  clinicoPendentes(el, p, m, trat, redraw);
   $('#od-dec', el).onchange = e => { st.dec = e.target.checked; odontograma(el, p, opts); };
   $$('[data-filtro]', el).forEach(b => b.onclick = () => { st.filtro = b.dataset.filtro; odontograma(el, p, opts); });
+  $$('[data-pago]', el).forEach(b => b.onclick = () => { st.pago = Number(b.dataset.pago) || null;
+    $$('[data-pago]', el).forEach(x => { const on = (Number(x.dataset.pago) || null) === st.pago; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); });
   const bindSel = () => {
+    chequeMarcasLigar($('#od-histbox', el), trat, chqs, () => st.pago, redraw);
+    if ($('#od-imgs', el)) $('#od-imgs', el).onclick = () => imagensDoDente(p, selList()[0]);
     $$('[data-face]', el).forEach(b => b.onclick = () => { const f = b.dataset.face; st.faces.has(f) ? st.faces.delete(f) : st.faces.add(f); b.classList.toggle('on'); b.setAttribute('aria-pressed', st.faces.has(f)); });
     $$('[data-dc]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar esta condição do dente?', 'Eliminar', true)) { await act(() => DEL('t/dentes_condicoes/' + b.dataset.dc)); redraw(); } });
     $$('[data-dt]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar este tratamento?', 'Eliminar', true)) { await act(() => DEL('t/tratamentos/' + b.dataset.dt)); redraw(); } });
     $$('[data-ag]', el).forEach(b => b.onclick = () => agendarTratamentos([trat.find(t => t.id === Number(b.dataset.ag))], p, redraw));
     $$('[data-done]', el).forEach(b => b.onclick = () => semDuplo(st, b, async () => {
       await act(() => PUT('t/tratamentos/' + b.dataset.done, { estado: 'realizado', data: isoDate(), ...(m ? { marcacao_id: m.id, medico_id: m.medico_id } : {}) }), 'Marcado como feito');
+      clinicoRegistar(el, [b.dataset.done], byId(lk.servicos, byId(trat, b.dataset.done)?.servico_id));
       await redraw(); opts.onFeito && opts.onFeito();
     }));
   };
@@ -161,8 +169,18 @@ async function odontograma(el, p, opts = {}) {
     const base = { paciente_id: p.id, medico_id: m?.medico_id || App.user.medico_id || p.medico_id || null, servico_id: sv.id, descricao: sv.nome,
       faces: facesStr(), estado, data: isoDate(), preco: sv.preco, iva: sv.iva, iva_id: sv.iva_id, desconto_pct: ent?.desconto_pct || 0, marcacao_id: estado === 'realizado' ? (m?.id || null) : null };
     const alvos = s.length ? (sv.por_dente ? s.map(d => [d]) : [s]) : [[]];
-    await act(async () => { for (const d of alvos) await POST('t/tratamentos', { ...base, dente: d.join(',') || null }); },
-      `${sv.nome}: ${estado === 'planeado' ? 'necessário (fica no plano do paciente)' : 'feito'}${s.length ? ' (' + s.join(', ') + ')' : ''}`);
+    // um registo leva no máximo 7 dentes (20 caracteres): com mais, a cobrança dessa consulta deixava de abrir
+    if (alvos.some(d => d.join(',').length > 20)) { toast(`«${sv.nome}» fica num só registo, que leva no máximo 7 dentes. Escolha até 7 dentes, ou limpe a seleção para registar sem dentes.`, true); return; }
+    const chq = byId(chqs, st.pago), ids = [];
+    let recusa = '';
+    await act(async () => {
+      for (const d of alvos) ids.push((await POST('t/tratamentos', { ...base, dente: d.join(',') || null })).id);
+      // pelo cheque: a ligação é a de sempre (cheques/:id/atos). Se for recusada, o ato fica registado, por conta do paciente, e diz-se porquê
+      if (chq) await POST(`cheques/${chq.id}/atos`, { ligar: ids }).catch(e => { recusa = e.message; });
+    });
+    if (recusa) toast(`O ato ficou registado, mas não foi para o cheque: ${recusa}`, true);
+    else toast(`${sv.nome}: ${estado === 'planeado' ? 'necessário (fica no plano do paciente)' : 'feito'}${s.length ? ' (' + s.join(', ') + ')' : ''}${chq ? ` · pelo cheque n.º ${chq.numero}` : ''}`);
+    if (estado === 'realizado') clinicoRegistar(el, ids, sv);
     st.faces.clear(); await redraw();
     if (estado === 'realizado' && opts.onFeito) opts.onFeito();
   });
@@ -175,7 +193,7 @@ async function odontograma(el, p, opts = {}) {
   // seletor: escolher, pesquisar
   const marcar = id => { st.serv = id; const x = byId(lk.servicos, id);
     $$('[data-sv]', el).forEach(b => b.classList.toggle('on', Number(b.dataset.sv) === id));
-    $('#tp-sel', el).classList.remove('od-hint'); $('#tp-sel', el).innerHTML = `<b>${esc(x.nome)}</b><span class="num">${eur(x.preco)}</span>`; };
+    $('#tp-sel', el).classList.remove('od-hint'); $('#tp-sel', el).innerHTML = `<b>${esc(x.nome)}</b><span class="num">${convPreco(p, x, true)}</span>`; };
   $$('[data-sv]', el).forEach(b => { b.onclick = () => marcar(Number(b.dataset.sv)); b.ondblclick = () => { marcar(Number(b.dataset.sv)); add('planeado'); }; });
   const q = $('#od-q', el);
   q.oninput = () => {
@@ -246,13 +264,13 @@ route('consulta', async (view, [id]) => {
   });
   $('#cs-edit').onclick = () => openMarcacao({ id: m.id });
   const resumo = async () => {
-    const [trat, cob] = await Promise.all([GET(`pacientes/${p.id}/tratamentos`), GET(`consultas/${m.id}/cobranca`)]);
+    const [trat, cob, chqs] = await Promise.all([GET(`pacientes/${p.id}/tratamentos`), GET(`consultas/${m.id}/cobranca`), chequesAtivos(p)]);
     const porCobrar = ['por_cobrar', 'sem_atos'].includes(cob.estado);
     const nesta = trat.filter(t => t.marcacao_id === m.id);
     const feito = nesta.filter(t => t.estado === 'realizado'), nec = trat.filter(t => t.estado === 'planeado');
     const hoje = nec.filter(t => t.marcacao_id === m.id), plano = nec.filter(t => t.marcacao_id !== m.id);
-    const linha = (t, act2, oculta) => `<li class="${t.estado === 'planeado' ? 'is-nec' : 'is-feito'}${oculta ? ' hidden' : ''}"><span class="mark"></span><span class="grow">${esc(t.descricao)}${t.dente ? ` <span class="muted num">${esc(t.dente)}${t.faces ? ' ' + esc(t.faces) : ''}</span>` : ''}</span>
-      ${t.estado !== 'realizado' ? '' : t.oferta_motivo && !t.documento_id ? '<span class="badge">Oferta</span>' : estadoChip(t)}<span class="num">${eur(liqTrat(t))}</span>${act2 || ''}</li>`;
+    const linha = (t, act2, oculta) => `<li class="${t.estado === 'planeado' ? 'is-nec' : 'is-feito'}${oculta ? ' hidden' : ''}"><span class="mark"></span><span class="grow">${esc(t.descricao)}${t.dente ? ` <span class="muted num">${esc(t.dente)}${t.faces ? ' ' + esc(t.faces) : ''}</span>` : ''} ${chequeMarca(t, chqs)}</span>
+      ${t.estado !== 'realizado' ? '' : t.oferta_motivo && !t.documento_id ? '<span class="badge">Oferta</span>' : t.cheque_id ? `<span class="st st-${estadoTrat(t).k}">${estadoTrat(t).l}</span>` : estadoChip(t)}<span class="num">${eur(liqTrat(t))}${convPartes(t)}</span>${act2 || ''}</li>`;
     $('#cs-resumo').innerHTML = `${hoje.length ? `<h2 class="h-card">Previsto para esta consulta</h2><ul class="od-hist">${hoje.map(t => linha(t, ` <button class="sm" data-fazer="${t.id}">Feito</button>`)).join('')}</ul><div style="height:12px"></div>` : ''}
       <h2 class="h-card">Feito nesta consulta</h2>
       ${feito.length ? `<ul class="od-hist">${feito.map(t => linha(t, t.documento_id ? ` <a href="#" data-doc="${t.documento_id}" class="small" title="Ver documento">ver</a>` : '')).join('')}</ul>` : '<p class="muted small">Nada registado ainda. Selecione dentes no odontograma e carregue em "Feito".</p>'}
@@ -270,8 +288,10 @@ route('consulta', async (view, [id]) => {
     if (fat) fat.onclick = () => cobrarConsulta(m.id, { onDone: async () => { const n = await GET('marcacoes/' + m.id); mostrarEstado({ id: n.estado_id, nome: n.estado_nome, cor: n.estado_cor }); if ($('#cs-resumo')) refrescar(); } });
     $$('[data-doc]', view).forEach(x => x.onclick = e => { e.preventDefault(); verDocumento(Number(x.dataset.doc)); });
     const refrescar = () => Promise.all([odontograma($('#cs-odonto'), p, odOpts), resumo()]);
+    chequeMarcasLigar($('#cs-resumo'), trat, chqs, () => $('#cs-odonto')._od?.pago, refrescar);
     $$('[data-fazer]', view).forEach(b => b.onclick = () => semDuplo(ocup, b, async () => {
       await act(() => PUT('t/tratamentos/' + b.dataset.fazer, { estado: 'realizado', data: isoDate(), marcacao_id: m.id, medico_id: m.medico_id }), 'Marcado como feito');
+      clinicoRegistar($('#cs-odonto'), [b.dataset.fazer], byId(L().servicos, byId(trat, b.dataset.fazer)?.servico_id));
       await refrescar(); avancar(emCons);
     }));
     $$('[data-agc]', view).forEach(b => b.onclick = () => agendarTratamentos([plano.find(t => t.id === Number(b.dataset.agc))], p, refrescar));
@@ -283,10 +303,11 @@ route('consulta', async (view, [id]) => {
     const ns = (await GET(`pacientes/${p.id}/notas`)).filter(n => n.marcacao_id === m.id);
     $('#cs-notas').innerHTML = ns.map(n => `<div class="nota"><div class="muted small">${fmtDT(n.data)} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('');
   };
+  notaModeloLigar($('#cs-nota'));
   $('#cs-nota-add').onclick = e => semDuplo(ocup, e.currentTarget, async () => {
     const texto = $('#cs-nota').value.trim(); if (!texto) return toast('Escreva a nota', true);
     await act(() => POST('notas', { paciente_id: p.id, texto, medico_id: m.medico_id, marcacao_id: m.id }), 'Nota guardada');
-    $('#cs-nota').value = ''; App.dirty = false; await notas(); avancar(emCons);
+    $('#cs-nota').value = ''; $('#cs-nota')._nmLimpar?.(); App.dirty = false; await notas(); avancar(emCons);
   });
   const odOpts = { marcacao: m, onChange: resumo, onFeito: () => avancar(emCons) };
   await Promise.all([odontograma($('#cs-odonto'), p, odOpts), resumo(), notas()]);

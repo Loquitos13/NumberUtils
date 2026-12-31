@@ -7,8 +7,8 @@
 .cm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .cm-chips button { border-radius: 14px; padding: 3px 11px; color: var(--graphite); }
 .cm-chips button b { font-variant-numeric: tabular-nums; margin-left: 2px; color: var(--ink); }
-.cm-chips button.active { background: var(--blue-wash); border-color: #c8d4ef; color: var(--blue-ink); }
-.cm-chips button.active b { color: var(--blue-ink); }
+.cm-chips button.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+.cm-chips button.active b { color: #fff; }
 
 .cm-card { padding-top: 10px; }
 .cm-lista { list-style: none; margin: 0; padding: 0; }
@@ -20,11 +20,11 @@
 .cm-acoes { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-width: 216px; }
 .cm-acoes > .cm-btn { min-width: 118px; justify-content: center; }
 /* ação principal de cada linha: contorno azul (uma coluna de botões cheios pesava mais do que a lista) */
-button.cm-btn { border-color: #b9c6e6; color: var(--blue-ink); font-weight: 600; }
-button.cm-btn:hover { background: var(--blue-wash); border-color: var(--blue); }
+button.cm-btn { color: var(--navy); font-weight: 600; }
+button.cm-btn:hover { background: var(--navy-wash); border-color: var(--navy); }
 @media (min-width: 1201px) { td.cm-nome { white-space: nowrap; } }
-.cm-link { border: 0; background: none; padding: 0; min-height: 0; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: rgba(27, 31, 37, .25); text-underline-offset: 2px; cursor: pointer; white-space: normal; text-align: left; }
-.cm-link:hover { background: none; color: var(--blue); text-decoration-color: currentColor; }
+.cm-link { border: 0; background: none; padding: 0; min-height: 0; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; cursor: pointer; white-space: normal; text-align: left; }
+.cm-link:hover { background: none; color: var(--navy); text-decoration-color: currentColor; }
 .cm-nota { padding-top: 8px; border-top: 1px solid var(--rule-2); }
 .cm-feitos > summary { cursor: pointer; font-weight: 600; }
 .cm-feitos > .cm-lista { margin-top: 6px; }
@@ -37,14 +37,14 @@ button.cm-btn:hover { background: var(--blue-wash); border-color: var(--blue); }
 .cm-vazio .cm-presets { justify-content: center; }
 
 /* escolha única em linha (resultado da chamada, período, público) */
-.cm-seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; background: var(--sheet); }
+.cm-seg { display: inline-flex; flex-wrap: wrap; border: 1px solid #c4c9d2; border-radius: var(--r); overflow: hidden; background: var(--sheet); }
 .cm-seg label { cursor: pointer; border-left: 1px solid var(--rule-2); }
 .cm-seg label:first-child { border-left: 0; }
 .cm-seg input { position: absolute; opacity: 0; pointer-events: none; }
 .cm-seg span { display: block; padding: 5px 11px; }
 .cm-seg label:hover span { background: var(--hover); }
-.cm-seg input:checked + span { background: var(--blue-wash); color: var(--blue-ink); font-weight: 600; }
-.cm-seg input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: -2px; }
+.cm-seg input:checked + span { background: var(--navy-wash); color: var(--navy); font-weight: 600; }
+.cm-seg input:focus-visible + span { outline: 2px solid var(--navy); outline-offset: -2px; }
 
 select.cm-estado { width: auto; min-width: 104px; padding: 2px 22px 2px 6px; min-height: 24px; font-size: .9rem; border-left-width: 3px; }
 select.cm-e-novo { border-left-color: var(--red); color: var(--red-ink); font-weight: 600; }
@@ -87,6 +87,7 @@ select.cm-e-perdido { color: var(--muted); }
   #cm-res tr:last-child { border-bottom: 0; }
   #cm-res td:not(.cm-nao-sm):not(.cm-nao-md) { display: block; border: 0; padding: 0; text-align: left; }
   #cm-res td.cm-nome { flex: 1 1 50%; min-width: 0; order: 1; }
+  #cm-res td.cm-nome, #cm-res .cm-link { overflow-wrap: anywhere; text-align: left; } /* nome ou interesse comprido sem espaços parte em vez de passar por baixo do estado */
   #cm-res td:nth-child(5) { order: 2; }
   #cm-res td:nth-child(2) { flex: 1 1 100%; order: 3; }
   #cm-res td:last-child { flex: 1 1 100%; order: 4; }

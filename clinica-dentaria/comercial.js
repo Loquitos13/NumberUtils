@@ -37,7 +37,8 @@ const revisoesDia = () => cfgNum('comercial_revisoes_dia', 5, 0, 50); // pacient
 
 // ---------- contactos (funil) ----------
 const CONTACTO_SQL = `SELECT c.*, u.nome responsavel_nome, p.nome paciente_nome, rp.nome recomendado_nome, m.inicio marcacao_inicio, e.nome marcacao_estado,
-  e.categoria marcacao_categoria, (SELECT MAX(i.data) FROM interacoes i WHERE i.contacto_id=c.id) ultimo_contacto
+  e.categoria marcacao_categoria, (SELECT MAX(i.data) FROM interacoes i WHERE i.contacto_id=c.id) ultimo_contacto,
+  (SELECT MAX(x.quando) FROM cancelamentos x WHERE x.contacto_id=c.id) cancelou_em
   FROM contactos c LEFT JOIN users u ON u.id=c.responsavel_id LEFT JOIN pacientes p ON p.id=c.paciente_id LEFT JOIN pacientes rp ON rp.id=c.recomendado_por
   LEFT JOIN marcacoes m ON m.id=c.marcacao_id LEFT JOIN estados e ON e.id=m.estado_id`;
 function contacto(id) {
@@ -182,6 +183,9 @@ function historico({ contacto_id, paciente_id }) {
     WHERE (i.contacto_id=? AND ? > 0) OR (i.paciente_id=? AND ? > 0) ORDER BY i.data DESC, i.id DESC LIMIT 300`, cid, cid, pid, pid);
   if (pid) out.push(...all(`SELECT h.id, h.data, COALESCE(h.canal, 'sms') tipo, 'saida' direcao, h.texto, h.estado resultado, COALESCE(u.nome, 'Automático') user_nome, 'mensagem' fonte, h.telefone destino
     FROM sms_historico h LEFT JOIN users u ON u.id=h.user_id WHERE h.paciente_id=? ORDER BY h.id DESC LIMIT 300`, pid));
+  // contacto ainda sem ficha: as mensagens (campanhas) que lhe foram enviadas
+  if (cid) out.push(...all(`SELECT h.id, h.data, COALESCE(h.canal, 'sms') tipo, 'saida' direcao, h.texto, h.estado resultado, COALESCE(u.nome, 'Automático') user_nome, 'mensagem' fonte, h.telefone destino
+    FROM sms_historico h LEFT JOIN users u ON u.id=h.user_id WHERE h.contacto_id=? AND h.paciente_id IS NULL ORDER BY h.id DESC LIMIT 300`, cid));
   return out.sort((a, b) => String(b.data).localeCompare(String(a.data)));
 }
 
@@ -360,6 +364,8 @@ function listaHoje() {
       nome: p.nome, paciente_id: p.id, telemovel: p.telemovel, email: p.email, acao: 'mensagem', modelo: 'Revisão anual', ordem: p.ultima });
     if (rev.length > lim) itens.revisoesEmEspera = rev.length - lim;
   }
+  // chamadas de retorno (automacoes.js): quem recebeu o e-mail e o SMS e continua sem consulta marcada
+  for (const t of require('./automacoes').paraTelefonar(agora)) if (!itens.some(i => i.tipo === 'revisao' && i.paciente_id === t.paciente_id)) por(9, t);
   itens.sort((a, b) => a.grupo - b.grupo || String(a.ordem).localeCompare(String(b.ordem)));
   return itens;
 }
@@ -421,31 +427,12 @@ function elegibilidade(alvos, canais) {
 }
 const lerCanais = body => { const c = (Array.isArray(body.canais) ? body.canais : []).filter(x => x === 'sms' || x === 'email'); if (!c.length) throw erro(400, 'Escolha SMS e/ou e-mail'); return [...new Set(c)]; };
 function previsao(body) {
-  const lista = elegibilidade(segmento(body.segmento || {}), lerCanais(body));
-  return { total: lista.length, enviaveis: lista.filter(x => !x.fora).length, sem_consentimento: lista.filter(x => x.fora === 'sem consentimento').length,
+  const canais = lerCanais(body), lista = elegibilidade(segmento(body.segmento || {}), canais);
+  // quanto ocupa o SMS (com o fim «Sair: …» das campanhas), no pior caso entre quem recebe
+  const sms = canais.includes('sms') ? COM.medirSms({ modelo_id: body.modelo_id, alvos: lista.filter(x => x.canais.includes('sms')).slice(0, LIMITE_CAMPANHA) }) : null;
+  if (sms) sms.envia = COM.smsConfigurado(D.getConfig());
+  return { sms, total: lista.length, enviaveis: lista.filter(x => !x.fora).length, sem_consentimento: lista.filter(x => x.fora === 'sem consentimento').length,
     sem_contacto: lista.filter(x => x.fora === 'sem contacto').length, limite: LIMITE_CAMPANHA, lista: lista.slice(0, 500) };
-}
-
-// mensagem a um contacto do funil (sem ficha de paciente): mesmas regras do envio a pacientes — só com consentimento registado, e fica no histórico da pessoa
-async function mensagemAContacto(c, modelo, canais, user, cfg) {
-  const ctx = { nome: c.nome, primeiro_nome: (c.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone, email_clinica: cfg.clinica_email,
-    morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', ') };
-  const texto = COM.renderModelo(modelo.texto, ctx), assunto = COM.renderModelo(modelo.assunto || modelo.nome, ctx), out = [];
-  for (const canal of canais) {
-    const destino = canal === 'sms' ? c.telemovel : c.email;
-    let estado, falha = null;
-    if (!destino) estado = canal === 'sms' ? 'sem número' : 'sem e-mail';
-    else if (!c.consent_data) estado = 'sem consentimento';
-    else if (!(canal === 'sms' ? cfg.sms_fornecedor : cfg.smtp_host && cfg.smtp_de)) estado = 'preparado';
-    else {
-      try { if (canal === 'sms') await COM.enviarSMS(cfg, { para: destino, texto }); else await COM.enviarEmail(cfg, { para: destino, assunto, texto }); estado = 'enviado'; }
-      catch (e) { estado = 'erro'; falha = e.message; }
-    }
-    inserir('interacoes', { contacto_id: c.id, paciente_id: c.paciente_id, tipo: canal, direcao: 'saida', texto: canal === 'email' ? `${assunto}\n\n${texto}` : texto,
-      resultado: falha ? `erro: ${falha}`.slice(0, 60) : estado, user_id: user.id });
-    out.push({ contacto_id: c.id, canal, destino: destino || '', estado });
-  }
-  return out;
 }
 
 async function enviarCampanha(body, user) {
@@ -459,6 +446,8 @@ async function enviarCampanha(body, user) {
   if (!alvos.length) throw erro(400, 'Ninguém neste segmento pode receber a mensagem (falta consentimento ou contacto)');
   if (alvos.length > LIMITE_CAMPANHA) throw erro(400, `Este segmento tem ${alvos.length} destinatários; o máximo por envio é ${LIMITE_CAMPANHA}. Aperte os filtros e envie por partes.`);
   // confirmação explícita: quem envia escreveu o número de destinatários que viu na pré-visualização
+  // SMS de campanha sem endereço público não tinha como levar a ligação para deixar de receber: recusa-se antes de gravar a campanha
+  if (canais.includes('sms') && COM.smsConfigurado(D.getConfig()) && !COM.baseUrl()) throw erro(400, 'Para enviar SMS de campanha falta o Endereço público (Configuração › E-mail e SMS): sem ele a mensagem não levava a ligação para deixar de receber.');
   if (Number(body.confirmar) !== alvos.length) throw erro(409, `Confirme o envio a ${alvos.length} destinatário(s)`, 'confirmar', { enviaveis: alvos.length });
   // a campanha fica gravada antes de enviar: um pedido repetido não a duplica em silêncio e os resultados ficam sempre ligados a ela
   const id = inserir('campanhas', { nome, segmento: JSON.stringify(body.segmento || {}).slice(0, 2000), modelo_id: modelo.id, canais: canais.join(','), excluidos: lista.length - alvos.length, user_id: user.id });
@@ -467,8 +456,12 @@ async function enviarCampanha(body, user) {
   const grupos = new Map();
   for (const a of alvos.filter(x => x.tipo === 'p')) { const k = a.canais.join(','); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(a.id); }
   for (const [k, ids] of grupos) for (const r of await S.enviarMensagens({ modelo_id: modelo.id, canais: k.split(','), paciente_ids: ids, enviar: true, origem: 'campanha' }, user)) res.push({ paciente_id: r.paciente_id, canal: r.canal, destino: r.destino, estado: r.estado });
-  const cfg = D.getConfig();
-  for (const a of alvos.filter(x => x.tipo === 'c')) res.push(...await mensagemAContacto(get('SELECT * FROM contactos WHERE id=?', a.id), modelo, a.canais, user, cfg));
+  // contactos do funil (sem ficha): o mesmo envio, com ligação de cancelamento própria; fica no histórico de mensagens com o contacto
+  for (const a of alvos.filter(x => x.tipo === 'c')) {
+    const c = get('SELECT id, nome, telemovel, email, consent_data FROM contactos WHERE id=?', a.id), ok = c.consent_data ? 1 : 0;
+    for (const r of await S.enviarMensagens({ modelo_id: modelo.id, canais: a.canais, contactos: [{ contacto_id: c.id, nome: c.nome, telemovel: c.telemovel, email: c.email, sms_ok: ok, email_ok: ok }], enviar: true, origem: 'campanha' }, user))
+      res.push({ contacto_id: c.id, canal: r.canal, destino: r.destino, estado: r.estado });
+  }
   tx(() => { for (const r of res) inserir('campanha_destinatarios', { campanha_id: id, paciente_id: r.paciente_id || null, contacto_id: r.contacto_id || null, canal: r.canal, destino: r.destino, estado: r.estado }); });
   D.log(user.id, 'campanha', `id=${id} "${nome}" destinatários=${alvos.length}`);
   return campanha(id);

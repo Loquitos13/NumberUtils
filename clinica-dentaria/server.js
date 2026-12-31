@@ -14,13 +14,17 @@ const ANAMNESE = require('./anamnese');
 const ANX = require('./anexos');
 const PERIO = require('./perio');
 const IMPORTAR = require('./importar');
+const RECECAO = require('./rececao').ligar({ soMeus, exigirPaciente, restrito: u => restrito(u), cobrancas }); // percurso do paciente, lista de saída, tarefas da equipa
 const ZIP = require('./zip');
 const FISCAL = require('./fiscal');
 const SAFT = require('./saft');
 const IMP = require('./impressao');
 const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
-const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
+const CONV = require('./convencoes'), QUALIDADE = require('./qualidade'), ENCOMENDAS = require('./encomendas'); // frente ENTIDADES: convenções e autorizações, registos de qualidade, encomendas
+const DEMOFAT = require('./demo-faturacao'); // faturação de demonstração aos lotes (só com DEMO=1)
+const CLINICO = require('./clinico').ligar({ exigirPaciente, restrito: u => restrito(u), calcLinha: l => calcLinha(l) }); // registo clínico: modelos de nota, dados por especialidade, plano com fases e alternativas, imagens
+const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, contactos: b.contactos, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -113,7 +117,7 @@ function exigirPaciente(u, pid) {
     throw Object.assign(new HttpError(403, 'Este paciente não lhe está atribuído. Peça à receção para o atribuir.'), { codigo: 'nao_atribuido' });
 }
 // rota/:id → tabela de onde se tira o paciente
-const DONO = { cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
+const DONO = { autorizacoes: 'autorizacoes', consentimentos: 'consent_docs', cheques: 'cheques_dentista', marcacoes: 'marcacoes', consultas: 'marcacoes', orcamentos: 'orcamentos', documentos: 'documentos', perio: 'perio_exames', notas: 'notas_clinicas', anexos: 'anexos' };
 const pacDe = (tabela, rid) => rid == null ? null : get(`SELECT paciente_id FROM ${tabela} WHERE id=?`, rid)?.paciente_id;
 // o único leitor de listas de ids do corpo: quem verifica e quem usa leem o mesmo (um texto "12" não passa a ser os ids 1 e 2)
 const lista = v => Array.isArray(v) ? v : [];
@@ -159,13 +163,13 @@ const TABLES = {
   estados: { cols: ['nome', 'cor', 'categoria', 'ordem', 'ativo'], admin: true, order: 'ordem, id' },
   razoes_visita: { cols: ['abreviatura', 'descricao', 'ativo'], admin: true, order: 'abreviatura' },
   feriados: { cols: ['nome', 'data', 'fixo', 'ativo'], admin: true, order: 'data' },
-  entidades: { cols: ['nome', 'nif', 'desconto_pct', 'comparticipacao_pct', 'morada', 'cod_postal', 'localidade', 'ativo'], admin: true, order: 'nome' },
+  entidades: { cols: ['nome', 'nif', 'desconto_pct', 'comparticipacao_pct', 'morada', 'cod_postal', 'localidade', 'ativo', 'tipo', 'telefone', 'email', 'observacoes'], admin: true, order: 'nome' },
   servicos: { cols: ['codigo', 'nome', 'especialidade_id', 'preco', 'iva', 'iva_id', 'simbolo', 'atalho', 'duracao_min', 'por_dente', 'ativo'], admin: true, order: 'codigo, nome' },
   laboratorios: { cols: ['nome', 'contacto', 'telefone', 'email', 'ativo'], admin: false, order: 'nome' },
   armazens: { cols: ['nome', 'ativo'], admin: true, order: 'id' },
   produtos: { cols: ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor', 'ativo'], admin: false, order: 'nome' },
   sms_modelos: { cols: ['nome', 'assunto', 'texto', 'ativo'], admin: true, order: 'nome' },
-  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo', 'origem',
+  pacientes: { cols: ['numero', 'nome', 'data_nasc', 'genero', 'nif', 'sns', 'cc', 'telefone', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'profissao', 'razao_visita_id', 'medico_id', 'entidade_id', 'num_beneficiario', 'seguro_validade', 'notas', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'ativo', 'origem',
     'titulo', 'id_externo', 'nacionalidade', 'idioma', 'contacto_emergencia', 'telefone_emergencia', 'foto', 'agregado_id', 'responsavel_id'], order: 'nome' },
   tratamentos: { cols: ['paciente_id', 'medico_id', 'servico_id', 'descricao', 'dente', 'faces', 'estado', 'data', 'preco', 'desconto_pct', 'iva', 'iva_id', 'notas', 'orcamento_id', 'marcacao_id'], order: 'data DESC, id DESC' },
   dentes_condicoes: { cols: ['paciente_id', 'dente', 'condicao', 'faces', 'notas', 'data'], order: 'dente' },
@@ -240,6 +244,8 @@ function crud(method, table, id, query, body, user) {
   // as notas clínicas só se escrevem por /api/notas (quem criou fica registado; apagar só o admin)
   if (table === 'notas_clinicas') throw new HttpError(405, 'Use as notas clínicas da ficha');
   if (table === 'pacientes' && method === 'DELETE') throw new HttpError(409, 'Os pacientes não se apagam (o histórico clínico é obrigatório). Desative a ficha.');
+  // o dente vai para as linhas dos documentos, que só aceitam 20 caracteres: recusa-se ao gravar, senão a leitura (Início, Agenda, cobrança) passa a dar erro
+  if (table === 'tratamentos' && (method === 'POST' || method === 'PUT') && String(body?.dente ?? '').length > 20) throw new HttpError(400, 'Dente(s): no máximo 20 caracteres. Registe o ato em grupos de dentes mais pequenos.');
   if (table === 'tratamentos' && id && (method === 'DELETE' || method === 'PUT')) {
     const t = get("SELECT d.numero FROM tratamentos t JOIN documentos d ON d.id=t.documento_id AND d.estado='emitido' WHERE t.id=?", id);
     const soNotas = method === 'PUT' && Object.keys(pick(body, TABLES.tratamentos.cols)).every(k => k === 'notas'); // num ato faturado nem a marcação se troca (tirava a consulta da cobrança)
@@ -281,9 +287,11 @@ function crud(method, table, id, query, body, user) {
       o.user_id = user.id;
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
+    const conv = table === 'tratamentos' ? CONV.aoCriarAto(o) : null; // convenção do paciente: preço convencionado e o que cabe a cada parte
     const newId = tx(() => {
       if (table === 'pacientes') PORTAL.conferirCadeia(null, o.responsavel_id);
       const nid = insert(table, o);
+      if (conv) conv(nid, user);
       if (table === 'pacientes') {
         if (restrito(user) && user.medico_id) atribuir(nid, user.medico_id, 'Criado pelo médico', user); // senão ficava sem acesso ao paciente que criou
         medicoNoPaciente(nid, o.medico_id, 'Médico assistente', user, 'o atribuir');
@@ -309,7 +317,7 @@ function crud(method, table, id, query, body, user) {
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
     FISCAL.dadosMestres(table, id, o);
-    tx(() => { if (table === 'pacientes' && 'responsavel_id' in o) PORTAL.conferirCadeia(id, o.responsavel_id); update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); });
+    tx(() => { if (table === 'pacientes' && 'responsavel_id' in o) PORTAL.conferirCadeia(id, o.responsavel_id); update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); if (table === 'tratamentos') CONV.aoAlterarAto(id); });
     D.log(user.id, `editar ${table}`, `id=${id}`);
     return get(`SELECT * FROM ${table} WHERE id=?`, id);
   }
@@ -357,11 +365,15 @@ const AGENDA_SQL = `SELECT m.*, p.nome paciente_nome, p.telemovel paciente_telem
 function agendaPara(user, rows) {
   if (restrito(user)) rows = rows.filter(r => r.medico_id === (user.medico_id ?? -1));
   COBRANCA.estados(rows); // estado da cobrança de cada marcação: por cobrar / cobrada / oferta
+  RECECAO.anotar(rows); // fase do percurso (chegou, em gabinete, a sair) e nota clínica em falta
   if (!restrito(user)) return rows;
   const meus = new Set(all('SELECT paciente_id FROM pacientes_medicos WHERE medico_id=?', user.medico_id ?? -1).map(r => r.paciente_id));
   for (const r of rows) if (!meus.has(r.paciente_id)) Object.assign(r, { nao_atribuido: 1, notas: null, paciente_telemovel: null, cobranca: null });
   return rows;
 }
+
+// estado da cobrança de várias marcações de uma vez (rececao.js): Map id → cobranca
+function cobrancas(ids) { ids = ids.map(Number).filter(Number.isFinite); return new Map(ids.length ? COBRANCA.estados(all(`${AGENDA_SQL} WHERE m.id IN (${ids.join(',')})`)).map(r => [r.id, r.cobranca]) : []); }
 
 // base: endereço do pedido (para as ligações da confirmação automática, quando não há url_publica)
 function guardarMarcacao(id, body, user, base) {
@@ -410,6 +422,7 @@ function guardarMarcacao(id, body, user, base) {
   }
   if (!id && COM.lembreteAoMarcar(cfg, o.inicio)) o.lembrete_em = agora(); // marcada já dentro da antecedência: não leva lembrete
   o.alterado_por = user.id; o.alterado_em = agora();
+  RECECAO.carimbar(atual, o); // horas de chegada, entrada em gabinete e conclusão
   if (id) { update('marcacoes', id, o); D.log(user.id, 'editar marcação', `id=${id}`); }
   else {
     o.criado_por = user.id; id = insert('marcacoes', o); D.log(user.id, 'criar marcação', `id=${id}`);
@@ -740,6 +753,7 @@ function aceitarOrcamento(id, user) {
       for (let i = 0; i < n; i++) insert('tratamentos', { paciente_id: o.paciente_id, medico_id: o.medico_id, servico_id: l.servico_id, descricao: l.descricao,
         dente: l.dente, estado: 'planeado', preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, orcamento_id: id });
     }
+    CLINICO.orcamentoAceite(id, o.paciente_id, user); // orçamento feito a partir de uma alternativa do plano: aceitá-lo aceita-a
   });
   D.log(user.id, 'aceitar orçamento', o.numero);
   return orcamentoCompleto(id);
@@ -853,12 +867,15 @@ function origemOk(req) {
 const PORTAL = require('./portal').ligar({ guardarMarcacao, feriadosAno, baseDe, ipDe, origemOk, readBody, TABLES,
   seguro: req => HTTPS || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') });
 
+const CONSENT = require('./consentimentos').ligar({ orcamentoCompleto, aceitarOrcamento, TABLES });
+
 // envio manual (ecrãs Agenda e Comunicação). canais: ['sms','email']; enviar=false apenas prepara (para copiar/abrir no telemóvel)
 const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.modelo_id ?? 0, canais: body.canais, marcacao_ids: body.marcacao_ids, paciente_ids: body.paciente_ids, enviar: body.enviar, origem: 'manual', user, base });
 
 // mensagens automáticas (lembretes, faltas, aniversários, revisões, pós-consulta): a cada 5 minutos no processo permanente (setInterval) ou
 // pelo cron do alojamento (GET /api/cron/lembretes). As regras estão em comunicacao.js. → número de lembretes enviados nesta execução
-const lembretesAutomaticos = async opcoes => (await COM.automaticos(opcoes)).lembretes;
+const AUTO = require('./automacoes').ligar({ guardarMarcacao, baseDe, feriadosAno }); // chamadas de retorno, vaga → lista de espera, pedido de avaliação
+const lembretesAutomaticos = async opcoes => (await AUTO.automaticos(opcoes)).lembretes;
 
 // ---------- tarefas agendadas pelo alojamento (modo remoto: não há processo permanente para os setInterval) ----------
 // GET /api/cron/lembretes e GET /api/cron/diario, com Authorization: Bearer <CRON_SECRET> (é o que o cron da Vercel envia). Sem sessão: a rota
@@ -872,8 +889,9 @@ function exigirCron(req) {
 async function cron(req, tarefa) {
   if (req.method !== 'GET') throw new HttpError(405, 'Método não suportado');
   exigirCron(req);
+  DEMOFAT.continuar(12000);
   // diario: o cron pode correr uma só vez por dia (janela do lembrete até ao fim do dia); 22 s de envios, que o pedido tem 30
-  if (tarefa === 'lembretes') return { ok: true, ...await COM.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
+  if (tarefa === 'lembretes') return { ok: true, ...await AUTO.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
     const v = FISCAL.verificar({ completo: false }), t = Date.now();
     return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada }, cheques: CHEQUE.atualizar(),
@@ -1243,6 +1261,8 @@ async function api(req, res, url) {
 
   const user = currentUser(req);
   if (!user) throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.');
+  AUTO.aproveitar(); // pedidos de avaliação vencidos (o atraso conta-se em horas)
+  COM.aproveitar(); // mensagens por reenviar: aproveita a atividade (no alojamento o cron é diário); no máximo uma leitura de 5 em 5 minutos
 
   const [r0, r1, r2_] = parts;
   if (user.trocar_pw && !['me', 'password', 'logout'].includes(r0)) throw new HttpError(403, 'Tem de mudar a palavra-passe antes de continuar.');
@@ -1329,8 +1349,9 @@ async function api(req, res, url) {
     }
     case 'importar':
       requireAdmin(user);
-      if (m === 'POST' && r1 === 'pacientes') return IMPORTAR.importarPacientes(body, user);
-      break;
+      return IMPORTAR.rota(m, r1, r2_, body, user, (texto, cab) => { send(res, 200, texto, cab); });
+    case 'rececao': return RECECAO.rota(m, parts, body, user, q); // sala de espera, lista de saída, ontem ficou por fazer, tarefas
+    case 'consentimentos': return CONSENT.rota(m, parts, body, user, q, html => send(res, 200, html, IMP.CABECALHOS)); // documentos para assinar (consentimentos, RGPD, anamnese, orçamento)
     case 't': return crud(m, r1, r2_ && /^\d+$/.test(r2_) ? Number(r2_) : null, q, body, user);
 
     case 'pacientes': {
@@ -1352,6 +1373,7 @@ async function api(req, res, url) {
         }
         break;
       }
+      if (id && CLINICO.SUB.includes(r2_)) return CLINICO.doPaciente(m, id, parts, q, body, user); // plano (fases e alternativas), implantes e imagens da ficha
       if (id && r2_ === 'perio') { if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado'); return PERIO.doPaciente(m, id, body, user); }
       if (m === 'GET' && !id) {
         const s = (q.get('q') || '').trim();
@@ -1400,7 +1422,7 @@ async function api(req, res, url) {
         o.numero orcamento_numero, o.estado orcamento_estado, mk.inicio marcacao_inicio FROM tratamentos t
         LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN documentos d ON d.id=t.documento_id LEFT JOIN orcamentos o ON o.id=t.orcamento_id LEFT JOIN marcacoes mk ON mk.id=t.marcacao_id
         LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id
-        WHERE t.paciente_id=? ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id);
+        WHERE t.paciente_id=? AND t.estado IN ('planeado','realizado') ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id); // propostas e arquivados de alternativas: pacientes/:id/plano
       if (id && r2_ === 'notas') return all(`SELECT n.*, md.nome medico_nome, u.nome user_nome FROM notas_clinicas n LEFT JOIN medicos md ON md.id=n.medico_id
         LEFT JOIN users u ON u.id=n.user_id WHERE n.paciente_id=? ORDER BY n.data DESC, n.id DESC`, id);
       if (id && r2_ === 'anamnese-extra') {
@@ -1426,6 +1448,7 @@ async function api(req, res, url) {
       return get('SELECT * FROM anamnese WHERE paciente_id=?', id);
     }
     case 'perio': if (id) return PERIO.doExame(m, id, body, user); break;
+    case 'clinico': return CLINICO.api(m, parts, q, body, user, res);
     case 'notas': {
       if (m === 'POST') {
         if (!body.texto) throw new HttpError(400, 'Escreva a nota');
@@ -1452,7 +1475,7 @@ async function api(req, res, url) {
       return agendaPara(user, all(`${AGENDA_SQL} WHERE ${where.join(' AND ')} ORDER BY m.inicio`, ...params));
     }
     case 'marcacoes': {
-      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return COBRANCA.estados([r])[0]; }
+      if (m === 'GET' && id) { const r = get(`${AGENDA_SQL} WHERE m.id=?`, id); if (!r) throw new HttpError(404, 'Não encontrada'); return RECECAO.anotar(COBRANCA.estados([r]))[0]; }
       if (m === 'POST') return guardarMarcacao(null, body, user, baseDe(req));
       if (m === 'PUT' && id) return guardarMarcacao(id, body, user, baseDe(req));
       if (m === 'DELETE' && id) {
@@ -1511,6 +1534,9 @@ async function api(req, res, url) {
     case 'listagens': return listagem(r1, q, user);
     case 'cheques': return CHEQUE.api(m, parts, body, user, q); // cheque-dentista: receção e admin gerem; o médico vê os dos seus pacientes e liga atos
     case 'consultas': case 'cobranca': case 'entidades': return COBRANCA.api(m, parts, body, user); // entidades/:id/faturar
+    case 'convencoes': case 'autorizacoes': return CONV.rota(m, parts, q, body, user, { soMeus }); // convenções: tabelas de preços, autorizações, valores a receber
+    case 'qualidade': return QUALIDADE.rota(m, parts, q, body, user); // ciclos de esterilização e equipamentos
+    case 'encomendas': return ENCOMENDAS.rota(m, parts, body, user); // encomendas a fornecedores e validades
     case 'feriados': return feriadosAno(Number(q.get('ano')) || new Date().getFullYear());
 
     case 'orcamentos': {
@@ -1525,7 +1551,7 @@ async function api(req, res, url) {
       if (m === 'GET' && id && r2_ === 'html') { send(res, 200, IMP.pedido(IMP.documentoDoOrcamento(id), q), IMP.CABECALHOS); return; }
       if (m === 'POST' && id && r2_ === 'impressao') { send(res, 200, IMP.imprimir(IMP.documentoDoOrcamento(id), { via: body.via }), IMP.CABECALHOS); return; }
       if (m === 'GET' && id) return orcamentoCompleto(id);
-      if (m === 'POST' && id && r2_ === 'aceitar') return aceitarOrcamento(id, user);
+      if (m === 'POST' && id && r2_ === 'aceitar') return CONV.orcamento(aceitarOrcamento(id, user), user);
       if (m === 'POST' && id && r2_ === 'emitir') return emitirOrcamento(id, body, user);
       if (m === 'POST' && id && r2_ === 'anular') {
         const o = orcamentoCompleto(id);
@@ -1534,8 +1560,8 @@ async function api(req, res, url) {
         return orcamentoCompleto(id);
       }
       if (m === 'POST' && id && r2_ === 'recusar') { orcamentoAberto(id); run("UPDATE orcamentos SET estado='recusado' WHERE id=?", id); return orcamentoCompleto(id); }
-      if (m === 'POST') return guardarOrcamento(null, body, user);
-      if (m === 'PUT' && id) return guardarOrcamento(id, body, user);
+      if (m === 'POST') return CONV.orcamento(guardarOrcamento(null, body, user), user);
+      if (m === 'PUT' && id) return CONV.orcamento(guardarOrcamento(id, body, user), user);
       if (m === 'DELETE' && id) {
         if (get('SELECT documento_id FROM orcamentos WHERE id=?', id)?.documento_id) throw new HttpError(409, 'Um orçamento emitido não se elimina: anule-o');
         run('UPDATE tratamentos SET orcamento_id=NULL WHERE orcamento_id=?', id); run('DELETE FROM orcamentos WHERE id=?', id); return { ok: true }; }
@@ -1639,7 +1665,14 @@ async function api(req, res, url) {
         const RES = { enviado: ['enviado'], falhou: ['erro'], 'sem-consentimento': ['sem consentimento'], 'sem-contacto': ['sem número', 'sem e-mail'], preparado: ['preparado'] }[q.get('resultado')];
         if (q.get('origem')) { where.push("COALESCE(h.origem,'manual') = ?"); params.push(q.get('origem')); }
         if (RES) { where.push(`h.estado IN (${RES.map(() => '?').join(',')})`); params.push(...RES); }
-        return all(`SELECT h.*, p.nome paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params);
+        await COM.reenviarFila({ prazo: Date.now() + 8e3 }); // quem abre o histórico vê já o resultado das tentativas que venceram
+        // a carga do reenvio (o e-mail tal como ia sair) não vai para o ecrã; um contacto sem ficha aparece pelo nome
+        return all(`SELECT h.*, COALESCE(p.nome, c.nome) paciente_nome FROM sms_historico h LEFT JOIN pacientes p ON p.id=h.paciente_id LEFT JOIN contactos c ON c.id=h.contacto_id AND h.paciente_id IS NULL
+          ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY h.id DESC LIMIT 500`, ...params).map(({ carga, ...h }) => ({ ...h, max_reenvios: COM.MAX_REENVIOS }));
+      }
+      if (r1 === 'reenviar' && m === 'POST') { // voltar a tentar uma mensagem falhada: receção e administrador, com as salvaguardas do reenvio automático
+        if (!['admin', 'rececao'].includes(user.perfil)) throw new HttpError(403, 'Só a receção e os administradores podem reenviar mensagens.');
+        return COM.reenviarManual(body.id, user);
       }
       if (r1 === 'teste' && m === 'POST') {
         requireAdmin(user);
@@ -1664,6 +1697,7 @@ async function api(req, res, url) {
         ambito,
         hoje: agendaPara(user, marc),
         pedidos_desmarcacao: listagem('pedidos-desmarcacao', new URLSearchParams(), user).rows.map(r => ({ id: r.id, paciente_nome: r.paciente_nome, telemovel: r.telemovel, inicio: r.inicio, motivo: r.desmarcar_motivo })),
+        vagas_por_validar: ['admin', 'rececao'].includes(user.perfil) ? AUTO.vagaPedidos() : [], // pedidos de vaga da lista de espera (automacoes.js)
         proteses_atraso: conta('proteses', ["fase IN ('pedido','enviado','em_prova')", 'data_prevista < ?'], d),
         proteses_clinica: conta('proteses', ["fase='recebido'"]),
         stock_alertas: existencias(new URLSearchParams()).filter(p => p.alertas.some(a => a !== 'ideal')).length,
@@ -1678,6 +1712,8 @@ async function api(req, res, url) {
     case 'anexos': if (m === 'GET' && id && r2_ === 'ficheiro') { ANX.servir(res, id); return undefined; } break;
     case 'admin': { // painel do administrador: o estado do sistema numa só leitura (só GET, só administradores)
       requireAdmin(user);
+      // DEMO=1 num alojamento: a faturação de demonstração faz-se aos lotes; o painel do administrador pede o lote seguinte enquanto houver (demo-faturacao.js)
+      if (r1 === 'demo' && m === 'POST') { DEMOFAT.continuar(5000); return { pendente: DEMOFAT.estado() }; }
       if (m !== 'GET') throw new HttpError(405, 'Método não suportado');
       const c = D.getConfig(), d = today(), mes = d.slice(0, 7), f = FISCAL.api('GET', 'estado', null, {}, user, res), cp = estadoCopias();
       const ant = D.addDays(mes + '-01', -1).slice(0, 7); // mês anterior: o SAF-T entrega-se até ao dia 5 do mês seguinte
@@ -1688,7 +1724,7 @@ async function api(req, res, url) {
         fiscal: { ambiente: f.ambiente, pronto: f.pronto, bloqueada: f.bloqueada, integridade_ok: f.integridade?.ok !== false, chave: f.chave_presente,
           falta: f.checklist.filter(x => !x.ok).map(x => x.item), series: n("SELECT COUNT(*) n FROM series_fiscais WHERE estado='A' AND ambiente=?", f.ambiente) },
         copia: { ultima: ultimaCopia, dias: Math.round((new Date(d) - new Date(desde)) / 864e5), automaticas: cp.automaticas, remoto: !!cp.remoto },
-        cheques: CHEQUE.painel(),
+        cheques: CHEQUE.painel(), qualidade: QUALIDADE.painel(), convencoes: CONV.painel(),
         segredos: D.estadoSegredos(), // palavra-passe do SMTP e token de SMS: cifrados? (nunca os valores)
         saft: { mes: ant, documentos: n("SELECT COUNT(*) n FROM documentos WHERE legado IS DISTINCT FROM 1 AND formacao=0 AND substr(data,1,7)=?", ant), enviado: !!SAFT.enviados()[ant] },
         mensagens: { email: emailConfigurado(c), sms: smsConfigurado(c), lembretes: c.lembrete_auto === '1' && !!c.lembrete_modelo_id, automaticos: COM.AUTOMATISMOS.filter(k => c[k + '_auto'] === '1').length, url_publica: !!COM.baseUrl(baseDe(req)), cron: !D.remoto || (process.env.CRON_SECRET || '').length >= 16 },
@@ -1702,7 +1738,7 @@ async function api(req, res, url) {
           documentos_mes: n("SELECT COUNT(*) n FROM documentos WHERE estado='emitido' AND formacao=0 AND substr(data,1,7)=?", mes),
           faturado_mes: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND substr(data,1,7)=?`, mes).s),
           recebido_mes: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND substr(data,1,7)=?", mes).s) },
-        dados: { base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
+        dados: { demo_faturacao: DEMOFAT.estado(), base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
         atividade: all('SELECT l.data, l.acao, l.detalhe, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 12'),
       };
     }
@@ -1716,6 +1752,7 @@ async function api(req, res, url) {
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
+    case 'automacoes': return AUTO.rota(m, r1, r2_, body, user, q, baseDe(req)); // só admin e receção (o módulo recusa os outros perfis)
     case 'comercial': return COMERCIAL.api(m, parts, body, user, q); // só admin e receção (o módulo recusa os outros perfis)
     case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res, body); // SAF-T (PT): só administradores
     case 'backup': requireAdmin(user);
@@ -1762,6 +1799,7 @@ async function tratar(req, res) {
         { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     }
     if (url.pathname.startsWith('/c/')) return await COM.paginaPublica(req, res, url, ipDe(req)); // respostas do paciente às mensagens: sem sessão, com token
+    if (url.pathname.startsWith('/r/')) return await AUTO.paginaPublica(req, res, url, ipDe(req)); // aceitar uma vaga, avaliar a consulta: sem sessão, com token
     if (url.pathname === '/portal' || url.pathname.startsWith('/portal/')) return await PORTAL.tratar(req, res, url); // Área do paciente: sessão própria, nunca a das contas internas
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const out = await api(req, res, url);

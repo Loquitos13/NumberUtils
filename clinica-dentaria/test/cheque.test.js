@@ -107,10 +107,11 @@ test('ciclo completo: registar → ligar atos → cobrar com cheque → faturado
   assert.equal((await api('PUT', 't/tratamentos/' + ts[0], { preco: 1 })).status, 409);
   assert.equal((await api('DELETE', 't/tratamentos/' + ts[0])).status, 409);
 
-  // o SNS pagou: fica a data e o meio (sem documento novo)
+  // o SNS pagou: sai o recibo (RG) à entidade pela data e meio indicados; a fatura fica saldada
   assert.equal((await api('POST', `cheques/${c.id}/estado`, { estado: 'pago', data: dias(1) })).status, 400);
   const pago = await ok('POST', `cheques/${c.id}/estado`, { estado: 'pago', data: HOJE }, 'rec');
   assert.equal(pago.estado, 'pago'); assert.equal(pago.pago_em, HOJE); assert.equal(pago.pago_metodo, 'Transferência');
+  assert.match(pago.recibo_numero, /^RG /);
   const lista = await ok('GET', `cheques?paciente_id=${pid}`);
   assert.equal(lista.totais.recebido, 45); assert.equal(lista.rows[0].atos.length, 2);
   // histórico no log
@@ -218,6 +219,89 @@ test('não se anula um cheque faturado sem anular o documento; anulado o documen
   assert.equal((await api('POST', `cheques/${c.id}/estado`, { estado: 'em_tratamento' })).status, 409);
 });
 
+test('dar como pago emite o recibo pelo caminho normal: fatura saldada, um só recibo (409 à segunda, mesmo em simultâneo)', async () => {
+  await entidade(NIF_ULS);
+  const pid = await paciente(), c = await cheque(pid), { mid } = await consulta(pid, [70]);
+  const ft = (await ok('POST', `consultas/${mid}/cobrar`, { cheque_id: c.id })).documentos[0];
+  assert.equal((await ok('GET', 'documentos/' + ft.id)).em_divida, 45);
+  // só receção e administrador; data futura ou anterior à fatura recusada
+  assert.equal((await api('POST', `cheques/${c.id}/estado`, { estado: 'pago' }, 'medA')).status, 403);
+  assert.equal((await api('POST', `cheques/${c.id}/estado`, { estado: 'pago', data: dias(-1) })).status, 400);
+  // dois pedidos ao mesmo tempo: um passa, o outro leva 409
+  const rs = await Promise.all([api('POST', `cheques/${c.id}/estado`, { estado: 'pago', metodo: 'Transferência' }, 'rec'), api('POST', `cheques/${c.id}/estado`, { estado: 'pago' })]);
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 409]);
+  const pago = rs.find(r => r.status === 200).body;
+  assert.equal(pago.estado, 'pago'); assert.ok(pago.recibo_id); assert.match(pago.recibo_numero, /^RG /);
+  assert.equal((await api('POST', `cheques/${c.id}/estado`, { estado: 'pago' })).status, 409);
+  const recibos = D.all("SELECT DISTINCT recibo_id FROM pagamentos WHERE documento_id=?", ft.id);
+  assert.equal(recibos.length, 1, 'um só recibo');
+  // o recibo: RG em nome da entidade, liquida a fatura do cheque, por transferência, sem paciente
+  const rg = await ok('GET', 'documentos/' + pago.recibo_id);
+  assert.deepEqual([rg.tipo, rg.total, rg.cliente_nif, rg.paciente_id, rg.data, rg.estado], ['RG', 45, NIF_ULS, null, HOJE, 'emitido']);
+  assert.deepEqual(rg.linhas.map(l => [l.ref_documento, l.total]), [[ft.numero, 45]]);
+  assert.deepEqual(rg.pagamentos.map(p => [p.documento_id, p.valor, p.metodo, p.mecanismo, p.paciente_id, p.estado]), [[ft.id, 45, 'Transferência', 'TB', null, 'ativo']]);
+  // a fatura fica saldada e não aparece em saldos/devedores; o paciente continua sem movimentos
+  const f2 = await ok('GET', 'documentos/' + ft.id);
+  assert.equal(f2.em_divida, 0); assert.equal(f2.pago, 45);
+  assert.ok(!(await ok('GET', 'devedores')).some(d => d.id === pid));
+  const cc = await ok('GET', `pacientes/${pid}/contacorrente`);
+  assert.equal(cc.saldo, 0); assert.equal(cc.movimentos.length, 0);
+  // entra na caixa do dia pelo meio indicado
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='emitir RG' AND detalhe=?", pago.recibo_numero));
+});
+
+test('desfazer «pago» só anulando o recibo (receção ou admin): o cheque volta a faturado e pode ser recebido de novo', async () => {
+  const pid = await paciente({ medico_id: MED }), c = await cheque(pid), { mid } = await consulta(pid, [70]);
+  const ft = (await ok('POST', `consultas/${mid}/cobrar`, { cheque_id: c.id })).documentos[0];
+  const pago = await ok('POST', `cheques/${c.id}/estado`, { estado: 'pago', metodo: 'Multibanco' });
+  assert.equal(pago.pago_metodo, 'Multibanco');
+  // o atalho antigo já não existe: sem anular o recibo o cheque não volta atrás, e a fatura não se anula com o recibo ativo
+  const d = await api('POST', `cheques/${c.id}/estado`, { estado: 'faturado' });
+  assert.equal(d.status, 409); assert.equal(d.body.codigo, 'cheque_recibo'); assert.match(d.body.erro, /RG /);
+  assert.equal((await api('POST', `documentos/${ft.id}/anular`, { motivo: 'engano' })).status, 409);
+  assert.equal((await um(c.id)).estado, 'pago');
+  // o médico não anula documentos
+  assert.equal((await api('POST', `documentos/${pago.recibo_id}/anular`, { motivo: 'engano' }, 'medA')).status, 403);
+  await ok('POST', `documentos/${pago.recibo_id}/anular`, { motivo: 'Recebimento registado por engano' }, 'rec');
+  const depois = await um(c.id);
+  assert.deepEqual([depois.estado, depois.pago_em, depois.pago_metodo, depois.recibo_id, depois.documento_id], ['faturado', null, null, null, ft.id]);
+  assert.equal((await ok('GET', 'documentos/' + ft.id)).em_divida, 45);
+  assert.match(D.all("SELECT detalhe FROM logs WHERE acao='cheque-dentista' AND detalhe LIKE ?", `n.º ${c.numero}:%`).map(l => l.detalhe).join('\n'), /recibo foi anulado/);
+  // recebe-se outra vez: recibo novo
+  const outra = await ok('POST', `cheques/${c.id}/estado`, { estado: 'pago' });
+  assert.equal(outra.estado, 'pago'); assert.notEqual(outra.recibo_id, pago.recibo_id);
+  assert.equal(D.all("SELECT 1 FROM pagamentos WHERE documento_id=? AND estado='ativo'", ft.id).length, 1);
+});
+
+test('odontograma e consulta: o ato regista-se e liga-se ao cheque ativo pelo caminho de sempre; a lista de tratamentos diz que vai pelo cheque; desliga-se até faturar', async () => {
+  const pid = await paciente({ medico_id: MED }), c = await cheque(pid), fora = await cheque(pid);
+  D.run('UPDATE cheques_dentista SET validade=? WHERE id=?', dias(-2), fora.id);
+  await ato(pid, 10, { cheque_id: fora.id }); // um ato feito segura o cheque fora de prazo (não caduca sozinho)
+  D.run('UPDATE tratamentos SET cheque_id=? WHERE paciente_id=? AND cheque_id IS NULL', fora.id, pid);
+  // o que a escolha "Pago por" oferece: só os cheques por utilizar ou em tratamento dentro da validade
+  const ativos = (await ok('GET', `pacientes/${pid}/resumo`, null, 'medA')).cheques.ativos;
+  assert.deepEqual(ativos.map(x => x.id), [c.id]);
+  // o médico regista o ato (o corpo do tratamento não aceita cheque_id à socapa) e liga-o
+  const t = (await ok('POST', 't/tratamentos', { paciente_id: pid, medico_id: MED, servico_id: SV, descricao: 'Selante', dente: '16', preco: 30, iva: 0, estado: 'realizado', data: HOJE, cheque_id: c.id }, 'medA')).id;
+  const lista = () => ok('GET', `pacientes/${pid}/tratamentos`, null, 'medA');
+  assert.equal((await lista()).find(x => x.id === t).cheque_id, null);
+  await ok('POST', `cheques/${c.id}/atos`, { ligar: [t] }, 'medA');
+  let l = (await lista()).find(x => x.id === t);
+  assert.deepEqual([l.cheque_id, l.cheque_numero, l.cheque_estado], [c.id, c.numero, 'em_tratamento']);
+  // fora da validade não se liga
+  const t2 = await ato(pid, 20);
+  assert.equal((await api('POST', `cheques/${fora.id}/atos`, { ligar: [t2] }, 'medA')).status, 409);
+  // desligar enquanto não está faturado
+  await ok('POST', `cheques/${c.id}/atos`, { desligar: [t] }, 'medA');
+  assert.equal((await lista()).find(x => x.id === t).cheque_id, null);
+  await ok('POST', `cheques/${c.id}/atos`, { ligar: [t] }, 'medA');
+  await ok('POST', `cheques/${c.id}/faturar`, {}, 'rec');
+  const r = await api('POST', `cheques/${c.id}/atos`, { desligar: [t] }, 'medA');
+  assert.equal(r.status, 409);
+  l = (await lista()).find(x => x.id === t);
+  assert.deepEqual([l.cheque_id, l.cheque_estado], [c.id, 'faturado']);
+});
+
 test('permissões: receção e admin gerem; o médico vê os cheques dos seus pacientes e liga atos; os outros não mexem', async () => {
   const meu = await paciente({ medico_id: MED }), doOutro = await paciente({ medico_id: MED2 });
   const c1 = await cheque(meu, {}, 'rec'), c2 = await cheque(doOutro);
@@ -280,11 +364,13 @@ test('SAF-T do mês com faturas de cheque-dentista valida no XSD 1.0 (xmllint) e
   await ok('PUT', 'fiscal/config', { fiscal_produtor_nif: '500000000', fiscal_produtor_nome: 'Produtor de Software, Lda' });
   const pid = await paciente(), c = await cheque(pid), { mid } = await consulta(pid, [60, 25]);
   const f = await ok('POST', `consultas/${mid}/cobrar`, { linhas: (await ok('GET', `consultas/${mid}/cobranca`)).linhas.map(l => ({ tratamento_id: l.tratamento_id })), cheque_id: c.id });
+  const pago = await ok('POST', `cheques/${c.id}/estado`, { estado: 'pago' }); // o recibo à entidade também vai no ficheiro
   const r = await fetch(`${base}/api/saft?ano=${HOJE.slice(0, 4)}&mes=${HOJE.slice(5, 7)}`, { headers: { Cookie: ck.admin } });
   assert.equal(r.status, 200, await r.clone().text());
   const buf = Buffer.from(await r.arrayBuffer()), xml = buf.toString('latin1'), ficheiro = path.join(dir, 'saft-cheque.xml');
   assert.ok(xml.includes(`<InvoiceNo>${f.documentos[0].numero}</InvoiceNo>`), 'a fatura do cheque está no ficheiro');
   assert.ok(xml.includes(`<CustomerTaxID>${NIF_ULS}</CustomerTaxID>`), 'a entidade pagadora é o cliente');
+  assert.ok(xml.includes(`<PaymentRefNo>${pago.recibo_numero}</PaymentRefNo>`), 'o recibo do cheque está no ficheiro');
   fs.writeFileSync(ficheiro, buf);
   const fx = n => path.join(__dirname, 'fixtures', 'saft', n);
   const a = spawnSync('xmllint', ['--noout', '--schema', fx('SAFTPT1.04_01.xsd10.xsd'), ficheiro], { encoding: 'utf8' });

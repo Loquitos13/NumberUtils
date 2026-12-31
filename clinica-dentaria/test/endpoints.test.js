@@ -63,8 +63,9 @@ const ep = (acesso, metodo, url, corpo, extra = {}) => E.push({ acesso, metodo, 
 ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {});
 ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
-ep('admin', 'GET', 'admin'); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
+ep('admin', 'GET', 'admin'); ep('admin', 'POST', 'admin/demo', {}); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
 ep('admin', 'POST', 'importar/pacientes', {});
+ep('admin', 'GET', 'importar'); ep('admin', 'GET', 'importar/modelo'); ep('admin', 'GET', `importar/relatorio/${N}`); ep('admin', 'POST', 'importar/analisar', {}); ep('admin', 'POST', 'importar/desfazer', {});
 const TABELAS = { especialidades: 1, medicos: 1, gabinetes: 1, estados: 1, razoes_visita: 1, feriados: 1, entidades: 1, servicos: 1, laboratorios: 0, armazens: 1,
   produtos: 0, sms_modelos: 1, pacientes: 0, tratamentos: 0, dentes_condicoes: 0, notas_clinicas: 0, proteses: 0, ivas: 1, bloqueios: 0, lista_espera: 0,
   anamnese_perguntas: 1, anexos: 0, movimentos_stock: 0 };
@@ -94,6 +95,7 @@ ep('todos', 'GET', 'stocks/existencias'); ep('todos', 'GET', 'stocks/lotes?produ
 ep('todos', 'GET', 'proteses'); ep('todos', 'GET', 'estatisticas'); ep('todos', 'GET', 'aniversarios'); ep('todos', 'GET', 'revisoes');
 ep('todos', 'POST', 'sms/preparar', {}); ep('todos', 'GET', 'sms/historico'); ep('todos', 'GET', 'sms/estado'); ep('todos', 'POST', 'sms/marcar-enviado', {});
 ep('admin', 'POST', 'sms/teste', { canal: 'email', para: 'x@exemplo.pt' });
+ep('admin', 'POST', 'sms/reenviar', {}, { rececao: true }); // reenviar uma mensagem falhada: administrador e receção
 ep('todos', 'GET', 'dashboard'); ep('todos', 'GET', `anexos/${N}/ficheiro`);
 ep('admin', 'GET', 'logs'); ep('admin', 'GET', 'backup');
 ep('admin', 'GET', 'backup/estado'); ep('admin', 'GET', 'saft/enviados'); ep('admin', 'POST', 'saft/enviado', {});
@@ -109,6 +111,43 @@ for (const [m, url, corpo] of [['GET', 'comercial/hoje'], ['GET', 'comercial/con
   ['POST', 'comercial/interacoes', {}], ['GET', 'comercial/historico'], ['GET', 'comercial/origens'], ['GET', 'comercial/campanhas'], ['GET', `comercial/campanhas/${N}`],
   ['POST', 'comercial/campanhas/previsao', {}], ['POST', 'comercial/campanhas', {}], ['GET', 'comercial/indicadores']]) ep('admin', m, url, corpo, { rececao: true });
 ep('admin', 'DELETE', `comercial/contactos/${N}`); ep('admin', 'PUT', 'comercial/origens', {});
+// Receção: sala de espera, lista de saída e tarefas são de todos (o médico só com os seus pacientes: test/rececao.test.js); "ontem ficou por fazer" é da receção e do admin
+ep('todos', 'GET', 'rececao/resumo'); ep('todos', 'GET', 'rececao/equipa'); ep('admin', 'GET', 'rececao/ontem', undefined, { rececao: true });
+ep('todos', 'POST', `rececao/marcacoes/${N}/sair`, {}); ep('todos', 'GET', `rececao/saida/${N}`); ep('todos', 'POST', `rececao/saida/${N}/dispensar`, {});
+ep('todos', 'GET', 'rececao/tarefas'); ep('todos', 'POST', 'rececao/tarefas', {}); ep('todos', 'PUT', `rececao/tarefas/${N}`, {}); ep('todos', 'DELETE', `rececao/tarefas/${N}`);
+
+// Documentos para assinar (consentimentos.js): todos pedem, assinam e veem (o médico só os dos seus pacientes); os modelos e a anulação são só do administrador
+ep('todos', 'GET', 'consentimentos'); ep('todos', 'GET', 'consentimentos?paciente_id=1'); ep('todos', 'GET', 'consentimentos/modelos'); ep('todos', 'POST', 'consentimentos', {});
+ep('admin', 'POST', 'consentimentos/modelos', {}); ep('admin', 'PUT', `consentimentos/modelos/${N}`, {}); ep('admin', 'DELETE', `consentimentos/modelos/${N}`);
+ep('todos', 'GET', `consentimentos/${N}`); ep('todos', 'GET', `consentimentos/${N}/html`); ep('todos', 'DELETE', `consentimentos/${N}`);
+for (const a of ['assinar', 'recusar', 'validar']) ep('todos', 'POST', `consentimentos/${N}/${a}`, {});
+ep('admin', 'POST', `consentimentos/${N}/anular`, {});
+// Frente ENTIDADES (ronda 4). Convenções: todos leem as tabelas (o preço proposto precisa delas); gravá-las e importá-las é só do administrador;
+// os valores a receber são de admin e receção. Autorizações: todos (o médico só as dos seus pacientes: test/atribuicao.test.js).
+ep('todos', 'GET', 'convencoes'); ep('todos', 'GET', `convencoes/${N}`); ep('todos', 'GET', 'convencoes/preco?paciente_id=1');
+ep('admin', 'PUT', `convencoes/${N}/precos`, {}); ep('admin', 'POST', `convencoes/${N}/importar`, {});
+ep('admin', 'GET', 'convencoes/receber', undefined, { rececao: true }); ep('admin', 'POST', 'convencoes/receber/estado', {}, { rececao: true });
+ep('todos', 'GET', 'autorizacoes'); ep('todos', 'GET', `autorizacoes/${N}`); ep('todos', 'POST', 'autorizacoes', {}); ep('todos', 'PUT', `autorizacoes/${N}`, {}); ep('todos', 'POST', `autorizacoes/${N}/anular`, {});
+// Registos de qualidade: todos registam ciclos e intervenções; a lista de equipamentos é do administrador
+ep('todos', 'GET', 'qualidade'); ep('todos', 'GET', 'qualidade/ciclos'); ep('todos', 'POST', 'qualidade/ciclos', {}); ep('todos', 'POST', `qualidade/ciclos/${N}/anular`, {});
+ep('admin', 'POST', 'qualidade/equipamentos', {}); ep('admin', 'PUT', `qualidade/equipamentos/${N}`, {});
+ep('todos', 'GET', `qualidade/equipamentos/${N}/registos`); ep('todos', 'POST', `qualidade/equipamentos/${N}/registos`, {}); ep('todos', 'POST', `qualidade/registos/${N}/anular`, {});
+// Encomendas a fornecedores e validades: como os stocks, todos
+ep('todos', 'GET', 'encomendas'); ep('todos', 'GET', 'encomendas/validades'); ep('todos', 'GET', `encomendas/${N}`); ep('todos', 'POST', 'encomendas', {}); ep('todos', 'PUT', `encomendas/${N}`, {});
+for (const a of ['enviar', 'receber', 'anular']) ep('todos', 'POST', `encomendas/${N}/${a}`, {});
+// Mensagens que trabalham sozinhas (automacoes.js): avisar a lista de espera e ver as avaliações, admin e receção; a configuração, o ensaio e a pré-visualização só o administrador
+for (const [m, url, corpo] of [['GET', 'automacoes/vagas?de=2031-01-01'], ['GET', `automacoes/vaga?medico_id=${N}&inicio=2031-01-01T10:00&fim=2031-01-01T10:30`], ['POST', 'automacoes/vaga', {}], ['GET', 'automacoes/avaliacoes']]) ep('admin', m, url, corpo, { rececao: true });
+ep('admin', 'GET', 'automacoes'); ep('admin', 'GET', 'automacoes/retorno/ensaio'); ep('admin', 'POST', 'automacoes/previa', {});
+// pedidos de vaga («Quero esta vaga»): validam a receção e o administrador; aceitar/arquivar e registar avaliações à mão: só o administrador
+for (const [m, url] of [['GET', 'automacoes/vagas/pedidos'], ['POST', `automacoes/vaga-aceitar/${N}`], ['POST', `automacoes/vaga-recusar/${N}`]]) ep('admin', m, url, m === 'POST' ? {} : undefined, { rececao: true });
+ep('admin', 'POST', 'automacoes/avaliacoes', {}); ep('admin', 'POST', `automacoes/avaliacoes/${N}`, {});
+// Registo clínico: todos leem os modelos e as definições e registam no ato; gerir modelos e a categoria de cada tratamento é só do administrador
+for (const s of ['plano', 'implantes', 'imagens']) ep('todos', 'GET', `pacientes/1/${s}`);
+ep('todos', 'POST', `pacientes/${N}/plano/aceitar`, {}); ep('todos', 'POST', `pacientes/${N}/plano/repor`, {});
+ep('todos', 'GET', 'clinico/definicoes'); ep('todos', 'GET', 'clinico/modelos');
+ep('admin', 'POST', 'clinico/modelos', {}); ep('admin', 'PUT', `clinico/modelos/${N}`, {}); ep('admin', 'DELETE', `clinico/modelos/${N}`); ep('admin', 'PUT', `clinico/servicos/${N}`, {});
+ep('todos', 'PUT', `clinico/atos/${N}`, {}); ep('todos', 'GET', `clinico/atos/${N}/implante`);
+ep('todos', 'PUT', `clinico/imagens/${N}/miniatura`, {}); ep('todos', 'GET', `clinico/imagens/${N}/miniatura`);
 
 const PERFIS = ['nenhuma', 'expirada', 'trocar', 'assistente', 'rececao', 'medico', 'admin'];
 function esperado(acesso, perfil, rececao) { // rececao: rota de admin que a receção também usa
@@ -372,7 +411,7 @@ test('path traversal com byte nulo → 4xx, nunca 500', async () => {
 test('painel do administrador: estado do sistema numa leitura, sem segredos', async () => {
   const r = await pedido('GET', '/api/admin', { ck: ck.admin }), p = JSON.parse(r.texto);
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'saft', 'segredos', 'utilizadores', 'versao']);
+  assert.deepEqual(Object.keys(p).sort(), ['alojamento', 'atividade', 'cheques', 'convencoes', 'copia', 'dados', 'fiscal', 'mensagens', 'numeros', 'qualidade', 'saft', 'segredos', 'utilizadores', 'versao']);
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);

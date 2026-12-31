@@ -15,11 +15,12 @@
 //     user,                            // quem pediu (fica no histórico); null nos automáticos
 //     base: 'https://clinica.pt',      // endereço público para as ligações; por omissão a config url_publica
 //   });
-//   → [{ paciente_id, contacto_id, nome, canal, destino, texto, assunto, estado, erro }]
+//   → [{ id, paciente_id, contacto_id, nome, canal, destino, texto, assunto, estado, erro, a_repetir }]   (a_repetir: falha passageira, vai ser tentada de novo)
 //     estado: 'enviado' | 'erro' | 'sem consentimento' | 'sem número' | 'sem e-mail' | 'preparado' (sem fornecedor configurado ou enviar=false)
 // Garante: consentimento (sms_ok/email_ok do paciente ou do contacto; quem cancelou pela ligação da mensagem fica "sem consentimento"),
 // uma linha no histórico por destinatário e canal, no máximo 5 envios em simultâneo, e nunca rebenta por causa de um destinatário
-// (o erro do fornecedor vem em `erro`). Mensagens de marketing por e-mail levam a ligação e o cabeçalho de cancelamento (List-Unsubscribe).
+// (o erro do fornecedor vem em `erro`). Mensagens de marketing levam a ligação de cancelamento: no e-mail com o cabeçalho List-Unsubscribe, no
+// SMS no fim do texto (« Sair: …»); sem endereço público o SMS de marketing não sai.
 // Não garante limites de quantidade: quem chama parte uma campanha grande em lotes (no alojamento serverless um pedido tem 30 s).
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const net = require('node:net');
@@ -78,6 +79,18 @@ function pedirHttp(url, { method, headers, body }) {
   });
 }
 
+// ---------- falhas transitórias e definitivas ----------
+// Transitória = vale a pena tentar outra vez mais tarde (o fornecedor não respondeu, a ligação caiu, 5xx/429 do fornecedor de SMS,
+// 4xx do servidor de e-mail). Definitiva = repetir dava o mesmo (endereço ou número inválido, recusa permanente, configuração em falta).
+const REDE = /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|UND_ERR_\w+)$/;
+function transitoria(e) {
+  if (!e) return false;
+  if (typeof e.transitoria === 'boolean') return e.transitoria;
+  if (e.smtp) return e.smtp >= 400 && e.smtp < 500;
+  if (e.http) return e.http >= 500 || e.http === 429 || e.http === 408;
+  return REDE.test(e.code || (e.cause && e.cause.code) || '') || /tempo de espera|fechou a ligação a meio|fetch failed/.test(e.message || '');
+}
+
 // ---------- SMTP ----------
 function smtpSessao(sock) {
   let buf = ''; const fila = [];
@@ -129,6 +142,7 @@ const EMAIL_RE = /^[^@\s<>"',;]+@[^@\s<>"',;]+\.[^@\s<>"',;]+$/;
 function erroSmtp(e, host, port) {
   const c = e.code || '', t = e.message || String(e);
   if (c === 'EDESTINO') return e;
+  const trans = transitoria(e);
   const dica = /ENOTFOUND|EAI_AGAIN/.test(c) ? `Servidor "${host}" não encontrado: confirme o nome do servidor SMTP.`
     : c === 'ECONNREFUSED' ? `O servidor ${host} recusou a ligação na porta ${port}: confirme a porta (587 com STARTTLS, 465 com SSL/TLS).`
     : c === 'ETIMEDOUT' || /tempo de espera/.test(t) ? `Sem resposta de ${host}:${port}: a porta pode estar errada ou bloqueada pela rede ou pelo alojamento.`
@@ -136,8 +150,9 @@ function erroSmtp(e, host, port) {
     : /CERT|SELF_SIGNED|ALTNAME|UNABLE_TO_VERIFY/.test(c) ? `O certificado de ${host} não é válido para este nome: confirme o nome do servidor SMTP.`
     : e.smtp === 535 || e.smtp === 534 ? 'O servidor recusou o utilizador ou a palavra-passe. Muitos fornecedores exigem uma palavra-passe de aplicação ou uma chave SMTP própria, diferente da palavra-passe da conta.'
     : e.smtp === 550 || e.smtp === 553 || e.smtp === 554 ? 'O servidor recusou o remetente ou o destinatário: o e-mail do remetente tem de ser um endereço ou domínio autorizado nesse fornecedor.'
+    : e.smtp >= 400 && e.smtp < 500 ? 'O servidor de e-mail não aceitou a mensagem agora (recusa temporária).'
     : '';
-  return Object.assign(new Error(dica ? `${dica} (${t.replace(/\s+/g, ' ').slice(0, 300)})` : t), { code: c });
+  return Object.assign(new Error(dica ? `${dica} (${t.replace(/\s+/g, ' ').slice(0, 300)})` : t), { code: c, smtp: e.smtp, transitoria: trans });
 }
 
 // inline: [{ cid, tipo, conteudo }] imagens embutidas no HTML (src="cid:…"); replyTo: por omissão o e-mail da clínica;
@@ -158,7 +173,7 @@ async function enviarEmail(cfg, { para, assunto, html, texto, anexos = [], inlin
       s.once('error', rej);
     });
     let ses = smtpSessao(sock);
-    let r = await ses.ler(); if (r.code !== 220) throw new Error(`SMTP: o servidor não respondeu como um servidor de e-mail (${r.code || 'sem código'})`); // nunca o texto: podia ser outro serviço
+    let r = await ses.ler(); if (r.code !== 220) throw Object.assign(new Error(`SMTP: o servidor não respondeu como um servidor de e-mail (${r.code || 'sem código'})`), { smtp: r.code }); // nunca o texto: podia ser outro serviço
     const ehlo = 'EHLO ' + (os.hostname().replace(/[^a-zA-Z0-9.-]/g, '') || 'clinica');
     r = await ses.cmd(ehlo, [250]);
     if (seg === 'starttls') {
@@ -238,6 +253,7 @@ async function enviarSMS(cfg, { para, texto }) {
   if (!prov) throw new Error('SMS não configurado (Configuração → E-mail e SMS)');
   if (!/^\+\d{8,15}$/.test(to)) throw new Error('Número de telemóvel inválido');
   let r;
+  try {
   if (prov === 'twilio') {
     if (!cfg.sms_conta || !cfg.sms_token || !cfg.sms_remetente) throw new Error('Twilio: falta conta, token ou remetente');
     r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(cfg.sms_conta)}/Messages.json`, {
@@ -262,9 +278,14 @@ async function enviarSMS(cfg, { para, texto }) {
     }
     r = await pedirHttp(sub(cfg.sms_url), { method: metodo, headers, body });
   } else throw new Error('Fornecedor de SMS desconhecido');
+  } catch (e) { // sem resposta do fornecedor (rede, tempo esgotado): transitória, com um texto que se perceba
+    if (e.code === 'EDESTINO' || !transitoria(e)) throw e;
+    throw Object.assign(new Error(`Sem resposta do fornecedor de SMS (${String(e.cause?.code || e.code || e.message).slice(0, 80)})`), { transitoria: true });
+  }
   // só o estado: o corpo da resposta (de um URL que o administrador escreve) não volta para o ecrã nem para o histórico
   if (r.body) await r.body.cancel().catch(() => {});
-  if (!r.ok) throw new Error(`SMS recusado pelo fornecedor (HTTP ${r.status})${r.status === 401 || r.status === 403 ? ': confirme a chave/token' : r.status >= 300 && r.status < 400 ? ': o URL redireciona para outro endereço' : ''}`);
+  if (!r.ok) throw Object.assign(new Error(`SMS recusado pelo fornecedor (HTTP ${r.status})${r.status === 401 || r.status === 403 ? ': confirme a chave/token' : r.status >= 300 && r.status < 400 ? ': o URL redireciona para outro endereço'
+    : r.status === 429 || r.status >= 500 ? ': o fornecedor está indisponível ou ocupado' : ': o número ou o texto não foi aceite'}`), { http: r.status });
   return `HTTP ${r.status}`;
 }
 
@@ -362,6 +383,161 @@ function emailDeTeste(cfg, para) {
     html: emailHtml(cfg, { texto, logo, botoes: base ? [{ texto: 'Confirmo a consulta', url: base }, { texto: 'Não posso ir', url: base }] : [] }), inline: logo ? [{ cid: 'logo', tipo: 'image/png', conteudo: logo }] : [] });
 }
 
+// ---------- SMS: contagem e saída das mensagens de marketing ----------
+// Um SMS leva 160 caracteres do alfabeto GSM (153 cada, se forem vários); com um carácter fora dele (ã, õ, ç, á… e emojis) passa a 70 (67 cada).
+const GSM = '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà', GSM2 = '^{}\\[~]|€';
+function contarSms(texto) {
+  const t = String(texto || ''); let n = 0;
+  for (const ch of t) { if (GSM.includes(ch)) n++; else if (GSM2.includes(ch)) n += 2; else return { caracteres: t.length, partes: t.length <= 70 ? 1 : Math.ceil(t.length / 67), unicode: true }; }
+  return { caracteres: n, partes: n <= 160 ? 1 : Math.ceil(n / 153), unicode: false };
+}
+// SMS de marketing (aniversário, revisão, campanha) sem {link_cancelar} no modelo: leva este fim, com a ligação para deixar de receber
+const SUFIXO_SAIR = ' Sair: ';
+const SEM_SAIDA = 'SMS de marketing não enviado: falta o Endereço público (Configuração › E-mail e SMS). Sem ele a mensagem saía sem a ligação para deixar de receber.';
+
+// ---------- fila de reenvio ----------
+// Uma falha transitória volta a tentar-se sozinha: até 3 vezes, 15 minutos depois, 2 horas depois e no dia seguinte à abertura, sempre dentro
+// do horário de envio. Cada linha do histórico é UM envio: a tentativa reserva-a primeiro (UPDATE … WHERE reenvios=<o que leu>, atómico), por
+// isso duas execuções ao mesmo tempo nunca enviam a dobrar, e uma linha "enviado" nunca volta a sair. Se o processo morrer a meio de uma
+// tentativa, a linha fica "erro" sem nova data: não se repete sozinha (não se sabe se chegou); a receção decide com o botão «Reenviar».
+const MAX_REENVIOS = 3, ESPERAS = [15, 120]; // minutos; a 3.ª é no dia seguinte
+function proximaTentativa(feitos, agora, cfg) {
+  if (feitos >= MAX_REENVIOS) return null;
+  const ab = minutos(cfg.envio_de || '08:00'), fe = minutos(cfg.envio_ate || '21:00');
+  const abrir = d => { d.setHours(Math.floor(ab / 60), ab % 60, 0, 0); return d; };
+  let d;
+  if (feitos < ESPERAS.length) d = new Date(agora.getTime() + ESPERAS[feitos] * 60e3);
+  else { d = new Date(agora); d.setDate(d.getDate() + 1); abrir(d); }
+  const m = d.getHours() * 60 + d.getMinutes();
+  if (m >= fe) { d.setDate(d.getDate() + 1); abrir(d); } else if (m < ab) abrir(d);
+  return dataHora(d);
+}
+const carga = h => { try { return JSON.parse(h.carga) || {}; } catch { return {}; } };
+// um contacto do funil pode receber: existe, tem autorização registada (quem cancela pela ligação perde-a) — ver paginaPublica
+const contactoCancelou = cid => !!D.get('SELECT 1 FROM cancelamentos WHERE contacto_id=?', cid) && !D.get('SELECT 1 FROM contactos WHERE id=? AND consent_data IS NOT NULL', cid);
+// → null se ainda faz sentido enviar esta linha do histórico; senão o motivo, em palavras. automatico: também o prazo de 3 dias
+function motivoNaoReenviar(h, c, agora, automatico) {
+  const origem = h.origem || 'manual', sms = h.canal !== 'email';
+  if (h.paciente_id) {
+    const p = D.get('SELECT ativo, sms_ok, email_ok FROM pacientes WHERE id=?', h.paciente_id);
+    if (!p) return 'a ficha já não existe';
+    if (!(sms ? p.sms_ok : p.email_ok)) return 'a pessoa deixou de autorizar mensagens';
+    if (!p.ativo) return 'o paciente está inativo';
+  } else if (h.contacto_id != null) {
+    if (!D.get('SELECT 1 FROM contactos WHERE id=? AND consent_data IS NOT NULL', h.contacto_id)) return 'a pessoa cancelou as mensagens ou o contacto já não existe';
+  } else return 'a ficha já não existe';
+  if (h.marcacao_id && ['manual', 'confirmacao', 'lembrete'].includes(origem)) {
+    const m = D.get("SELECT m.inicio, COALESCE(e.categoria,'OUTRAS') categoria FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id WHERE m.id=?", h.marcacao_id);
+    if (!m) return 'a consulta foi apagada';
+    if (m.categoria === 'INATIVAS' || m.categoria === 'FALTAS') return 'a consulta foi desmarcada';
+    if (m.categoria !== 'OUTRAS' || m.inicio <= dataHora(agora)) return 'a consulta já passou';
+    if (c.inicio && c.inicio !== m.inicio) return 'a consulta mudou de data';
+  }
+  if (origem === 'falta' && D.get(`SELECT 1 x FROM pacientes p WHERE p.id=? AND ${SQL_FUTURA()}`, h.paciente_id, dataHora(agora))) return 'a pessoa já remarcou';
+  if (origem === 'aniversario' && c.em && dataLocal(new Date(c.em)) !== dataLocal(agora)) return 'o aniversário já passou';
+  if (MARKETING.includes(origem) && sms && !/\/c\/[pc][0-9a-z]+\./.test(h.texto || '')) return 'a mensagem não tem a ligação para deixar de receber';
+  if (automatico && (!c.em || agora.getTime() - c.em > 3 * 864e5)) return 'passou demasiado tempo';
+  return null;
+}
+// envia o que uma linha do histórico guarda (o SMS é o texto; o e-mail vai na carga, tal como ia sair)
+function entregar(cfg, canal, destino, texto, email, logo) {
+  if (canal === 'sms') return module.exports.enviarSMS(cfg, { para: destino, texto });
+  if (logo === undefined) logo = String(email.html || '').includes('cid:logo') ? logoEmail() : null;
+  return module.exports.enviarEmail(cfg, { para: destino, ...email, inline: logo ? [{ cid: 'logo', tipo: 'image/png', conteudo: logo }] : [] });
+}
+// depois de uma mensagem chegar ao fornecedor: a agenda mostra "mensagem enviada" e uma tentativa pendente de uma mensagem igual já não sai
+function aoEntregar(h, haFila) {
+  if (h.marcacao_id) D.run('UPDATE marcacoes SET aviso_em=agora() WHERE id=?', h.marcacao_id);
+  if (haFila) D.run("UPDATE sms_historico SET proxima_em=NULL, erro='Não reenviada: saiu entretanto uma mensagem igual' WHERE estado='erro' AND proxima_em IS NOT NULL AND id<>? AND canal=? AND telefone=? AND texto=?", h.id, h.canal, h.telefone, h.texto);
+}
+// uma tentativa de reenvio de uma linha. manual: pedido pela receção (o motivo de não enviar vem como erro 409 e a linha fica como estava)
+async function reenviarUm(id, { agora = new Date(), manual = false, cfg = D.getConfig() } = {}) {
+  const h = D.get('SELECT * FROM sms_historico WHERE id=?', id);
+  if (!h) throw Object.assign(new Error('Mensagem não encontrada'), { status: 404 });
+  const c = carga(h), canal = h.canal === 'email' ? 'email' : 'sms', feitos = Number(h.reenvios) || 0;
+  if (h.estado !== 'erro') { if (manual) throw Object.assign(new Error(h.estado === 'enviado' ? 'Esta mensagem já foi enviada' : 'Só se reenviam mensagens que falharam'), { status: 409 }); return null; }
+  const motivo = motivoNaoReenviar(h, c, agora, !manual);
+  if (motivo && manual) throw Object.assign(new Error(`Não foi reenviada: ${motivo}.`), { status: 409 });
+  if (manual && !(canal === 'sms' ? smsConfigurado(cfg) : emailConfigurado(cfg))) throw Object.assign(new Error(`Configure primeiro o envio de ${canal === 'sms' ? 'SMS' : 'e-mail'} (Configuração › E-mail e SMS).`), { status: 409 });
+  // reserva: só continua quem conseguiu gravar (outra execução ou outro clique fica de fora)
+  if (!D.run("UPDATE sms_historico SET reenvios=?, proxima_em=NULL WHERE id=? AND estado='erro' AND COALESCE(reenvios,0)=?", feitos + 1, id, feitos).changes) return null;
+  if (motivo) { D.run('UPDATE sms_historico SET erro=? WHERE id=?', `Não reenviada: ${motivo}.`, id); return 'erro'; }
+  try {
+    let email = null;
+    if (canal === 'email') {
+      const i = String(h.texto || '').indexOf('\n\n'); // linhas antigas, sem carga: o assunto é a 1.ª linha
+      email = c.email || { assunto: i < 0 ? '' : h.texto.slice(0, i), texto: i < 0 ? h.texto : h.texto.slice(i + 2) };
+      if (!email.html) { const logo = logoEmail(); email.html = emailHtml(cfg, { texto: email.texto, logo }); }
+    }
+    await entregar(cfg, canal, h.telefone, h.texto, email);
+    D.run("UPDATE sms_historico SET estado='enviado', erro=NULL, carga=NULL WHERE id=?", id);
+    aoEntregar({ ...h, canal }, true);
+    if (h.origem === 'campanha') D.run(`UPDATE campanha_destinatarios SET estado='enviado' WHERE id=(SELECT MAX(d.id) FROM campanha_destinatarios d WHERE d.estado='erro' AND d.canal=? AND d.destino=?
+      AND d.paciente_id IS NOT DISTINCT FROM ? AND d.contacto_id IS NOT DISTINCT FROM ?)`, canal, h.telefone, h.paciente_id, h.paciente_id ? null : h.contacto_id);
+    return 'enviado';
+  } catch (e) {
+    const proxima = transitoria(e) ? proximaTentativa(feitos + 1, agora, cfg) : null;
+    D.run('UPDATE sms_historico SET erro=?, proxima_em=? WHERE id=?', String(e.message || e).slice(0, 500), proxima, id);
+    return 'erro';
+  }
+}
+// as tentativas que já venceram. prazo: instante (ms) a partir do qual não se começam mais (o resto fica para a execução seguinte) → quantas saíram
+let aReenviar = false;
+async function reenviarFila({ agora = new Date(), prazo = Infinity } = {}) {
+  if (aReenviar) return 0;
+  const cfg = D.getConfig(), min = agora.getHours() * 60 + agora.getMinutes();
+  if (min < minutos(cfg.envio_de || '08:00') || min >= minutos(cfg.envio_ate || '21:00')) return 0;
+  aReenviar = true;
+  let n = 0;
+  try {
+    const fila = D.all("SELECT id FROM sms_historico WHERE proxima_em IS NOT NULL AND proxima_em <= ? AND estado='erro' ORDER BY proxima_em, id LIMIT 200", dataHora(agora));
+    let i = 0;
+    await Promise.all(Array.from({ length: Math.min(4, fila.length) }, async () => {
+      while (i < fila.length && Date.now() < prazo) { if (await reenviarUm(fila[i++].id, { agora, cfg }) === 'enviado') n++; }
+    }));
+    if (n) D.log(null, 'mensagens reenviadas', `n=${n}`);
+  } catch (e) { console.error('reenvio de mensagens:', e.message); }
+  finally { aReenviar = false; }
+  return n;
+}
+// Num alojamento em que o cron corre uma vez por dia, as tentativas dos 15 minutos e das 2 horas aproveitam a atividade: qualquer pedido
+// com sessão chama isto. Custa uma leitura por instância de 5 em 5 minutos; só quando há tentativas vencidas é que envia (em segundo plano).
+let ultimaVez = 0;
+function aproveitar() {
+  const t = Date.now();
+  if (t - ultimaVez < 5 * 60e3 && t >= ultimaVez) return;
+  ultimaVez = t;
+  try {
+    if (!D.get("SELECT 1 x FROM sms_historico WHERE proxima_em IS NOT NULL AND proxima_em <= ? AND estado='erro' LIMIT 1", dataHora(new Date()))) return;
+    setImmediate(() => reenviarFila({ prazo: Date.now() + 15e3 }).catch(e => console.error('reenvio de mensagens:', e.message)));
+  } catch (e) { console.error('reenvio de mensagens:', e.message); }
+}
+// POST sms/reenviar: a receção volta a tentar uma mensagem falhada, com as mesmas salvaguardas → a linha do histórico
+async function reenviarManual(id, user) {
+  if (!Number.isInteger(Number(id)) || Number(id) <= 0) throw erro400('Indique a mensagem a reenviar');
+  const estado = await reenviarUm(Number(id), { manual: true });
+  if (!estado) throw Object.assign(new Error('Esta mensagem já está a ser reenviada'), { status: 409 });
+  D.log(user ? user.id : null, 'reenviar mensagem', `id=${Number(id)} ${estado}`);
+  const h = D.get('SELECT id, estado, erro, reenvios, proxima_em FROM sms_historico WHERE id=?', Number(id));
+  return { ...h, max_reenvios: MAX_REENVIOS };
+}
+// Quanto ocupa o SMS de um modelo, já com o fim «Sair: …» se for de marketing: o pior caso entre as pessoas dadas ({ tipo: 'p'|'c', id, nome })
+function medirSms({ modelo_id, alvos = [], marketing = true }) {
+  const cfg = D.getConfig(), modelo = D.get('SELECT texto FROM sms_modelos WHERE id=?', Number(modelo_id) || 0);
+  if (!modelo) return null;
+  const base = baseUrl();
+  let pior = null, sufixo = false;
+  for (const a of alvos.length ? alvos : [{ tipo: 'p', id: 99999, nome: 'Maria Exemplo' }]) {
+    const sair = base ? `${base}/c/${token(a.tipo === 'c' ? 'c' : 'p', a.id)}` : '', links = sair ? { link_cancelar: sair } : {};
+    const leva = marketing && !!sair && !modelo.texto.includes('{link_cancelar}');
+    const t = renderModelo(semLinksVazios(modelo.texto, links), { nome: a.nome, primeiro_nome: String(a.nome || '').split(' ')[0], clinica: cfg.clinica_nome, telefone_clinica: cfg.clinica_telefone,
+      email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...links }) + (leva ? SUFIXO_SAIR + sair : '');
+    const c = contarSms(t); if (!pior || c.partes > pior.partes || (c.partes === pior.partes && c.caracteres > pior.caracteres)) pior = c;
+    sufixo = sufixo || leva;
+  }
+  return { ...pior, sufixo, sem_endereco: marketing && !base };
+}
+
 const SQL_MARC = `SELECT m.id, m.paciente_id, m.inicio, md.nome medico_nome, s.nome servico_nome, g.nome gabinete_nome FROM marcacoes m
   LEFT JOIN medicos md ON md.id=m.medico_id LEFT JOIN servicos s ON s.id=m.servico_id LEFT JOIN gabinetes g ON g.id=m.gabinete_id WHERE m.id=?`;
 const lista = v => Array.isArray(v) ? v : [];
@@ -380,18 +556,19 @@ async function enviarA(o) {
     const [d, h] = m.inicio.split('T');
     const extra = { data: d.split('-').reverse().join('/'), hora: h, dia_semana: DIAS[new Date(m.inicio).getDay()], medico: m.medico_nome || '', servico: m.servico_nome || '', gabinete: m.gabinete_nome || '' };
     const u = base && m.inicio > agora ? `${base}/c/${token('m', m.id)}` : ''; // consulta já começada: a ligação já não servia
-    alvos.push({ p: D.get('SELECT * FROM pacientes WHERE id=?', m.paciente_id), extra, marcacao_id: m.id, links: u ? { link: u, link_confirmar: u + '?a=c', link_desmarcar: u + '?a=d' } : {} });
+    alvos.push({ p: D.get('SELECT * FROM pacientes WHERE id=?', m.paciente_id), extra, marcacao_id: m.id, inicio: m.inicio, links: u ? { link: u, link_confirmar: u + '?a=c', link_desmarcar: u + '?a=d' } : {} });
   }
   for (const pid of lista(o.paciente_ids)) { const p = D.get('SELECT * FROM pacientes WHERE id=?', pid); if (p) alvos.push({ p, extra: {}, links: {} }); }
   for (const c of lista(o.contactos)) {
     if (!c || typeof c !== 'object') continue;
     const cid = Number.isInteger(c.contacto_id) ? c.contacto_id : null;
-    const cancelou = cid != null && !!D.get('SELECT 1 FROM cancelamentos WHERE contacto_id=?', cid);
+    const cancelou = cid != null && contactoCancelou(cid);
     alvos.push({ p: { id: null, contacto_id: cid, nome: String(c.nome || ''), telemovel: String(c.telemovel || ''), email: String(c.email || ''), sms_ok: c.sms_ok && !cancelou ? 1 : 0, email_ok: c.email_ok && !cancelou ? 1 : 0 }, extra: {}, links: {} });
   }
   const logo = canais.includes('email') ? logoEmail() : null;
   const out = [], tarefas = [];
-  for (const { p, extra, marcacao_id, links } of alvos) {
+  const haFila = !!D.get('SELECT 1 x FROM sms_historico WHERE proxima_em IS NOT NULL LIMIT 1');
+  for (const { p, extra, marcacao_id, inicio, links } of alvos) {
     if (!p) continue;
     if (base && p.id && portalLigado(cfg)) links.link_area = `${base}/portal`; // {link_area}: a entrada da Área do paciente (pede sempre a palavra-passe)
     if (base && (p.id || p.contacto_id != null)) links.link_cancelar = `${base}/c/${p.id ? token('p', p.id) : token('c', p.contacto_id)}`;
@@ -399,32 +576,41 @@ async function enviarA(o) {
       email_clinica: cfg.clinica_email, morada_clinica: [cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', '), ...extra, ...links };
     const texto = renderModelo(semLinksVazios(modelo.texto, links), ctx);
     const assunto = renderModelo(modelo.assunto || modelo.nome, ctx).replace(/\s+/g, ' ');
+    // SMS de marketing: se o modelo não trouxer a ligação de cancelamento, vai no fim (as mensagens de serviço não a levam)
+    const sair = marketing && !(links.link_cancelar && (modelo.texto || '').includes('{link_cancelar}'));
+    const textoSms = sair && links.link_cancelar ? texto + SUFIXO_SAIR + links.link_cancelar : texto;
     for (const canal of canais) tarefas.push(async () => {
       const destino = canal === 'sms' ? (p.telemovel || p.telefone || '') : (p.email || '');
-      let estado, erro = null;
+      const txt = canal === 'sms' ? textoSms : texto;
+      let estado, erro = null, proxima = null, guardar = null;
       if (!destino) estado = canal === 'sms' ? 'sem número' : 'sem e-mail';
       else if (canal === 'sms' ? !p.sms_ok : !p.email_ok) estado = 'sem consentimento';
       else if (o.enviar === false || !(canal === 'sms' ? smsConfigurado(cfg) : emailConfigurado(cfg))) estado = 'preparado';
+      else if (canal === 'sms' && sair && !links.link_cancelar) { estado = 'erro'; erro = SEM_SAIDA; } // sem forma de cancelar não sai
       else {
-        try {
-          if (canal === 'sms') await module.exports.enviarSMS(cfg, { para: destino, texto });
-          else {
-            // no HTML as ligações são botões: as linhas do modelo que as trazem ficam só na versão de texto
-            const t = modelo.texto || '', tem = v => t.includes(`{${v}}`) && links[v];
-            const botoes = [(tem('link') || tem('link_confirmar')) && { texto: 'Confirmo a consulta', url: links.link_confirmar },
-              (tem('link') || tem('link_desmarcar')) && { texto: 'Não posso ir', url: links.link_desmarcar }, tem('link_area') && { texto: 'Abrir a minha área', url: links.link_area }].filter(Boolean);
-            const cancelar = marketing ? links.link_cancelar : undefined;
-            await module.exports.enviarEmail(cfg, { para: destino, assunto, texto: cancelar && !t.includes('{link_cancelar}') ? `${texto}\n\nNão quero receber estas mensagens: ${cancelar}` : texto,
-              html: emailHtml(cfg, { texto: renderModelo(semLinksVazios(t, {}), ctx), botoes, cancelar, logo }),
-              inline: logo ? [{ cid: 'logo', tipo: 'image/png', conteudo: logo }] : [], cancelar, auto: origem !== 'manual' && origem !== 'campanha' });
-          }
-          estado = 'enviado';
-        } catch (e) { estado = 'erro'; erro = String(e.message || e).slice(0, 500); }
+        let email = null;
+        if (canal === 'email') {
+          // no HTML as ligações são botões: as linhas do modelo que as trazem ficam só na versão de texto
+          const t = modelo.texto || '', tem = v => t.includes(`{${v}}`) && links[v];
+          const botoes = [(tem('link') || tem('link_confirmar')) && { texto: 'Confirmo a consulta', url: links.link_confirmar },
+            (tem('link') || tem('link_desmarcar')) && { texto: 'Não posso ir', url: links.link_desmarcar }, tem('link_area') && { texto: 'Abrir a minha área', url: links.link_area }].filter(Boolean);
+          const cancelar = marketing ? links.link_cancelar : undefined;
+          email = { assunto, texto: cancelar && !t.includes('{link_cancelar}') ? `${texto}\n\nNão quero receber estas mensagens: ${cancelar}` : texto,
+            html: emailHtml(cfg, { texto: renderModelo(semLinksVazios(t, {}), ctx), botoes, cancelar, logo }), cancelar, auto: origem !== 'manual' && origem !== 'campanha' };
+        }
+        try { await entregar(cfg, canal, destino, txt, email, logo); estado = 'enviado'; }
+        catch (e) {
+          estado = 'erro'; erro = String(e.message || e).slice(0, 500);
+          // o que é preciso para voltar a tentar a mesma mensagem; uma falha transitória entra na fila de reenvio
+          guardar = JSON.stringify({ em: Date.now(), ...(inicio && { inicio }), ...(email && { email }) });
+          if (transitoria(e)) proxima = proximaTentativa(0, new Date(), cfg);
+        }
       }
-      D.run('INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id) VALUES (?,?,?,agora(),?,?,?,?,?,?,?)',
-        p.id, destino, canal === 'email' ? `${assunto}\n\n${texto}` : texto, estado, o.user ? o.user.id : null, canal, erro, marcacao_id || null, origem, p.contacto_id ?? null);
-      if (estado === 'enviado' && marcacao_id) D.run('UPDATE marcacoes SET aviso_em=agora() WHERE id=?', marcacao_id); // a agenda mostra "mensagem enviada"
-      out.push({ paciente_id: p.id, contacto_id: p.contacto_id ?? null, nome: p.nome, canal, destino, telefone: canal === 'sms' ? destino : '', texto, assunto, estado, erro });
+      const gravado = canal === 'email' ? `${assunto}\n\n${texto}` : txt;
+      const id = Number(D.run('INSERT INTO sms_historico (paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id, proxima_em, carga) VALUES (?,?,?,agora(),?,?,?,?,?,?,?,?,?)',
+        p.id, destino, gravado, estado, o.user ? o.user.id : null, canal, erro, marcacao_id || null, origem, p.contacto_id ?? null, proxima, guardar).lastInsertRowid);
+      if (estado === 'enviado') aoEntregar({ id, canal, telefone: destino, texto: gravado, marcacao_id }, haFila);
+      out.push({ id, paciente_id: p.id, contacto_id: p.contacto_id ?? null, nome: p.nome, canal, destino, telefone: canal === 'sms' ? destino : '', texto: txt, assunto, estado, erro, ...(proxima && { a_repetir: true }) });
     });
   }
   let i = 0;
@@ -439,7 +625,8 @@ async function enviarA(o) {
 // Correm de 5 em 5 minutos no processo permanente (instalação local) e pelo cron do alojamento, que no plano gratuito da Vercel corre UMA
 // vez por dia: nada aqui depende de quantas vezes corre. Cada envio é decidido uma vez, com uma marca gravada ANTES de enviar
 // (marcacoes.lembrete_em no lembrete; uma linha de chave única em envios_automaticos nos outros): duas execuções ao mesmo tempo,
-// duas instâncias ou o cron repetido nunca enviam a dobrar. O preço é que um envio que falhe no fornecedor não se repete (fica "erro" no histórico).
+// duas instâncias ou o cron repetido nunca enviam a dobrar. Um envio que falhe no fornecedor por um motivo passageiro volta a tentar-se pela fila de
+// reenvio (acima: "fila de reenvio"), que trabalha sobre a linha do histórico e não sobre estas marcas.
 // Só saem dentro do horário de envio (config envio_de/envio_ate, por omissão 08:00–21:00): ninguém recebe os parabéns à meia-noite.
 // Nunca para pacientes inativos; o consentimento (sms_ok/email_ok) é verificado em enviarA.
 const AUTOMATISMOS = Object.keys(D.AUTOMATISMOS); // confirmacao, lembrete, falta, aniversario, revisao, posconsulta
@@ -507,7 +694,12 @@ function candidatos(tipo, cfg, agora) {
 // diario: chamada pelo cron (janela do lembrete até ao fim do dia); base: endereço público (ver baseUrl); prazo: instante (ms) a partir
 // do qual não se começam mais envios (o pedido do cron tem 30 s: o que ficar por marcar sai na execução seguinte); agora: relógio (testes)
 let aCorrer = false; // só poupa trabalho dentro do mesmo processo; quem garante é a marca na base de dados
-async function automaticos({ agora = new Date(), diario = false, base, prazo = Infinity } = {}) {
+async function automaticos(o = {}) {
+  const reenviadas = await reenviarFila(o); // primeiro o que ficou por entregar
+  const res = await automaticosDoDia(o);
+  return reenviadas ? { ...res, reenviadas } : res;
+}
+async function automaticosDoDia({ agora = new Date(), diario = false, base, prazo = Infinity } = {}) {
   const cfg = D.getConfig(), res = { lembretes: 0 };
   const ativos = AUTOMATISMOS.filter(k => k !== 'confirmacao').map(k => [k, ligado(cfg, k)]).filter(([, a]) => a);
   if (!ativos.length || aCorrer) return res;
@@ -518,6 +710,10 @@ async function automaticos({ agora = new Date(), diario = false, base, prazo = I
     const txt = dataHora(agora), fila = [];
     for (const [tipo, a] of ativos) {
       if (usaLinks(D.get('SELECT texto FROM sms_modelos WHERE id=?', a.modelo_id)?.texto) && !baseUrl(base)) res.aviso = AVISO_SEM_URL;
+      if (MARKETING.includes(tipo) && a.canais.includes('sms') && !baseUrl(base)) { // SMS de marketing sem forma de cancelar não sai (e não gasta a marca)
+        res.aviso = SEM_SAIDA; a.canais = a.canais.filter(c => c !== 'sms');
+        if (!a.canais.length) continue;
+      }
       if (tipo === 'lembrete') {
         for (const { id } of D.all(`SELECT m.id FROM marcacoes m LEFT JOIN estados e ON e.id=m.estado_id JOIN pacientes p ON p.id=m.paciente_id
           WHERE m.inicio > ? AND m.inicio <= ? AND m.lembrete_em IS NULL AND p.ativo=1 AND COALESCE(e.categoria,'OUTRAS') NOT IN ('INATIVAS','FALTAS','REALIZADAS') ORDER BY m.inicio, m.id`, txt, janelaLembrete(cfg, agora, diario))) {
@@ -627,6 +823,7 @@ async function paginaPublica(req, res, url, ip) {
     if (post) {
       D.tx(() => {
         if (t.tipo === 'p') D.run('UPDATE pacientes SET email_ok=0, sms_ok=0 WHERE id=?', t.id);
+        if (t.tipo === 'c') D.run('UPDATE contactos SET consent_data=NULL, consent_texto=NULL, alterado_em=agora() WHERE id=?', t.id); // deixa de entrar em campanhas
         if (!D.get(`SELECT 1 FROM cancelamentos WHERE ${col}=?`, t.id)) { D.run(`INSERT INTO cancelamentos (${col}) VALUES (?)`, t.id); D.log(null, 'cancelar mensagens', `${t.tipo === 'p' ? 'paciente' : 'contacto'}=${t.id} (pela ligação da mensagem)`); }
       });
       return pagina(res, 200, cfg, '<h1>Pedido registado</h1><p class="ok">Não voltamos a enviar-lhe mensagens por e-mail nem por SMS.</p><p>Se mudar de ideias, diga-nos na receção.</p>');
@@ -657,5 +854,7 @@ async function paginaPublica(req, res, url, ip) {
   return pagina(res, 200, cfg, corpo);
 }
 
-module.exports = { ipInterno, enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
+// o que as outras páginas públicas sem sessão (automacoes.js, /r/…) partilham com estas: o mesmo aspeto e o mesmo limite por endereço
+const publico = { pagina, bloqueado, contar, corpoForm, escHtml };
+module.exports = { publico, reenviarFila, reenviarManual, aproveitar, medirSms, contarSms, MAX_REENVIOS, ipInterno, enviarEmail, enviarSMS, renderModelo, emailDeTeste, enviarA, automaticos, lembreteAoMarcar, paginaPublica, baseUrl, token, emailConfigurado, smsConfigurado, AUTOMATISMOS, MARKETING, responder, portalLigado, portalBase, normalizarTelefone };
 

@@ -28,7 +28,7 @@ async function startServer() {
   const proc = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, DEMO: '1', ADMIN_PASSWORD: 'admin' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; proc.stdout.on('data', d => { log += d; }); proc.stderr.on('data', d => { log += d; });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) { // o primeiro arranque com DEMO=1 emite centenas de documentos de exemplo: leva uns 15 s
     if (proc.exitCode !== null) throw new Error('o servidor terminou:\n' + log);
     try { await fetch(base + '/api/me'); return { base, proc, dataDir }; } catch { await new Promise(r => setTimeout(r, 100)); }
   }
@@ -45,8 +45,9 @@ async function check(nome, fn) {
 
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
-  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
-const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
+  '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens',
+  '#/convencoes', '#/convencoes/autorizacoes', '#/convencoes/receber', '#/qualidade', '#/qualidade/equipamentos', '#/stocks/encomendas', '#/stocks/validades'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'documentos', 'cc', 'proteses', 'anexos', 'contactos', 'plano', 'imagens'];
 
 async function main() {
   const { base, proc, dataDir } = await startServer();
@@ -209,20 +210,23 @@ async function main() {
       await page.keyboard.press('Escape'); await fecharModais(); return botoes.join(' · ');
     });
 
-    await check('Eficiência: perio só com teclado (Enter avança)', async () => {
+    await check('Eficiência: perio só com teclado (o dígito avança, Enter salta)', async () => {
       await nav('#/paciente/3/perio'); await toasts();
-      const ps = page.locator('#pe-grid input[data-k="ps"]');
+      const ps = page.locator('#pe-grid input[data-k="ps"]:not([disabled])');
       await ps.first().focus();
       const vals = ['3', '2', '4', '5', '3', '2']; let teclas = 0;
       for (let i = 0; i < vals.length; i++) {
-        await page.keyboard.type(vals[i]); await page.keyboard.press('Enter'); teclas += 2;
+        await page.keyboard.type(vals[i]); teclas++;
         const a = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
-        assert.equal(a, await ps.nth(i + 1).getAttribute('aria-label'), `Enter no local ${i + 1} não avançou para o seguinte`);
+        assert.equal(a, await ps.nth(i + 1).getAttribute('aria-label'), `o dígito no local ${i + 1} não avançou para o seguinte`);
       }
+      await page.keyboard.press('Enter'); // Enter salta um local sem o preencher
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), await ps.nth(7).getAttribute('aria-label'), 'Enter não saltou o local');
+      assert.ok(await ps.nth(2).evaluate(i => i.classList.contains('p4')), 'a profundidade de 4 mm não ficou a vermelho');
       const nSave = await tabAte(a => a.id === 'pe-save', 200, 'Shift+Tab'); // de volta ao botão Guardar
       await page.keyboard.press('Enter');
       await esperaToast(/Exame guardado/);
-      const gravados = await page.locator('#pe-grid input[data-k="ps"]').evaluateAll(l => l.slice(0, 6).map(i => i.value));
+      const gravados = await page.locator('#pe-grid input[data-k="ps"]:not([disabled])').evaluateAll(l => l.slice(0, 6).map(i => i.value));
       assert.deepEqual(gravados, vals);
       return `6 locais em ${teclas} teclas; Guardar a ${nSave} Shift+Tab`;
     });
@@ -248,7 +252,7 @@ async function main() {
     await check('Teclado: marcação só com teclado', async () => {
       await nav('#/inicio'); await toasts();
       await page.evaluate(() => document.activeElement?.blur());
-      const n1 = await tabAte(a => a.id === 'btn-new-marc', 100);
+      const n1 = await tabAte(a => a.id === 'btn-new-marc', 300); // o foco parte de onde o teste anterior o deixou e dá a volta: o Início da demonstração tem um dia de agenda cheio
       await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} [data-pac]`); await page.waitForTimeout(60);
       assert.ok((await ativo()).inModal, 'o foco não entrou no modal');
       await page.keyboard.type('Deolindo'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
@@ -322,6 +326,41 @@ async function main() {
     // conta os pedidos método+URL até se chamar a função devolvida
     const conta = (metodo, re) => { let n = 0; const f = r => { if (r.method() === metodo && re.test(r.url())) n++; }; page.on('request', f); return () => { page.off('request', f); return n; }; };
 
+    await check('Clínica: o modelo de nota escreve a nota pelas escolhas', async () => {
+      await nav('#/paciente/2/notas'); await page.waitForSelector('.nm-sel');
+      await page.selectOption('.nm-sel', { label: 'Restauração' });
+      await page.locator('.nm-form .nm-esc').first().locator('.chip').first().click();
+      const texto = await page.inputValue('#nt-txt');
+      assert.match(texto, /^Anestesia: articaína/, 'a escolha não entrou na nota'); assert.ok(!/\[/.test(texto), 'ficaram parênteses do modelo na nota');
+      await page.selectOption('.nm-sel', ''); await page.fill('#nt-txt', ''); await page.evaluate(() => { App.dirty = false; });
+      return texto.split('\n')[0];
+    });
+    await check('Clínica: implante com lote e UDI na ficha, com documento para o paciente', async () => {
+      const pid = await page.evaluate(async () => { for (let i = 3; i < 40; i++) if ((await GET(`pacientes/${i}/implantes`)).some(x => x.dados.lote)) return i; });
+      assert.ok(pid, 'a demonstração não tem nenhum implante com lote');
+      await nav(`#/paciente/${pid}/resumo`); await page.waitForSelector('#pf-implantes');
+      assert.match(await page.locator('#pf-implantes').innerText(), /DM\d+/, 'o lote não aparece na lista');
+      await page.locator('#pf-implantes [data-imp-doc]').first().click();
+      const doc = page.frameLocator(`${modalTopo} iframe.clin-doc`);
+      assert.match(await doc.locator('body').innerText(), /Informação do implante[\s\S]*Lote[\s\S]*Identificador UDI/);
+      await fecharModais();
+      return `ficha ${pid}`;
+    });
+    await check('Clínica: aceitar uma alternativa do plano arquiva a outra; duas imagens comparam-se lado a lado', async () => {
+      const pid = await page.evaluate(async () => { for (let i = 3; i < 40; i++) if ((await GET(`pacientes/${i}/plano`)).alternativas.length > 1) return i; });
+      assert.ok(pid, 'a demonstração não tem nenhuma ficha com alternativas');
+      await nav(`#/paciente/${pid}/plano`); await page.click('[data-aceitar="A"]'); await page.click(`${modalTopo} footer button.primary`); await esperaToast(/Alternativa A aceite/);
+      let pl = await page.evaluate(id => GET(`pacientes/${id}/plano`), pid);
+      assert.equal(pl.aceite, 'A'); assert.ok(pl.alternativas.every(a => a.estado === 'arquivada'), 'a alternativa B não ficou arquivada');
+      await page.evaluate(id => POST(`pacientes/${id}/plano/repor`, {}), pid); // a demonstração fica como estava
+      pl = await page.evaluate(id => GET(`pacientes/${id}/plano`), pid);
+      assert.equal(pl.alternativas.filter(a => a.estado === 'proposta').length, 2, 'repor não devolveu as duas alternativas');
+      await nav(`#/paciente/${pid}/imagens`); await page.waitForSelector('.img-c');
+      await page.locator('.img-c input').nth(0).check(); await page.locator('.img-c input').nth(1).check(); await page.click('#im-comparar');
+      assert.equal(await page.locator(`${modalTopo} .img-par .img-palco img`).count(), 2);
+      await fecharModais();
+      return `ficha ${pid}`;
+    });
     await check('Robustez: duplo clique em Guardar exame (perio) → 1 POST', async () => {
       await nav('#/paciente/3/perio'); await page.selectOption('#pe-sel', 'novo'); await idle();
       assert.match(await page.locator('#pe-save').innerText(), /Guardar exame/);
@@ -829,6 +868,54 @@ async function main() {
       assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY', 'o Esc não devolveu o foco ao botão');
       return det.join(', ');
     });
+    // ---------- frente ENTIDADES: convenções, qualidade e encomendas ----------
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await check('Convenções: o paciente com entidade vê o preço convencionado no odontograma e o ato fica com «Paciente X · Entidade Y»', async () => {
+      const d = await page.evaluate(async () => { const r = await GET('convencoes/receber'); const pid = r.rows[0].paciente_id; const c = await GET('convencoes/preco?paciente_id=' + pid);
+        const sid = Number(Object.keys(c.precos).find(k => c.precos[k].entidade_eur > 0 && !c.precos[k].autorizacao)); return { pid, sid, regra: c.precos[sid], ent: c.entidade.nome, clinica: L().servicos.find(x => x.id === sid).preco }; });
+      assert.notEqual(d.regra.preco, d.clinica, 'a tabela de demonstração devia ter um preço diferente do da clínica');
+      await nav(`#/paciente/${d.pid}/odontograma`);
+      await page.click(`.tp-i[data-sv="${d.sid}"]`);
+      const sel = await page.$eval('#tp-sel', e => e.innerText.replace(/\s+/g, ' '));
+      assert.ok(sel.includes('Paciente') && sel.includes(d.ent), `o seletor não mostra a repartição: ${sel}`);
+      const antes = await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.length), d.pid);
+      await page.click('#od-nec'); await idle();
+      const novo = await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.sort((a, b) => b.id - a.id)[0]), d.pid);
+      assert.equal(await page.evaluate(pid => GET(`pacientes/${pid}/tratamentos`).then(t => t.length), d.pid), antes + 1, 'o ato não foi registado');
+      assert.equal(novo.preco, d.regra.preco, 'preço proposto ≠ convencionado');
+      assert.equal(novo.parte_entidade, d.regra.entidade_eur); assert.equal(novo.parte_paciente, d.regra.paciente_eur);
+      await nav(`#/paciente/${d.pid}/tratamentos`);
+      assert.ok(await page.$$eval('#view .conv-partes', l => l.some(e => /Paciente .+€ · .+€/.test(e.textContent))), 'a ficha não mostra a repartição do ato');
+      await page.evaluate(id => DEL('t/tratamentos/' + id), novo.id);
+      return `${d.clinica} € → ${d.regra.preco} € (paciente ${d.regra.paciente_eur} € · entidade ${d.regra.entidade_eur} €)`;
+    });
+    await check('Qualidade: regista-se um ciclo de esterilização e anula-se com motivo (continua na lista, riscado)', async () => {
+      await nav('#/qualidade');
+      const n0 = await page.$$eval('#ql-body tbody tr', l => l.length);
+      await page.click('#ql-novo'); await page.waitForSelector('.modal [name=numero_ciclo]');
+      const num = await page.inputValue('.modal [name=numero_ciclo]');
+      assert.ok(/^\d+$/.test(num), 'o n.º do ciclo seguinte não vem proposto');
+      await page.click('.modal footer button.primary'); await idle();
+      assert.equal(await page.$$eval('#ql-body tbody tr', l => l.length), n0 + 1, 'o ciclo não entrou na lista');
+      await page.click('#ql-body [data-anular]'); await page.waitForSelector('.modal #pd');
+      await page.fill('.modal #pd', 'Registo de teste'); await page.click('.modal footer button.primary'); await idle();
+      const linha = await page.$eval('#ql-body tbody tr', e => e.innerText);
+      assert.ok(/Anulado/.test(linha) && /Registo de teste/.test(linha), 'o ciclo anulado devia continuar na lista com o motivo');
+      return `ciclo n.º ${num}`;
+    });
+    await check('Stocks: receber uma encomenda enviada dá entrada no stock com lote e validade', async () => {
+      await nav('#/stocks/encomendas');
+      const antes = await page.evaluate(() => GET('encomendas').then(r => r.sugestao.map(s => s.codigo)));
+      await page.click('[data-en="receber"]'); await page.waitForSelector('.modal [name=lote]');
+      await page.fill('.modal [name=lote]', 'E2E-1'); await page.fill('.modal [name=validade]', '2031-12-31');
+      await page.click('.modal footer button.primary'); await idle();
+      const r = await page.evaluate(async () => ({ enc: await GET('encomendas'), mov: (await GET('t/movimentos_stock')).filter(m => m.lote === 'E2E-1') }));
+      assert.equal(r.mov.length, 1, 'a receção não criou a entrada'); assert.equal(r.mov[0].tipo, 'entrada'); assert.equal(r.mov[0].validade, '2031-12-31');
+      assert.ok(!r.enc.encomendas.some(e => e.estado === 'enviada'), 'a encomenda devia ter ficado recebida');
+      assert.ok(r.enc.sugestao.length < antes.length, 'o artigo recebido devia sair da lista «abaixo do mínimo»');
+      return `entrada de ${r.mov[0].qtd} no lote E2E-1`;
+    });
+
     await check('Menu: "Comunicação" saiu; #/comunicacao/* leva ao sítio novo no Comercial', async () => {
       await page.setViewportSize({ width: 1366, height: 768 });
       const menu = await page.locator('#nav a').allInnerTexts();
@@ -891,6 +978,29 @@ async function main() {
     };
     const rec = await sessao('rececao'), ana = await sessao('ana');
     try {
+      await check('Início: o administrador vê o bloco "Painel"; a receção e o médico não o veem nem pedem /api/admin', async () => {
+        await fecharModais(); await page.setViewportSize({ width: 1400, height: 900 }); await nav('#/inicio'); await page.waitForSelector('#in-painel');
+        assert.match(await page.textContent('#in-painel h3'), /^Painel/);
+        assert.match(await page.textContent('#in-painel .pn-nums'), /Faturado este mês.*Marcações este mês.*Pacientes ativos/s);
+        assert.equal(await page.getAttribute('#in-painel a.lnk', 'href'), '#/config/painel', '"Ver tudo" leva ao painel completo');
+        assert.equal(await page.locator('#view .page-head a').count(), 0, 'o atalho antigo "Painel do administrador" saiu do cabeçalho');
+        const avisos = await page.locator('#in-painel .pn-avisos li').count(), porFazer = await page.evaluate(async () => painelLinhas(await GET('admin')).filter(l => l.ok === false).length);
+        assert.equal(avisos, porFazer, 'só o que está por tratar aparece como aviso');
+        assert.equal(await page.locator('#in-painel details.mais-dados').getAttribute('open'), null, 'o que é técnico fica recolhido em "Sistema"');
+        // a 390 px o painel fica por baixo das consultas de hoje e não alarga a página
+        await page.setViewportSize({ width: 390, height: 844 }); await nav('#/inicio'); await page.waitForSelector('#in-painel');
+        const pos = await page.evaluate(() => ({ painel: document.querySelector('#in-painel').getBoundingClientRect().top, hoje: document.querySelector('#in-hoje').getBoundingClientRect().bottom, sobra: document.documentElement.scrollWidth - innerWidth }));
+        assert.ok(pos.painel >= pos.hoje, 'a 390 px o painel vem depois das consultas de hoje'); assert.ok(pos.sobra <= 0, 'sem deslize horizontal a 390 px');
+        await page.setViewportSize({ width: 1366, height: 768 });
+        for (const [nome, s] of [['receção', rec], ['médico', ana]]) {
+          const pedidos = []; const ouve = r => { if (/\/api\/admin(\?|$)/.test(r.url())) pedidos.push(r.url()); }; s.pg.on('request', ouve);
+          await s.nav('#/agenda'); await s.nav('#/inicio'); await s.pg.waitForSelector('#in-hoje');
+          s.pg.off('request', ouve);
+          assert.equal(await s.pg.locator('#in-painel').count(), 0, `${nome}: sem bloco "Painel"`);
+          assert.deepEqual(pedidos, [], `${nome}: não pede /api/admin`);
+        }
+        return `${avisos} avisos por tratar no painel do administrador`;
+      });
       const anaMed = await ana.pg.evaluate(() => App.user.medico_id);
       const daAna = await ana.pg.evaluate(() => GET('pacientes?limit=1000&ativos=0'));
       const idsAna = new Set(daAna.map(p => p.id));
@@ -924,13 +1034,13 @@ async function main() {
         await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
         assert.match(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'não aparece na lista do modal');
         await pg.keyboard.press('Escape'); await rec.idle();
-        const cab = await pg.locator('#view .card').first().innerText();
+        const cab = await pg.locator('#view .ficha-head').first().innerText();
         assert.ok(cab.includes(nome) && cab.includes('Ortodontia e2e'), `cabeçalho sem "${nome} (Ortodontia e2e)": ${cab.slice(0, 200)}`);
         await pg.click('#pf-medicos'); await pg.waitForSelector('#am-lista');
         await pg.click(`#am-lista [data-ret="${mid}"]`); await rec.idle();
         assert.doesNotMatch(await pg.locator('#am-lista').innerText(), /Ortodontia e2e/, 'Retirar não tirou da lista');
         await pg.keyboard.press('Escape'); await rec.idle();
-        assert.doesNotMatch(await pg.locator('#view .card').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
+        assert.doesNotMatch(await pg.locator('#view .ficha-head').first().innerText(), /Ortodontia e2e/, 'cabeçalho ainda mostra o médico retirado');
         return `${nome} (Ortodontia e2e) atribuído e retirado`;
       });
 
@@ -1087,7 +1197,138 @@ async function main() {
         assert.equal(await page.inputValue(`${modalTopo} input[name=paciente_id]`), String(meu.id)); await fecharModais();
         return `"${erro.slice(0, 70)}…"`;
       });
+      // ---------- receção: sala de espera, lista de saída, tarefas (rececao.js) ----------
+      await check('Sala de espera: a chegada fica com hora; Início e topo mostram a espera; a médica vê "À minha espera", chama e dá por terminada', async () => {
+        const m = await rec.pg.evaluate(async ([pid, med]) => {
+          const h = new Date(), p2 = n => String(n).padStart(2, '0'), t = `${isoDate()}T${p2(h.getHours())}:${p2(h.getMinutes())}`;
+          const m = await POST('marcacoes', { paciente_id: pid, medico_id: med, inicio: t, fim: t.slice(0, 11) + '23:59', forcar: true, sem_aviso: 1 });
+          await PUT('marcacoes/' + m.id, { estado_id: L().estados.find(e => e.nome === 'Presente').id, forcar: true });
+          return GET('marcacoes/' + m.id);
+        }, [meu.id, anaMed]);
+        assert.equal(m.fase, 'chegou'); assert.match(m.chegou_em, /^\d{4}-\d\d-\d\d \d\d:\d\d/);
+        await rec.nav('#/inicio');
+        const linha = rec.pg.locator('#in-hoje tr', { hasText: meu.nome }).filter({ has: rec.pg.locator('.rc-esp') }).first();
+        assert.match(await linha.locator('.rc-esp').innerText(), /chegou agora|espera há \d+ min/);
+        assert.ok(/ambar|verde|vermelho/.test(await linha.locator('.rc-esp').getAttribute('class')), 'a espera tem cor');
+        assert.match(await rec.pg.locator('#rc-topo-espera').innerText(), /Sala de espera:\s*[1-9]/);
+        const { pg } = ana; await ana.nav('#/inicio');
+        assert.match(await pg.locator('#rc-topo-espera').innerText(), /À minha espera:\s*[1-9]/);
+        await pg.click('#rc-topo-espera'); await pg.waitForSelector(`${modalTopo} #rc-sala li`);
+        const li = pg.locator(`${modalTopo} #rc-sala li`, { hasText: meu.nome }).last();
+        assert.match(await li.innerText(), /chegou agora|espera há \d+ min/);
+        await li.locator('[data-rc-chamar]').click(); await ana.idle();
+        const gab = pg.locator(`${modalTopo} #rc-sala li`, { hasText: meu.nome }).last();
+        assert.match(await gab.innerText(), /desde as \d\d:\d\d/, 'passou para "Em gabinete"');
+        await gab.locator('[data-rc-sair]').click(); await ana.idle();
+        const fim = await pg.evaluate(id => GET('marcacoes/' + id), m.id);
+        assert.deepEqual([fim.fase, fim.estado_nome, !!fim.gabinete_em, !!fim.saida_em], ['a_sair', 'Em consulta', true, true]);
+        await pg.keyboard.press('Escape'); await ana.idle();
+        await rec.nav('#/agenda'); await rec.nav('#/inicio');
+        assert.match((await rec.pg.locator('#in-hoje tr', { hasText: meu.nome }).allInnerTexts()).join(' | '), /a sair/);
+        return `chegou ${m.chegou_em.slice(11)} → gabinete ${fim.gabinete_em.slice(11)} → a sair ${fim.saida_em.slice(11)}`;
+      });
+
+      await check('Lista de saída: abre ao fechar a consulta só com o que falta; o e-mail grava-se ali; o resto dispensa-se; cabe a 390 px', async () => {
+        const { pg } = rec;
+        const d = await pg.evaluate(async med => {
+          const p = await POST('t/pacientes', { nome: 'Saída Semcontacto', data_nasc: '1985-02-03', telemovel: '900000193', medico_id: med });
+          const m = await POST('marcacoes', { paciente_id: p.id, medico_id: med, inicio: isoDate() + 'T23:30', fim: isoDate() + 'T23:45', forcar: true, sem_aviso: 1 });
+          return { pid: p.id, mid: m.id };
+        }, anaMed);
+        await pg.setViewportSize({ width: 390, height: 844 });
+        await rec.nav('#/inicio');
+        await pg.evaluate(mid => POST(`consultas/${mid}/cobrar`, { sem_cobranca: 'controlo' }), d.mid);
+        await pg.waitForSelector('#rc-saida-painel #rc-saida li');
+        assert.equal(await pg.locator('#rc-saida-painel h2').innerText(), 'Antes de Saída sair');
+        assert.equal(await pg.locator('.modal-bg').count(), 0, 'é um painel ao canto, não uma janela por cima do que se está a fazer');
+        const tipos = () => pg.evaluate(() => [...document.querySelectorAll('#rc-saida li')].map(li => li.dataset.linha));
+        assert.deepEqual(await tipos(), ['proxima', 'contactos', 'nota'], 'só as linhas que se aplicam (não há nada por cobrar)');
+        assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#rc-saida-painel button')].every(b => b.getBoundingClientRect().height >= 32 && b.getBoundingClientRect().right <= innerWidth)), 'a 390 px: sem scroll horizontal e botões com 32 px');
+        await pg.fill('#rc-saida input[name=email]', 'saida@example.com');
+        await pg.click('#rc-saida li[data-linha=contactos] [data-fazer]'); await rec.idle();
+        assert.deepEqual(await tipos(), ['proxima', 'nota']);
+        assert.equal((await pg.evaluate(id => GET('t/pacientes/' + id), d.pid)).email, 'saida@example.com');
+        await pg.click('#rc-saida li[data-linha=proxima] [data-dispensar]'); await rec.idle();
+        await pg.click('#rc-saida li[data-linha=nota] [data-fazer]'); await rec.idle(); // "Pedir ao médico": cria a tarefa e a linha sai
+        assert.match(await pg.locator('#rc-saida').innerText(), /Tudo tratado/);
+        const t = (await pg.evaluate(id => GET('rececao/tarefas?paciente_id=' + id), d.pid))[0];
+        assert.ok(t && /nota clínica/.test(t.texto) && t.para_nome, 'tarefa para a médica da consulta');
+        await pg.click('#rc-saida-painel [data-x]'); await rec.idle();
+        assert.equal(await pg.locator('#rc-saida-painel').count(), 0);
+        await pg.setViewportSize({ width: 1366, height: 768 });
+        return `3 linhas → e-mail gravado, próxima dispensada, nota pedida a ${t.para_nome}`;
+      });
+
+      await check('Tarefas e "Ontem ficou por fazer": criar na ficha, contador no topo, dar por feita; o Início não mostra zeros nem alarga a 390 px', async () => {
+        const { pg } = rec; await rec.nav('#/paciente/' + meu.id);
+        const antes = Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, ''));
+        await pg.click('.ficha-lado details.mais summary'); await pg.click('#pf-tarefa');
+        await pg.waitForSelector(`${modalTopo} textarea[name=texto]`);
+        assert.equal(await pg.inputValue(`${modalTopo} [data-pac=paciente_id]`), meu.nome, 'a tarefa já vem com o paciente da ficha');
+        await pg.fill(`${modalTopo} textarea[name=texto]`, 'Tarefa e2e: ligar ao laboratório');
+        await pg.selectOption(`${modalTopo} select[name=para]`, 'perfil:rececao');
+        await pg.locator(`${modalTopo} footer button.primary`).click(); await rec.idle();
+        assert.match(await pg.locator('#pf-tarefas').innerText(), /Tarefa e2e: ligar ao laboratório/, 'aparece na ficha');
+        assert.equal(Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, '')), antes + 1, 'contador do topo');
+        for (const w of [1366, 390]) {
+          await pg.setViewportSize({ width: w, height: 800 }); await rec.nav('#/inicio');
+          const r = await pg.evaluate(() => ({ sobra: document.documentElement.scrollWidth - innerWidth, tarefas: document.querySelector('#in-tarefas')?.innerText || '',
+            ontem: [...document.querySelectorAll('#rc-ontem [data-rc-ontem] b')].map(b => Number(b.textContent)) }));
+          assert.ok(r.sobra <= 0, `${w}px: scroll horizontal de ${r.sobra}px no Início`);
+          assert.match(r.tarefas, /Tarefa e2e/); assert.ok(r.ontem.length && r.ontem.every(n => n > 0), `${w}px: "ontem ficou por fazer" com zeros ou vazio (${r.ontem})`);
+        }
+        await pg.setViewportSize({ width: 1366, height: 768 });
+        await pg.click('#rc-ontem [data-rc-ontem]'); await pg.waitForSelector(`${modalTopo} #rc-ontem-lista li`);
+        const n = await pg.locator(`${modalTopo} #rc-ontem-lista li`).count();
+        await pg.keyboard.press('Escape'); await rec.idle();
+        await rec.nav('#/tarefas');
+        await pg.locator('.rc-tarefas li', { hasText: 'Tarefa e2e' }).locator('input[type=checkbox]').check(); await rec.idle();
+        assert.equal(await pg.locator('.rc-tarefas li', { hasText: 'Tarefa e2e' }).count(), 0, 'feita: sai da lista "Por fazer"');
+        assert.equal(Number((await pg.locator('#rc-topo-tarefas').innerText()).replace(/\D/g, '')), antes);
+        // a médica não tem "ontem ficou por fazer" (é da receção e do administrador)
+        await ana.nav('#/inicio');
+        assert.equal(await ana.pg.locator('#rc-ontem').count(), 0); assert.equal(await ana.pg.locator('#in-tarefas').count(), 1);
+        return `tarefa criada na ficha e dada por feita; lista de ontem com ${n} linhas`;
+      });
     } finally { await rec.c.close(); await ana.c.close(); }
+
+    // ---------- importar pacientes (Configuração › Sistema › Importar) ----------
+    await check('Importar: ficheiro → colunas → ensaio (não grava) → importar → desfazer, sem scroll horizontal a 390 e 1400 px', async () => {
+      await page.setViewportSize({ width: 1400, height: 900 }); await nav('#/config/importar'); await page.waitForSelector('#imp-file');
+      const q = () => page.evaluate(async () => (await GET('pacientes?q=Importalina')).map(p => p.nome).sort());
+      // CSV como o Excel em português o grava: Windows-1252, separado por ponto e vírgula
+      const csv = 'N.º Processo;Nome do Utente;Dt. Nasc.;Contribuinte;Telemóvel;Saldo\r\n;IMPORTALINA DA CONCEIÇÃO;03/04/1985;;+351 900 000 171;12,5\r\n;Importalina Segunda;;111111111;900000172;\r\n;;01/01/1990;;;\r\n';
+      await page.setInputFiles('#imp-file', { name: 'utentes-antigo.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'latin1') });
+      await page.waitForSelector('#imp-p2 select[data-col]'); await idle();
+      assert.equal(await page.textContent('#imp-nome'), 'utentes-antigo.csv', 'o nome do ficheiro ao lado do botão');
+      assert.equal(await page.textContent('label[for=imp-file]'), 'Escolher outro', 'botão próprio, em português (não o "Choose File" do browser)');
+      assert.match(await page.textContent('#imp-fich'), /^3 linhas · CSV separado por ponto e vírgula · Windows-1252/);
+      assert.deepEqual(await page.$$eval('#imp-p2 select[data-col]', ss => ss.map(x => x.value)), ['numero', 'nome', 'data_nasc', 'nif', 'telemovel', '']);
+      await page.click('#imp-sim'); await page.waitForSelector('#imp-go'); await idle();
+      assert.deepEqual(await page.$$eval('#imp-p3 .imp-contas b', bs => bs.map(b => b.textContent)), ['2', '0', '1', '1']);
+      assert.match(await page.textContent('#imp-p3 .imp-previa'), /Importalina da Conceição\s*03\/04\/1985/);
+      assert.match(await page.textContent('#imp-p3 .imp-motivos'), /NIF inválido: ficou vazio/);
+      assert.deepEqual(await q(), [], 'o ensaio não grava');
+      const largo = async w => { await page.setViewportSize({ width: w, height: 800 }); await idle();
+        return page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth)); };
+      assert.ok(await largo(390) <= 1, 'scroll horizontal a 390 px'); assert.ok(await largo(1400) <= 1, 'scroll horizontal a 1400 px');
+      // mudar uma coluna invalida o ensaio; volta-se a ensaiar e confirma-se
+      await page.selectOption('#imp-p2 select[data-col="5"]', 'notas'); assert.equal(await page.locator('#imp-go').count(), 0, 'mudar o mapa esconde o ensaio');
+      await page.click('#imp-sim'); await page.waitForSelector('#imp-go');
+      assert.equal((await page.textContent('#imp-go')).trim(), 'Importar 2 fichas');
+      await page.click('#imp-go'); await page.locator(`${modalTopo} footer button.primary`).click(); await esperaToast(/Importação concluída/); await idle();
+      assert.deepEqual(await q(), ['Importalina Segunda', 'Importalina da Conceição']);
+      assert.match(await page.textContent('#imp-ultima'), /Última importação.*utentes-antigo\.csv.*2 fichas criadas · 1 linha rejeitada/s);
+      // as colunas escolhidas ficam para a próxima vez
+      await page.setInputFiles('#imp-file', { name: 'utentes-antigo.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'latin1') });
+      await page.waitForSelector('#imp-p2 select[data-col]');
+      assert.equal(await page.$eval('#imp-p2 select[data-col="5"]', x => x.value), 'notas');
+      await page.click('#imp-desfazer'); await page.locator(`${modalTopo} footer button.danger`).click(); await esperaToast(/Importação desfeita/); await idle();
+      assert.deepEqual(await q(), [], 'desfazer apaga as fichas criadas');
+      assert.equal(await page.locator('#imp-desfazer').count(), 0);
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return '3 linhas: 2 criadas, 1 rejeitada, desfeitas';
+    });
 
     // ---------- robustez ----------
     await check('Robustez: voltar/avançar funciona', async () => {
@@ -1131,6 +1372,256 @@ async function main() {
       await nav('#/pacientes'); await page.waitForSelector('#pl-q');
       return `3 sequências de 6 ecrãs, a acabar em ${det.join(', ')}`;
     });
+    await check('Robustez: redesenhar depressa dentro do mesmo ecrã (dia seguinte, filtros, pesquisa) acaba sempre no último pedido', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 });
+      const antes = erros.length, det = [];
+      // a 1.ª leitura de cada zona demora mais do que a 2.ª: sem proteção, a resposta mais antiga desenhava por cima da mais nova
+      let k = 0, re = /./;
+      const lento = async r => { if (r.request().method() !== 'GET' || !re.test(r.request().url())) return r.continue(); const d = k++ < 2 ? 600 : 0; await new Promise(x => setTimeout(x, d)); r.continue().catch(() => {}); };
+      const pronto = async () => { await page.waitForTimeout(900); await idle(); assert.ok(!(await page.evaluate(() => document.querySelector('#view').hasAttribute('aria-busy') || document.querySelector('#busy').classList.contains('on'))), 'o ecrã ficou "a carregar"'); };
+      await page.route('**/api/**', lento);
+      try {
+        // agenda (vista de lista: mostra as marcações do dia pedido): dois cliques seguidos em "dia seguinte"
+        rotaAtual = 'depressa: agenda'; await nav('#/agenda'); await page.click('#ag-modes [data-m=lista]'); await idle(); await page.click('#ag-today'); await idle();
+        const alvo = await page.evaluate(() => addDays(isoDate(), 2)), meio = await page.evaluate(() => addDays(isoDate(), 1));
+        const doDia = d => page.evaluate(async d => (await api('GET', `agenda?de=${d}&ate=${d}`, undefined, { fica: true })).filter(m => AG.medicos.has(m.medico_id)).map(m => m.paciente_nome).sort().join('|'), d);
+        const [nAlvo, nMeio] = [await doDia(alvo), await doDia(meio)];
+        k = 0; re = /\/api\/(agenda|bloqueios)\?/; // as duas leituras do 1.º clique atrasam; as do 2.º respondem logo
+        await page.click('#ag-next'); await page.click('#ag-next'); await pronto();
+        const ag = await page.evaluate(() => ({ data: AG.date, nomes: [...document.querySelectorAll('#ag-body td.f-quem > b')].map(b => b.textContent).sort().join('|') }));
+        assert.equal(ag.data, alvo); assert.equal(ag.nomes, nAlvo, `a agenda mostra as marcações de outro dia${ag.nomes === nMeio ? ' (as do dia anterior ao pedido)' : ''}`);
+        det.push('agenda');
+        await page.click('#ag-today'); await idle(); await page.click('#ag-modes [data-m=dia]'); await idle();
+        // lista de pacientes: a pesquisa antiga não fica por cima da nova
+        rotaAtual = 'depressa: pacientes'; await nav('#/pacientes'); await page.waitForSelector('#pl-q');
+        k = 0; re = /\/api\/pacientes\?.*q=Bel$/;
+        await page.fill('#pl-q', 'Bel'); await page.waitForTimeout(350); await page.fill('#pl-q', 'Clotilde'); await pronto();
+        const nomes = await page.locator('#pl-res td.f-quem').allTextContents();
+        assert.ok(nomes.length && nomes.every(n => /Clotilde/.test(n)), `a lista mostra a pesquisa antiga: ${nomes.slice(0, 3)}`);
+        det.push('pacientes');
+        // cheques-dentista: o filtro redesenha o ecrã inteiro (render) — a 1.ª resposta, mais lenta, não fica por cima
+        rotaAtual = 'depressa: cheques'; await nav('#/cheques'); await page.waitForSelector('#chq-estado');
+        k = 1; re = /\/api\/cheques\?estado=caducado/;
+        await page.selectOption('#chq-estado', 'caducado'); await page.selectOption('#chq-estado', 'por_utilizar'); await pronto();
+        const cq = await page.evaluate(() => ({ filtro: document.querySelector('#chq-estado').value, estados: [...new Set([...document.querySelectorAll('#view table.t tbody tr .badge')].map(b => b.textContent))] }));
+        assert.equal(cq.filtro, 'por_utilizar'); assert.ok(!cq.estados.includes('Caducado'), `a lista mostra os cheques do filtro anterior: ${cq.estados}`);
+        await page.selectOption('#chq-estado', ''); await idle();
+        det.push('cheques');
+      } finally { await page.unroute('**/api/**', lento); }
+      await idle();
+      assert.equal(erros.length, antes, `erros: ${erros.slice(antes, antes + 2).join(' | ')}`);
+      return det.join(', ');
+    });
+    await check('Cheque-dentista: ato no odontograma pago pelo cheque → faturar → dar como pago → recibo emitido e fatura saldada', async () => {
+      // paciente novo com um cheque por utilizar; a entidade pagadora com um NIF de teste (a aplicação nunca traz um preenchido)
+      const { pid, cid } = await page.evaluate(async () => {
+        await PUT('cheques/config', { entidade: { nome: 'SNS — cheque-dentista', nif: '501442600' } });
+        const pid = (await POST('t/pacientes', { nome: 'Olívia Cheque-Teste', data_nasc: '2016-03-02' })).id;
+        return { pid, cid: (await POST('cheques', { paciente_id: pid, numero: 'E2E-0001', validade: isoDate(new Date(Date.now() + 60 * 864e5)) })).id };
+      });
+      // sem cheque ativo a escolha não existe (zero ruído)
+      await nav('#/paciente/1/odontograma'); await page.waitForSelector('#od-feito');
+      assert.equal(await page.locator('.pago-por').count(), 0, 'a escolha "Pago por" aparece a quem não tem cheque');
+      await nav(`#/paciente/${pid}/odontograma`); await page.waitForSelector('.pago-por', { timeout: 3000 });
+      assert.equal(await page.locator('.pago-por [data-pago].on').textContent(), 'Paciente', 'por omissão paga o paciente');
+      await page.click('.tooth[data-n="36"]'); await page.click('#tp-list .tp-i >> nth=0');
+      await page.click('.pago-por [data-pago]:not([data-pago=""])'); await toasts();
+      await page.click('#od-feito'); await esperaToast(/pelo cheque n\.º E2E-0001/); await idle();
+      const ato = await page.evaluate(async pid => (await GET(`pacientes/${pid}/tratamentos`))[0], pid);
+      assert.deepEqual([ato.cheque_id, ato.estado, ato.dente], [cid, 'realizado', '36']);
+      // a marca "Cheque" no histórico do dente; carregar desliga, "+ Cheque" volta a ligar
+      await page.waitForSelector('#od-histbox [data-chq-des]', { timeout: 3000 }); // o dente continua selecionado
+      await page.click('#od-histbox [data-chq-des]'); await esperaToast(/volta a ser pago pelo paciente/); await idle();
+      await page.click('#od-histbox [data-chq-lig]'); await esperaToast(/pago pelo cheque n\.º E2E-0001/); await idle();
+      // faturar o cheque e dar como pago
+      await nav(`#/paciente/${pid}/cheques`); await page.click('[data-chq="faturar"]'); await page.click(`${modalTopo} button.primary`); await esperaToast(/faturado: FT /); await fecharModais();
+      await nav('#/cheques'); await page.click(`[data-chq="pago"][data-id="${cid}"]`);
+      await page.waitForSelector(`${modalTopo} input[name=data]`, { timeout: 3000 });
+      assert.equal(await page.inputValue(`${modalTopo} select[name=metodo]`), 'Transferência', 'o meio por omissão é a transferência');
+      await page.click(`${modalTopo} button.primary`); const t = await esperaToast(/dado como pago: recibo RG /); await fecharModais();
+      const r = await page.evaluate(async cid => { const c = await GET('cheques/' + cid), ft = await GET('documentos/' + c.documento_id), rg = await GET('documentos/' + c.recibo_id);
+        return { estado: c.estado, divida: ft.em_divida, pago: ft.pago, rg: [rg.tipo, rg.total, rg.estado, rg.paciente_id], saldo: (await GET(`pacientes/${c.paciente_id}/contacorrente`)).saldo }; }, cid);
+      assert.deepEqual(r, { estado: 'pago', divida: 0, pago: 45, rg: ['RG', 45, 'emitido', null], saldo: 0 });
+      // na lista: "Pago", com o recibo; já não se desfaz sem anular o recibo
+      await nav('#/cheques');
+      const linha = page.locator('#view tr', { hasText: 'E2E-0001' });
+      assert.match(await linha.textContent(), /Pago/); assert.match(await linha.textContent(), /RG /);
+      await linha.locator('details.mais summary').click();
+      assert.deepEqual(await linha.locator('.mais-menu button').allTextContents(), ['Ver recibo', 'Anular recibo…']);
+      await linha.locator('details.mais summary').click();
+      return t.t;
+    });
+    await check('Nota de crédito de um documento emitido a uma entidade (fatura do cheque-dentista): abre em nome da entidade, sem pedir paciente', async () => {
+      await fecharModais();
+      const ft = await page.evaluate(async () => { const c = (await GET('cheques')).rows.find(x => x.numero === 'E2E-0001'); return GET('documentos/' + c.documento_id); });
+      assert.equal(ft.paciente_id, null, 'a fatura do cheque não tem paciente');
+      await page.evaluate(id => verDocumento(id), ft.id); await page.waitForSelector('.modal'); await idle();
+      await page.locator('.modal button', { hasText: 'Nota de crédito' }).first().click(); await page.waitForSelector('.modal-bg:last-of-type form'); await idle();
+      const f = page.locator('.modal-bg:last-of-type .modal');
+      assert.equal(await f.locator('input[disabled]').first().inputValue(), ft.cliente_nome, 'o cliente é a entidade da fatura de origem');
+      assert.equal(await f.locator('[name=paciente_id]').count(), 0, 'não pede paciente');
+      assert.match(await f.textContent(), /Total: 45,00/, 'traz as linhas da fatura de origem');
+      await fecharModais();
+      return `NC de ${ft.numero} em nome de ${ft.cliente_nome}`;
+    });
+    // ---------- mensagens que trabalham sozinhas (automacoes.js) ----------
+    await check('Mensagens automáticas: retorno com ensaio, vaga e avaliação no ecrã dos lembretes, com pré-visualização; sem scroll horizontal a 390 e 1400 px', async () => {
+      const sobra = () => page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth));
+      let n;
+      for (const w of [1400, 390]) {
+        await page.setViewportSize({ width: w, height: 900 }); await nav('#/config/mensagens'); await page.waitForSelector('#au-ret .au-ensaio-n', { state: 'attached' });
+        assert.deepEqual(await page.$$eval('#cf-auto > details', ds => ds.map(d => d.id)), ['au-conf', 'au-ret', 'au-vaga', 'au-aval'], 'as quatro no mesmo sítio');
+        await page.evaluate(() => document.querySelectorAll('#cf-auto > details').forEach(d => { d.open = true; }));
+        assert.ok(await sobra() <= 0, `scroll horizontal a ${w} px`);
+        n = Number(await page.textContent('#au-ret .au-ensaio-n b').then(t => t.replace(/\D/g, '')));
+        assert.ok(n >= 1, 'o ensaio diz quantas pessoas seriam abrangidas');
+      }
+      assert.equal(await page.isChecked('#au-ret [name=retorno_auto]'), false, 'desligado por omissão'); assert.equal(await page.isChecked('#au-aval [name=avaliacao_auto]'), false);
+      await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/config/mensagens'); await page.waitForSelector('#au-ret .au-ensaio-n', { state: 'attached' });
+      await page.evaluate(() => { document.querySelector('#au-aval').open = true; }); await page.click('[data-au-previa="avaliacao"]');
+      const m = page.locator('.modal-bg:last-of-type .modal'); await m.locator('.au-msg').first().waitFor();
+      assert.match(await m.textContent(), /Olá Maria, obrigado pela sua visita/); assert.ok(!/\{[a-z_]+\}/.test(await m.locator('.au-msg').first().textContent()), 'sem variáveis por trocar');
+      await fecharModais();
+      return `ensaio: ${n} pessoas`;
+    });
+    await check('Vaga → lista de espera: a vaga com um pedido mostra «1 pedido por validar» na agenda e abre a fila; Relatórios › Avaliações com média e comentários', async () => {
+      const v = await page.evaluate(async () => (await GET(`automacoes/vagas?de=${isoDate()}&ate=${addDays(isoDate(), 14)}`))[0]);
+      assert.ok(v && v.n >= 1, 'a demonstração traz uma vaga avisada');
+      for (const w of [1366, 390]) {
+        await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 }); await nav('#/agenda/' + v.inicio.slice(0, 10)); await page.waitForSelector('.vaga-aviso');
+        assert.equal(await page.textContent('.vaga-aviso'), '1 pedido por validar', 'a demonstração traz um pedido de vaga por validar');
+        const cx = await page.$eval('.vaga-aviso', e => { const r = e.getBoundingClientRect(), c = e.parentElement.getBoundingClientRect(); return { dentro: r.left >= c.left - 1 && r.right <= c.right + 1, alt: r.height }; });
+        assert.ok(cx.dentro, 'o aviso cabe na coluna do médico'); if (w < 500) assert.ok(cx.alt >= 32, `alvo de toque: ${cx.alt} px`);
+      }
+      await page.$eval('.vaga-aviso', e => e.click());
+      const m = page.locator('.modal-bg:last-of-type .modal'); await m.waitFor();
+      assert.match(await m.textContent(), /Validar vaga[\s\S]*Pediram esta vaga, por ordem de chegada \(1\)[\s\S]*Recusar[\s\S]*Aceitar/); await fecharModais();
+      await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      assert.match(await page.textContent('.au-media'), /Média \d,\d em 5/); assert.ok(await page.locator('td.au-com:not(:empty)').count() >= 1, 'comentários das notas baixas');
+      await page.setViewportSize({ width: 1366, height: 768 });
+      // a página pública não diz se a ligação existiu: resposta igual para qualquer token errado, sem sessão e em português
+      const r = await ctx.request.get(base + '/r/vAAAAAAAAAAAAAAAAAAAAAA'); assert.equal(r.status(), 404); assert.match(await r.text(), /já não é válida/);
+      return `vaga de ${v.inicio.replace('T', ' ')} avisada a ${v.n}`;
+    });
+    // ---------- ronda 5: valor alterado ao cobrar, avaliações revistas, vagas por validar ----------
+    await check('Cobrar: alterar o valor de uma linha (valor ou desconto) com motivo opcional; acima do preço é recusado junto ao campo; o motivo aparece na ficha; 390 e 1366 px', async () => {
+      await fecharModais(); await nav('#/inicio');
+      const a = await page.evaluate(async () => {
+        const lk = await GET('lookups'), sv = lk.servicos.find(x => x.ativo && x.preco >= 40 && !x.iva), med = lk.medicos.find(m => m.ativo).id;
+        const pac = await POST('t/pacientes', { nome: 'Gaudêncio Valoralterado', data_nasc: '1979-03-09', telemovel: '900000184' });
+        const t = await POST('t/tratamentos', { paciente_id: pac.id, medico_id: med, servico_id: sv.id, descricao: sv.nome, estado: 'realizado', data: isoDate(), preco: 50, iva: 0 });
+        return { pid: pac.id, tid: t.id, data: isoDate() };
+      });
+      for (const w of [390, 1366]) {
+        await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 });
+        await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+        assert.ok(await page.locator(`${modalTopo} [data-ajrow]`).first().isHidden(), 'fechado por omissão: a janela de todos os dias não muda');
+        const bt = page.locator(`${modalTopo} [data-aj]`).first(); await bt.click();
+        if (w < 500) assert.ok((await bt.boundingBox()).height >= 32, 'alvo de toque');
+        await page.locator(`${modalTopo} [data-aj-v]`).first().fill('40');
+        assert.equal(await page.locator(`${modalTopo} [data-aj-d]`).first().inputValue(), '20', 'o desconto acompanha o valor');
+        assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), /A pagar\s+40,00\s€/);
+        await page.locator(`${modalTopo} [data-aj-u]`).first().selectOption('eur'); await page.locator(`${modalTopo} [data-aj-d]`).first().fill('15');
+        assert.equal(await page.locator(`${modalTopo} [data-aj-v]`).first().inputValue(), '35.00', 'desconto em euros');
+        assert.equal(await page.evaluate(() => { const m = document.querySelector('.modal-bg:last-of-type .modal'); return document.documentElement.scrollWidth <= innerWidth && m.getBoundingClientRect().right <= innerWidth + 1; }), true, `sem scroll horizontal a ${w} px`);
+        await fecharModais();
+      }
+      await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+      await page.locator(`${modalTopo} [data-aj]`).first().click();
+      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('60'); await page.locator(`${modalTopo} footer button.primary`).click();
+      assert.match(await page.locator(`${modalTopo} .cb-aj .field-erro`).innerText(), /Não pode passar o preço do ato \(50,00\s€\)/);
+      assert.equal(await page.locator(`${modalTopo} #cb`).count(), 1, 'a janela continua aberta e nada foi emitido');
+      await page.locator(`${modalTopo} [data-aj-v]`).first().fill('40'); await page.locator(`${modalTopo} [data-aj-m]`).first().fill('Desconto familiar');
+      await page.click(`${modalTopo} [data-meio="Numerário"]`);
+      assert.equal(await page.locator(`${modalTopo} #cb-pv-0`).inputValue(), '40.00', 'o meio de pagamento propõe o valor alterado');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.modal-bg:last-of-type header h2')?.textContent === 'Emitido'); await idle();
+      await page.locator(`${modalTopo} footer button`, { hasText: 'Feito' }).click(); await idle();
+      const t = await page.evaluate(id => GET('t/tratamentos/' + id), a.tid);
+      assert.deepEqual([t.preco, t.desconto_pct, t.ajuste_motivo, !!t.documento_id], [50, 20, 'Desconto familiar', true]);
+      assert.equal((await page.evaluate(pid => GET(`pacientes/${pid}/contacorrente`), a.pid)).saldo, 0, 'conta corrente certa');
+      await nav(`#/paciente/${a.pid}/tratamentos`); await page.waitForSelector('.cb-motivo');
+      assert.equal(await page.textContent('.cb-motivo'), 'Valor alterado: Desconto familiar');
+      return 'de 50,00 € para 40,00 € · motivo na ficha';
+    });
+    await check('Cobrar: ato de convenção com repartição oferece «Cobrar só a parte do paciente», que preenche o valor e o motivo (não é automático)', async () => {
+      await fecharModais(); await nav('#/inicio');
+      const a = await page.evaluate(async () => {
+        const lk = await GET('lookups'), med = lk.medicos.find(m => m.ativo).id;
+        for (const e of (await GET('convencoes')).entidades) {
+          const regra = ((await GET('convencoes/' + e.id)).precos || []).find(r => r.paciente_eur > 0 && r.entidade_eur > 0);
+          if (!regra) continue;
+          const pac = await POST('t/pacientes', { nome: 'Florípedes Convencionada', data_nasc: '1968-10-11', telemovel: '900000185', entidade_id: e.id, num_beneficiario: 'E2E-0185' });
+          const sv = lk.servicos.find(x => x.id === regra.servico_id);
+          await POST('t/tratamentos', { paciente_id: pac.id, medico_id: med, servico_id: sv.id, descricao: sv.nome, estado: 'realizado', data: isoDate(), preco: sv.preco, iva: sv.iva, iva_id: sv.iva_id });
+          const c = await GET(`pacientes/${pac.id}/cobranca?data=${isoDate()}`);
+          return { pid: pac.id, data: isoDate(), nome: e.nome, total: c.total, conv: c.linhas[0].conv };
+        }
+        return null;
+      });
+      assert.ok(a && a.conv, 'a demonstração tem uma convenção com repartição');
+      await page.evaluate(x => cobrarConsulta({ paciente_id: x.pid, data: x.data }), a); await page.waitForSelector(`${modalTopo} #cb`);
+      const eur = v => v.toFixed(2).replace('.', ',');
+      assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(a.total)}\\s€`), 'por omissão cobra-se o valor do ato');
+      const bt = page.locator(`${modalTopo} [data-aj-conv]`);
+      assert.match(await bt.innerText(), new RegExp(`^Cobrar só a parte do paciente \\(${eur(a.conv.paciente)}\\s€\\)$`));
+      await bt.click();
+      assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(a.conv.paciente)}\\s€`));
+      assert.equal(await page.locator(`${modalTopo} [data-aj-m]`).first().inputValue(), `Parte do paciente — ${a.nome}`);
+      await fecharModais();
+      return `${a.nome}: ${eur(a.conv.paciente)} € do paciente de ${eur(a.total)} €`;
+    });
+    await check('Avaliações: todas as notas com estado; o administrador aceita, filtra por estado e regista uma à mão; 390 px sem scroll horizontal', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      const antes = await page.evaluate(() => GET('automacoes/avaliacoes'));
+      assert.ok(antes.por_rever >= 1 && antes.aceites.n >= 1, 'a demonstração traz avaliações por rever e aceites');
+      assert.ok(antes.linhas.some(l => l.nota <= 3) && antes.linhas.some(l => l.nota >= 4), 'aparecem as notas baixas e as altas');
+      assert.match(await page.locator('.au-medias').innerText(), /todas as \d+ respostas[\s\S]*Só as aceites\s+\d,\d[\s\S]*por rever/);
+      await page.locator('#view [data-av][data-para="aceite"]').first().click(); await idle();
+      const depois = await page.evaluate(() => GET('automacoes/avaliacoes'));
+      assert.deepEqual([depois.por_rever, depois.aceites.n], [antes.por_rever - 1, antes.aceites.n + 1]);
+      await page.selectOption('#av-estado', 'por_rever'); await idle();
+      const estados = await page.locator('#view table tbody tr td:nth-child(6) .st').allInnerTexts();
+      assert.ok(estados.length === depois.por_rever && estados.every(e => e === 'Por rever'), `filtro por estado: ${estados.join(', ')}`);
+      await page.selectOption('#av-estado', 'respondidas'); await idle();
+      await page.click('#av-novo'); await page.waitForSelector(`${modalTopo} [data-pac="paciente_id"]`);
+      await page.locator(`${modalTopo} [data-pac="paciente_id"]`).fill('Clotilde'); await page.waitForSelector(`${modalTopo} .ac-list b`); await page.keyboard.press('Enter');
+      await page.selectOption(`${modalTopo} [name=nota]`, '4'); await page.selectOption(`${modalTopo} [name=origem]`, 'telefone');
+      await page.fill(`${modalTopo} [name=comentario]`, 'Ligou a agradecer a rapidez.');
+      await page.locator(`${modalTopo} footer button.primary`).click(); await idle();
+      const linha = page.locator('#view table tbody tr', { hasText: 'Ligou a agradecer a rapidez.' });
+      assert.match(await linha.innerText(), /Clotilde[\s\S]*Registada por Administrador · telefone[\s\S]*4 · Bem[\s\S]*Aceite/);
+      await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      const baixos = await page.$$eval('#view .au-f select, #view .au-f input, #view [data-av], #av-novo', els => els.filter(e => e.offsetParent && e.getBoundingClientRect().height < 31.5).length);
+      assert.equal(baixos, 0, 'alvos de 32 px');
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return `${depois.respostas + 1} respostas · ${depois.aceites.n + 1} aceites`;
+    });
+    await check('Vagas por validar: o pedido aparece no Início; aceitar cria a marcação Confirmada e o cartão desaparece; 390 px', async () => {
+      await fecharModais(); await page.setViewportSize({ width: 390, height: 844 }); await nav('#/agenda'); await nav('#/inicio'); await page.waitForSelector('#in-vagas');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      const todas = await page.evaluate(() => GET('automacoes/vagas/pedidos')), [v] = todas;
+      assert.ok(todas.length >= 3 && todas.some(x => x.pedidos.length >= 3), 'a demonstração traz várias vagas por validar, uma delas com fila');
+      assert.equal(v.pedidos.length, 1, 'a primeira (a de amanhã) tem um só pedido');
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${todas.length}$`));
+      const antes = await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10));
+      assert.equal(antes.some(m => m.inicio === v.inicio && m.medico_id === v.medico_id && m.estado_categoria !== 'INATIVAS'), false, 'pedir não marcou nada');
+      await page.click('#in-vagas [data-vaga-validar]'); await page.waitForSelector(`${modalTopo} .au-fila`);
+      assert.ok((await page.locator(`${modalTopo} [data-recusar]`).first().boundingBox()).height >= 31.5, 'alvo de toque');
+      assert.equal(await page.evaluate(() => document.querySelector('.modal-bg:last-of-type .modal').getBoundingClientRect().right <= innerWidth + 1), true, 'a janela cabe a 390 px');
+      await toasts();
+      await page.locator(`${modalTopo} footer button.primary`).click(); await idle(); await idle();
+      assert.ok((await toasts()).some(t => /^Consulta marcada para /.test(t.t) && !t.err), 'confirmação');
+      const marc = (await page.evaluate(d => GET(`agenda?de=${d}&ate=${d}`), v.inicio.slice(0, 10))).filter(m => m.inicio === v.inicio && m.medico_id === v.medico_id);
+      assert.deepEqual(marc.map(m => [m.paciente_id, m.estado_nome]), [[v.pedidos[0].paciente_id, 'Confirmada']]);
+      // a vaga aceite sai do cartão; as outras continuam por validar
+      assert.match(await page.locator('#in-vagas h3').innerText(), new RegExp(`^Vagas por validar\\s+${todas.length - 1}$`));
+      assert.deepEqual((await page.evaluate(() => GET('automacoes/vagas/pedidos'))).map(x => x.aviso_id), todas.slice(1).map(x => x.aviso_id));
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return `${v.pedidos[0].nome} → ${v.inicio.replace('T', ' ')}`;
+    });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';
       const pol = await cab('/');
@@ -1162,6 +1653,197 @@ async function main() {
       assert.ok(abertos >= 6, `só abriram ${abertos} modais`);
       assert.deepEqual(csp, [], 'violações da política');
       return `${ROTAS.length + 8} ecrãs, ${abertos} modais, 0 violações`;
+    });
+    // ---------- Área do paciente em marcação direta, no navegador (390 e 1280 px) ----------
+    // O e-mail com a ligação para escolher a palavra-passe vai para um SMTP falso, local, como nos testes HTTP (test/portal.test.js).
+    await check('Área do paciente, marcação direta: escolher tratamento, dia e hora; vaga ocupada entretanto; duplo clique; lista; agenda «pelo paciente»; mudar a data e desmarcar', async () => {
+      const mails = [];
+      const smtp = net.createServer(sk => {
+        let buf = '', dados = null, m = {}; const diz = l => sk.write(l + '\r\n'); diz('220 falso ESMTP');
+        sk.on('data', d => {
+          buf += d.toString('utf8');
+          for (;;) {
+            if (dados !== null) { const i = buf.indexOf('\r\n.\r\n'); if (i < 0) return; mails.push({ ...m, bruto: buf.slice(0, i) }); buf = buf.slice(i + 5); dados = null; m = {}; diz('250 OK'); continue; }
+            const i = buf.indexOf('\r\n'); if (i < 0) return;
+            const l = buf.slice(0, i); buf = buf.slice(i + 2);
+            if (/^EHLO/i.test(l)) sk.write('250-falso\r\n250 OK\r\n');
+            else if (/^RCPT TO:<(.*)>/i.test(l)) { m.para = RegExp.$1; diz('250 OK'); }
+            else if (/^DATA/i.test(l)) { dados = ''; diz('354 Go'); }
+            else if (/^QUIT/i.test(l)) { diz('221 Bye'); sk.end(); }
+            else diz('250 OK');
+          }
+        });
+        sk.on('error', () => {});
+      });
+      await new Promise(r => smtp.listen(0, '127.0.0.1', r));
+      const PW = 'palavra-passe de demonstracao', MAIL = 'portalina.direta@example.com';
+      const antes = await page.evaluate(async () => { const c = await GET('config'); return { smtp_host: c.smtp_host || '', smtp_porta: c.smtp_porta || '', smtp_seguranca: c.smtp_seguranca || '', smtp_de: c.smtp_de || '', portal_url: c.portal_url || '', portal_modo: c.portal_modo || 'pedido' }; });
+      const ctxs = [], errosP = [];
+      try {
+        const pid = await page.evaluate(async ([porta, base, mail]) => {
+          await PUT('config', { smtp_host: '127.0.0.1', smtp_porta: String(porta), smtp_seguranca: 'nenhuma', smtp_de: 'envios@example.com', portal_ativo: '1', portal_url: base, portal_modo: 'direta' });
+          const p = await POST('t/pacientes', { nome: 'Portalina Direta', data_nasc: '1988-08-08', telemovel: '900000188', email: mail });
+          await POST(`pacientes/${p.id}/portal`, { convite: true });
+          return p.id;
+        }, [smtp.address().port, base, MAIL]);
+        const corpo = mails.filter(x => x.para === MAIL).at(-1).bruto, b64 = /Content-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/.exec(corpo);
+        const token = /#definir=([\w-]{43})/.exec(b64 ? Buffer.from(b64[1], 'base64').toString('utf8') : corpo)[1];
+        const abrir = async largura => {
+          const c = await browser.newContext({ viewport: { width: largura, height: largura < 500 ? 844 : 800 }, locale: 'pt-PT' }); ctxs.push(c);
+          const pg = await c.newPage();
+          pg.on('pageerror', e => errosP.push(`${largura}: pageerror ${e.message}`));
+          pg.on('console', m => { if (m.type() === 'error' && !/status of 409/.test(m.text())) errosP.push(`${largura}: ${m.text()}`); }); // o 409 da vaga ocupada é provocado
+          return pg;
+        };
+        const semScroll = async (pg, onde) => assert.ok(await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${onde}: scroll horizontal`);
+        const avisoP = (pg, re) => pg.waitForFunction(f => { const a = document.getElementById('aviso'); return !a.hidden && new RegExp(f).test(a.textContent); }, re.source, { timeout: 5000 })
+          .catch(async () => { throw new Error(`sem o aviso ${re} (à vista: «${await pg.textContent('#aviso')}»)`); });
+        const proximas = pg => pg.$$eval('article.consulta .quando', qs => qs.map(q => q.innerText.replace(/\s+/g, ' ')));
+
+        // --- 390 px: primeiro acesso pela ligação do e-mail, e marcar ---
+        let pg = await abrir(390);
+        await pg.goto(`${base}/portal#definir=${token}`);
+        await pg.fill('input[type=password]', PW); await pg.click('button[type=submit]');
+        await pg.waitForSelector('h1:has-text("As minhas consultas")');
+        assert.ok(!pg.url().includes(token), 'o token ficou no endereço');
+        assert.equal((await proximas(pg)).length, 0); assert.ok(await pg.locator('.vazio:has-text("Não tem consultas marcadas")').count(), 'estado vazio das consultas');
+        await semScroll(pg, '390 consultas');
+        await pg.click('.vazio button:has-text("Marcar consulta")');
+        await pg.waitForSelector('.dias button');
+        const selS = pg.locator('select').nth(0), selM = pg.locator('select').nth(1), servs = await selS.locator('option').allTextContents();
+        assert.ok(servs.length >= 2, 'tratamentos marcáveis');
+        await selS.selectOption({ index: 1 }); await pg.waitForSelector('.dias button, .vazio'); // muda de tratamento: os médicos e as vagas acompanham
+        await selS.selectOption({ index: 0 });
+        if (await selM.locator('option').count() > 1) await selM.selectOption({ index: 1 }); // um médico em concreto (com «Qualquer médico», a hora ocupada de um ainda podia servir com outro)
+        await pg.waitForSelector('.dias button');
+        // só dias de trabalho e nunca feriados: confere-se com a lista de feriados da própria aplicação
+        const diasVistos = await pg.$$eval('.dias button', bs => bs.map(b => b.getAttribute('aria-label')));
+        const fer = await page.evaluate(async () => { const a = new Date().getFullYear(); return [...await GET('feriados?ano=' + a), ...await GET('feriados?ano=' + (a + 1))].map(f => f.data); });
+        const MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+        for (const f of fer) { const [, mm, dd] = f.split('-').map(Number); assert.ok(!diasVistos.some(d => new RegExp(`, ${dd} de ${MES[mm - 1]}( |$)`).test(d)), `oferece o feriado ${f}`); }
+        assert.ok(!diasVistos.some(d => /^domingo/.test(d)), 'oferece domingos');
+        await semScroll(pg, '390 marcar');
+        await pg.locator('.dias button').nth(1).click();
+        const h1 = (await pg.locator('.horas button').nth(1).textContent()).trim(), h2 = (await pg.locator('.horas button').nth(3).textContent()).trim();
+        await pg.locator('.horas button').nth(1).click();
+        await pg.waitForSelector('button:has-text("Marcar consulta")');
+        const cartao = await pg.locator('.consulta:has(button:has-text("Marcar consulta"))').innerText();
+        assert.ok(cartao.includes(h1) && /Tratamento/.test(cartao) && /Com\s+\S/.test(cartao) && /Onde/.test(cartao), 'o resumo antes de confirmar');
+        // a vaga é ocupada entretanto (a receção marcou outro paciente nesse horário): mensagem, e volta à escolha
+        const diaIso = await pg.evaluate(() => { const b = document.querySelector('.dias button[aria-pressed="true"]'); return b.getAttribute('aria-label'); });
+        const ocupada = await page.evaluate(async ([rotulo, hora, medNome]) => {
+          const MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+          const m = /, (\d+) de (\S+?)(?: de (\d{4}))?$/.exec(rotulo), ano = m[3] ? Number(m[3]) : new Date().getFullYear();
+          const dia = `${ano}-${String(MES.indexOf(m[2]) + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+          const med = (await GET('lookups')).medicos.find(x => x.nome === medNome);
+          const fim = new Date(new Date(`${dia}T${hora}`).getTime() + 30 * 60e3), p2 = n => String(n).padStart(2, '0');
+          const r = await POST('marcacoes', { paciente_id: 2, medico_id: med.id, inicio: `${dia}T${hora}`, fim: `${dia}T${p2(fim.getHours())}:${p2(fim.getMinutes())}`, sem_aviso: true });
+          return { id: r.id, dia };
+        }, [diaIso, h1, /Com\s+([^\n]+)/.exec(cartao)[1].trim()]);
+        await pg.click('button:has-text("Marcar consulta")');
+        await avisoP(pg, /já não está disponível/);
+        await pg.waitForFunction(() => !document.querySelector('.consulta .b.p.bloco') && document.querySelector('.dias button'), null, { timeout: 4000 })
+          .catch(() => { throw new Error('depois da vaga ocupada não voltou à escolha do dia e da hora'); });
+        // escolhe outra hora e carrega duas vezes seguidas: fica uma só marcação
+        await pg.locator('.dias button').nth(1).click();
+        assert.ok(!(await pg.$$eval('.horas button', bs => bs.map(b => b.textContent.trim()))).includes(h1), 'a hora ocupada continua na lista');
+        await pg.locator(`.horas button:text-is("${h2}")`).click();
+        await pg.locator('button:has-text("Marcar consulta")').dblclick();
+        await pg.waitForSelector('h1:has-text("As minhas consultas")');
+        await pg.waitForSelector('article.consulta');
+        const lista = await proximas(pg);
+        assert.equal(lista.length, 1, `consultas na lista: ${lista.join(' | ')}`); assert.ok(lista[0].includes('às ' + h2), `a lista mostra ${lista[0]}, marcou-se ${h2}`);
+        await semScroll(pg, '390 lista');
+        const minhas = await page.evaluate(async ([pid, dia]) => (await GET(`agenda?de=${dia}&ate=${dia}`)).filter(m => m.paciente_id === pid), [pid, ocupada.dia]);
+        assert.equal(minhas.length, 1, 'o duplo clique criou mais do que uma marcação'); assert.ok(minhas[0].portal, 'sem a marca «pelo paciente»'); assert.equal(minhas[0].inicio, `${ocupada.dia}T${h2}`);
+        // na agenda interna: a marcação está lá, com a indicação de que foi o paciente a marcar
+        await nav('#/agenda/' + ocupada.dia); await page.waitForSelector(`.ev[data-id="${minhas[0].id}"]`, { timeout: 4000 });
+        assert.match(await page.getAttribute(`.ev[data-id="${minhas[0].id}"]`, 'aria-label'), /Portalina Direta.*marcada pelo paciente/);
+        assert.match(await page.textContent(`.ev[data-id="${minhas[0].id}"]`), /pelo paciente/, 'a marca «pelo paciente» não está à vista na agenda');
+
+        // --- 1280 px: entrar com a palavra-passe, mudar a data e desmarcar ---
+        pg = await abrir(1280);
+        await pg.goto(`${base}/portal`);
+        await pg.fill('input[type=email]', MAIL); await pg.fill('input[type=password]', PW); await pg.click('button[type=submit]');
+        await pg.waitForSelector('article.consulta'); await semScroll(pg, '1280 consultas');
+        await pg.click('article.consulta button:has-text("Mudar a data")');
+        await pg.waitForSelector('h1:has-text("Mudar a data da consulta")'); await pg.waitForSelector('.dias button');
+        await semScroll(pg, '1280 mudar');
+        await pg.locator('.dias button').nth(2).click();
+        const h3 = (await pg.locator('.horas button').nth(2).textContent()).trim();
+        await pg.locator('.horas button').nth(2).click();
+        await pg.click('button:has-text("Mudar para esta data")');
+        await pg.waitForSelector('h1:has-text("As minhas consultas")'); await pg.waitForSelector('article.consulta');
+        const mudada = await page.evaluate(async id => { const m = await GET('marcacoes/' + id); return { inicio: m.inicio, cat: m.estado_categoria, rem: m.remarcacoes }; }, minhas[0].id);
+        assert.ok(mudada.inicio.endsWith('T' + h3) && mudada.inicio.slice(0, 10) > ocupada.dia && mudada.rem === 1, `a mesma marcação devia ter mudado de data: ${JSON.stringify(mudada)}`);
+        assert.equal((await proximas(pg)).length, 1);
+        await pg.click('article.consulta button:has-text("Desmarcar")');
+        await pg.fill('article.consulta input[type=text] >> nth=0', 'Teste de desmarcação');
+        await pg.click('button:has-text("Desmarcar a consulta")');
+        await pg.waitForSelector('.vazio:has-text("Não tem consultas marcadas")');
+        const fim = await page.evaluate(async id => { const m = await GET('marcacoes/' + id); return [m.estado_categoria, m.desmarcar_motivo]; }, minhas[0].id);
+        assert.deepEqual(fim, ['INATIVAS', 'Teste de desmarcação']);
+        assert.deepEqual(errosP, [], 'erros na consola da Área do paciente');
+        await page.evaluate(id => DEL('marcacoes/' + id), ocupada.id);
+        return `390 e 1280 px · ${servs.length} tratamentos · ${diasVistos.length} dias com vagas (sem feriados nem domingos) · ${h1} ocupada → ${h2} → ${h3} → desmarcada`;
+      } finally {
+        for (const c of ctxs) await c.close().catch(() => {});
+        await page.evaluate(c => PUT('config', c), antes).catch(() => {});
+        smtp.close();
+      }
+    });
+    // ---------- documentos para assinar (consentimentos) ----------
+    await check('Documentos: ficha sem RGPD avisa no cabeçalho e leva ao separador; «Em falta» propõe o pedido', async () => {
+      await page.setViewportSize({ width: 1366, height: 768 }); await fecharModais(); await nav('#/paciente/5');
+      await page.waitForSelector('#pf-docs .alert:has-text("Sem consentimento RGPD")', { timeout: 3000 });
+      await page.click('#pf-docs .alert a'); await page.waitForSelector('#dc-novo', { timeout: 3000 });
+      assert.equal(await page.evaluate(() => location.hash), '#/paciente/5/documentos');
+      assert.ok(await page.locator('.docs-falta li', { hasText: 'Consentimento RGPD' }).count(), 'o RGPD devia aparecer em falta');
+      assert.equal(await page.locator('#dc-novo.primary').count(), 1, 'um botão principal no separador');
+      return 'aviso → separador Documentos';
+    });
+    await check('Documentos: pedir assinatura abre um ecrã de página inteira; sem assinatura não grava; assinado fica imutável (1366 e 390 px)', async () => {
+      const det = [];
+      for (const [w, hh, ficha] of [[1366, 768, 5], [390, 844, 6]]) {
+        await page.setViewportSize({ width: w, height: hh }); await fecharModais(); await nav(`#/paciente/${ficha}/documentos`); await page.waitForSelector('#dc-novo');
+        await page.click('#dc-novo'); await page.waitForSelector('.modal select[name=doc]');
+        await page.selectOption('.modal select[name=doc]', await page.evaluate(() => [...document.querySelectorAll('.modal select[name=doc] option')].find(o => /RGPD/.test(o.textContent)).value));
+        await page.click('.modal footer button.primary'); await page.waitForSelector('.assinar-ecra .ass-tela');
+        // o ecrã tapa a aplicação toda: no canto de cima e no de baixo o que se vê é o ecrã de assinatura
+        assert.ok(await page.evaluate(() => [[5, 5], [innerWidth - 5, innerHeight - 5], [innerWidth / 2, 40]].every(([x, y]) => document.elementFromPoint(x, y).closest('.assinar-ecra'))), 'a aplicação não devia ficar à vista');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.assinar-ecra').scrollWidth <= innerWidth), `scroll horizontal a ${w} px`);
+        assert.match(await page.textContent('.assinar-nota'), /Não é uma assinatura eletrónica qualificada/);
+        await page.click('.assinar-acoes button.primary');
+        assert.match(await page.textContent('#as-erro'), /Falta a assinatura/);
+        const c = page.locator('.assinar-ecra .ass-tela'); await c.scrollIntoViewIfNeeded(); const b = await c.boundingBox();
+        await page.mouse.move(b.x + 20, b.y + b.height / 2); await page.mouse.down();
+        for (let i = 1; i <= 20; i++) await page.mouse.move(b.x + 20 + i * (b.width - 40) / 20, b.y + b.height / 2 + Math.sin(i / 2) * b.height / 4);
+        await page.mouse.up();
+        await page.click('.assinar-acoes button.primary'); await page.waitForSelector('.assinar-ecra h1:has-text("Assinado")', { timeout: 4000 });
+        await page.click('.assinar-acoes button.primary'); await page.waitForSelector('.assinar-ecra', { state: 'detached' }); await idle();
+        const d = await page.evaluate(async id => { const r = await GET('consentimentos?paciente_id=' + id), x = r.docs.find(y => y.tipo === 'rgpd' && y.estado === 'assinado'), v = x && await GET('consentimentos/' + x.id); return { rgpd: r.avisos.rgpd_falta, id: x && x.id, integro: v && v.integro, img: v && v.assinatura.length }; }, ficha);
+        assert.ok(d.id && d.integro === true && d.rgpd === false, `devia ficar assinado e o RGPD deixar de faltar: ${JSON.stringify(d)}`);
+        assert.ok(d.img > 500 && d.img < 280e3, `imagem da assinatura com ${d.img} caracteres`);
+        aceita409 = true;
+        const apagar = await page.evaluate(id => fetch('/api/consentimentos/' + id, { method: 'DELETE' }).then(r => r.status), d.id); aceita409 = false;
+        assert.equal(apagar, 409, 'um documento assinado não se apaga');
+        assert.equal(await page.locator('#pf-docs .alert:has-text("Sem consentimento RGPD")').count(), 0, 'o aviso do cabeçalho devia sair');
+        await page.locator('.docs-lista .docs-abrir').first().click(); await page.waitForSelector('.modal .doc-assinaturas img');
+        assert.equal(await page.locator('.modal footer button:has-text("Retirar"), .modal footer button:has-text("Eliminar"), .modal footer button:has-text("Editar")').count(), 0, 'assinado: sem editar nem apagar');
+        await fecharModais(); det.push(`${w} px: ${Math.round(d.img / 1024)} KB`);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 });
+      return det.join(' · ');
+    });
+    await check('Documentos: os modelos de fábrica estão assinalados «a rever pela clínica» e abrem com os campos e a estrutura da norma', async () => {
+      await fecharModais(); await nav('#/config/documentos'); await page.waitForSelector('#dm-cfg');
+      const n = await page.locator('#cf-body table tbody tr').count(), rever = await page.locator('#cf-body .dm-rever').count();
+      assert.ok(n >= 7 && rever >= 7, `${n} modelos, ${rever} assinalados`);
+      await page.locator('#cf-body table tbody tr', { hasText: 'implante' }).click(); await page.waitForSelector('.modal .dm-texto');
+      const t = await page.inputValue('.modal .dm-texto');
+      for (const parte of ['{paciente}', '{tratamento}', '# Riscos e complicações possíveis', '# Alternativas', '# Declaração do utente']) assert.ok(t.includes(parte), parte);
+      await fecharModais();
+      return `${n} modelos`;
     });
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });
