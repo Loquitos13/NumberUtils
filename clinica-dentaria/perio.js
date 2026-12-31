@@ -21,7 +21,7 @@ function indices(dados) {
 }
 
 function exame(id) {
-  const e = get('SELECT e.*, md.nome medico_nome FROM perio_exames e LEFT JOIN medicos md ON md.id=e.medico_id WHERE e.id=?', id);
+  const e = get('SELECT e.*, md.nome medico_nome, u.nome autor_nome FROM perio_exames e LEFT JOIN medicos md ON md.id=e.medico_id LEFT JOIN users u ON u.id=e.criado_por WHERE e.id=?', id);
   if (!e) throw erro(404, 'Exame não encontrado');
   e.dados = JSON.parse(e.dados);
   e.indices = indices(e.dados);
@@ -72,7 +72,7 @@ function guardar(pid, id, body, user) {
     run('UPDATE perio_exames SET data=?, medico_id=?, dados=?, notas=? WHERE id=?', o.data, o.medico_id, o.dados, o.notas, id);
     D.log(user.id, 'editar periodontograma', `id=${id}`);
   } else {
-    id = Number(run('INSERT INTO perio_exames (paciente_id, data, medico_id, dados, notas) VALUES (?,?,?,?,?)', pid, o.data, o.medico_id, o.dados, o.notas).lastInsertRowid);
+    id = Number(run('INSERT INTO perio_exames (paciente_id, data, medico_id, dados, notas, criado_por) VALUES (?,?,?,?,?,?)', pid, o.data, o.medico_id, o.dados, o.notas, user.id).lastInsertRowid);
     D.log(user.id, 'criar periodontograma', `id=${id} paciente=${pid}`);
   }
   return exame(id);

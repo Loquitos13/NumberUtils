@@ -77,7 +77,7 @@ async function odontograma(el, p, opts = {}) {
   // partes do painel que dependem da seleção (redesenhadas sem voltar ao servidor)
   const selHtml = () => { const s = selList();
     return `<div class="od-target">${s.length ? `<span class="muted">Dente${s.length > 1 ? 's' : ''}</span> <b class="num">${s.join(', ')}</b>` : '<span class="muted">Nenhum dente selecionado: o tratamento fica para a boca toda.</span><br><span class="small muted">Clique nos dentes para os selecionar; pode escolher vários.</span>'}</div>
-      ${s.length ? `<div class="faces" role="group" aria-label="Faces">${Object.entries(FACES).map(([k, l]) => `<button type="button" class="face ${st.faces.has(k) ? 'on' : ''}" data-face="${k}" title="${l}" aria-pressed="${st.faces.has(k)}">${k}</button>`).join('')}<span class="small muted">faces</span></div>` : ''}`; };
+      ${s.length ? `<div class="faces" role="group" aria-label="Faces">${Object.entries(FACES).map(([k, l]) => `<button type="button" class="face ${st.faces.has(k) ? 'on' : ''}" data-face="${k}" title="${l}" aria-pressed="${st.faces.has(k)}">${k}</button>`).join('')}<span class="small muted">faces</span></div>` : ''}${s.length === 1 ? `<button type="button" class="ghost sm" id="od-imgs">Imagens deste dente</button>` : ''}`; };
   const histHtml = () => { const s = selList(); if (!s.length) return '';
     const seen = new Set(); const hist = s.flatMap(n => S(n).items).filter(i => { const k = i.kind + i.id; if (seen.has(k)) return false; seen.add(k); return true; });
     return `<h3 style="margin:14px 0 4px">Histórico</h3>${hist.length ? `<ul class="od-hist">${hist.map(i => i.kind === 'c'
@@ -112,18 +112,21 @@ async function odontograma(el, p, opts = {}) {
     </section></div>`;
 
   const redraw = async () => { await odontograma(el, p, opts); opts.onChange && opts.onChange(); };
+  clinicoPendentes(el, p, m, trat, redraw);
   $('#od-dec', el).onchange = e => { st.dec = e.target.checked; odontograma(el, p, opts); };
   $$('[data-filtro]', el).forEach(b => b.onclick = () => { st.filtro = b.dataset.filtro; odontograma(el, p, opts); });
   $$('[data-pago]', el).forEach(b => b.onclick = () => { st.pago = Number(b.dataset.pago) || null;
     $$('[data-pago]', el).forEach(x => { const on = (Number(x.dataset.pago) || null) === st.pago; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); });
   const bindSel = () => {
     chequeMarcasLigar($('#od-histbox', el), trat, chqs, () => st.pago, redraw);
+    if ($('#od-imgs', el)) $('#od-imgs', el).onclick = () => imagensDoDente(p, selList()[0]);
     $$('[data-face]', el).forEach(b => b.onclick = () => { const f = b.dataset.face; st.faces.has(f) ? st.faces.delete(f) : st.faces.add(f); b.classList.toggle('on'); b.setAttribute('aria-pressed', st.faces.has(f)); });
     $$('[data-dc]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar esta condição do dente?', 'Eliminar', true)) { await act(() => DEL('t/dentes_condicoes/' + b.dataset.dc)); redraw(); } });
     $$('[data-dt]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar este tratamento?', 'Eliminar', true)) { await act(() => DEL('t/tratamentos/' + b.dataset.dt)); redraw(); } });
     $$('[data-ag]', el).forEach(b => b.onclick = () => agendarTratamentos([trat.find(t => t.id === Number(b.dataset.ag))], p, redraw));
     $$('[data-done]', el).forEach(b => b.onclick = () => semDuplo(st, b, async () => {
       await act(() => PUT('t/tratamentos/' + b.dataset.done, { estado: 'realizado', data: isoDate(), ...(m ? { marcacao_id: m.id, medico_id: m.medico_id } : {}) }), 'Marcado como feito');
+      clinicoRegistar(el, [b.dataset.done], byId(lk.servicos, byId(trat, b.dataset.done)?.servico_id));
       await redraw(); opts.onFeito && opts.onFeito();
     }));
   };
@@ -177,6 +180,7 @@ async function odontograma(el, p, opts = {}) {
     });
     if (recusa) toast(`O ato ficou registado, mas não foi para o cheque: ${recusa}`, true);
     else toast(`${sv.nome}: ${estado === 'planeado' ? 'necessário (fica no plano do paciente)' : 'feito'}${s.length ? ' (' + s.join(', ') + ')' : ''}${chq ? ` · pelo cheque n.º ${chq.numero}` : ''}`);
+    if (estado === 'realizado') clinicoRegistar(el, ids, sv);
     st.faces.clear(); await redraw();
     if (estado === 'realizado' && opts.onFeito) opts.onFeito();
   });
@@ -287,6 +291,7 @@ route('consulta', async (view, [id]) => {
     chequeMarcasLigar($('#cs-resumo'), trat, chqs, () => $('#cs-odonto')._od?.pago, refrescar);
     $$('[data-fazer]', view).forEach(b => b.onclick = () => semDuplo(ocup, b, async () => {
       await act(() => PUT('t/tratamentos/' + b.dataset.fazer, { estado: 'realizado', data: isoDate(), marcacao_id: m.id, medico_id: m.medico_id }), 'Marcado como feito');
+      clinicoRegistar($('#cs-odonto'), [b.dataset.fazer], byId(L().servicos, byId(trat, b.dataset.fazer)?.servico_id));
       await refrescar(); avancar(emCons);
     }));
     $$('[data-agc]', view).forEach(b => b.onclick = () => agendarTratamentos([plano.find(t => t.id === Number(b.dataset.agc))], p, refrescar));
@@ -298,10 +303,11 @@ route('consulta', async (view, [id]) => {
     const ns = (await GET(`pacientes/${p.id}/notas`)).filter(n => n.marcacao_id === m.id);
     $('#cs-notas').innerHTML = ns.map(n => `<div class="nota"><div class="muted small">${fmtDT(n.data)} · ${esc(n.medico_nome || n.user_nome || '')}</div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('');
   };
+  notaModeloLigar($('#cs-nota'));
   $('#cs-nota-add').onclick = e => semDuplo(ocup, e.currentTarget, async () => {
     const texto = $('#cs-nota').value.trim(); if (!texto) return toast('Escreva a nota', true);
     await act(() => POST('notas', { paciente_id: p.id, texto, medico_id: m.medico_id, marcacao_id: m.id }), 'Nota guardada');
-    $('#cs-nota').value = ''; App.dirty = false; await notas(); avancar(emCons);
+    $('#cs-nota').value = ''; $('#cs-nota')._nmLimpar?.(); App.dirty = false; await notas(); avancar(emCons);
   });
   const odOpts = { marcacao: m, onChange: resumo, onFeito: () => avancar(emCons) };
   await Promise.all([odontograma($('#cs-odonto'), p, odOpts), resumo(), notas()]);

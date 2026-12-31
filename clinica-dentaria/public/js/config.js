@@ -3,13 +3,13 @@
 const CFG_SECTIONS = [
   ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
   ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'], ['cheque', 'Cheque-dentista'],
-  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
+  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['clinico', 'Notas e dados clínicos'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
 ];
 // a navegação da configuração: cada grupo é um menu que abre as suas secções (20 separadores numa linha não cabiam)
 const CFG_GRUPOS = [
   ['Clínica', ['clinica', 'agenda', 'medicos', 'especialidades', 'gabinetes', 'utilizadores']],
   ['Faturação', ['fiscal', 'ivas', 'servicos', 'entidades', 'cheque']],
-  ['Consultas', ['estados', 'razoes', 'anamnese']],
+  ['Consultas', ['estados', 'razoes', 'anamnese', 'clinico']],
   ['Mensagens', ['mensagens', 'sms']],
   ['Fornecedores', ['laboratorios', 'armazens']],
   ['Sistema', ['painel', 'registos', 'importar', 'backup']],
@@ -116,6 +116,7 @@ route('config', async (view, [sec = 'clinica']) => {
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
   if (sec === 'cheque') return chequeConfig(body, admin);
+  if (sec === 'clinico') return clinicoConfig(body, admin);
   if (sec === 'fiscal') { if (admin) return fiscalSection(body); body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
   const c = L().config;
   const saveCfg = async (form) => { await act(() => PUT('config', readForm(form)), 'Configuração guardada'); await refreshLookups(); render(); };

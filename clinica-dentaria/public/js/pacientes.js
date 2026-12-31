@@ -94,10 +94,10 @@ function escolherFoto(pid) {
 
 // ---------- ficha do paciente ----------
 const FICHA_TABS = [['resumo', 'Resumo'], ['odontograma', 'Odontograma'], ['perio', 'Periodontograma'], ['tratamentos', 'Tratamentos'], ['anamnese', 'Anamnese'],
-  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos']];
+  ['notas', 'Notas clínicas'], ['marcacoes', 'Marcações'], ['orcamentos', 'Orçamentos'], ['cc', 'Conta corrente'], ['cheques', 'Cheque-dentista'], ['proteses', 'Próteses'], ['anexos', 'Ficheiros'], ['contactos', 'Contactos'], ['plano', 'Plano por fases'], ['imagens', 'Imagens']];
 
 // os separadores de todos os dias ficam à vista; os de uso raro vão para "Mais" (o que estiver aberto aparece no próprio botão)
-const FICHA_RAROS = ['perio', 'anamnese', 'proteses', 'anexos', 'contactos'];
+const FICHA_RAROS = ['perio', 'plano', 'imagens', 'anamnese', 'proteses', 'anexos', 'contactos'];
 function fichaTabs(id, tab, p) {
   if (!FICHA_TABS.some(([k]) => k === tab)) tab = 'resumo';
   const tabs = FICHA_TABS.filter(([k]) => (k !== 'contactos' || podeComercial()) && (k !== 'cheques' || tab === 'cheques' || p.cheques?.total || p.cheques?.elegivel));
@@ -149,7 +149,7 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
   if ($('#pf-medicos')) $('#pf-medicos').onclick = () => atribuirMedicos(p);
   const body = $('#pf-body');
   const fns = { resumo: tabResumo, odontograma: tabOdonto, perio: tabPerio, tratamentos: tabTratamentos, anamnese: tabAnamnese, notas: tabNotas,
-    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, documentos: tabDocumentos, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac };
+    marcacoes: tabMarcacoes, orcamentos: tabOrcamentosPac, documentos: tabDocumentos, cc: tabContaCorrente, cheques: tabCheques, proteses: tabProtesesPac, anexos: tabAnexos, contactos: tabContactosPac, plano: tabPlano, imagens: tabImagens };
   await (fns[tab] || tabResumo)(body, p);
 });
 
@@ -217,6 +217,7 @@ async function tabResumo(el, p) {
   if ($('#pf-prox')) $('#pf-prox').onclick = e => { e.preventDefault(); openMarcacao({ id: p.proxima.id }); };
   if ($('#pf-remarcar')) $('#pf-remarcar').onclick = () => remarcarNaGrelha(p.proxima);
   if ($('#pf-marcar')) $('#pf-marcar').onclick = () => novaMarcacao();
+  fichaImplantes(el, p);
 }
 
 // ---------- anamnese ----------
@@ -244,6 +245,7 @@ async function tabNotas(el, p) {
     <div class="row end" style="margin-top:8px">${fld('Médico', sel('nt-med', opts(ativos(L().medicos), App.user.medico_id || p.medico_id, { empty: '—' }), 'id="nt-med"'))}<button class="primary" id="nt-add" data-save>Guardar nota</button></div></div>
     <div class="card">${notas.map(n => `<div style="padding:10px 0;border-bottom:1px solid var(--line2)"><div class="row between"><span class="muted small">${fmtDT(n.data)} · ${esc(n.medico_nome || '')} ${n.user_nome ? '(registado por ' + esc(n.user_nome) + ')' : ''}</span>
       <button class="ghost sm icon" data-del="${n.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button></div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="empty">Sem notas clínicas</div>'}</div>`;
+  notaModeloLigar($('#nt-txt'));
   $('#nt-add').onclick = async e => {
     const b = e.currentTarget, texto = $('#nt-txt').value.trim(); if (!texto) return toast('Escreva a nota', true);
     if (b.disabled) return; b.disabled = true; // duplo clique / Ctrl+S não cria duas notas
@@ -306,7 +308,7 @@ async function tabTratamentos(el, p) {
       { h: 'Tratamento', cls: 'f-quem', f: t => esc(t.descricao) }, { h: 'Médico', cls: 'nowrap f-meta', f: t => esc(t.medico_nome) },
       { h: 'Estado', cls: 'nowrap f-est', f: t => t.documento_id ? `<a href="#" data-doc="${t.documento_id}" class="plain">${estadoChip(t)}</a>` : estadoChip(t) },
       { h: 'Valor', cls: 'right nowrap f-val', f: t => eur(liqTrat(t)) + (t.desconto_pct ? ` <span class="muted small">-${num(t.desconto_pct)}%</span>` : '') + convPartes(t) },
-      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
+      { h: '', cls: 'right nowrap f-fim', f: t => `<button class="ghost sm icon" data-ed="${t.id}" aria-label="Editar" title="Editar"><i data-ic="edit"></i></button>${clinBotao(t)}${t.documento_id || (t.estado === 'realizado' && App.user.perfil !== 'admin') ? '' : `<button class="ghost sm icon" data-del="${t.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button>`}` },
     ], { empty: st.filtro === 'todos' ? 'Sem tratamentos registados' : 'Nenhum tratamento neste estado', rowCls: t => 'row-' + t._e })}</div>
     <div class="row" style="margin-top:8px">
       <button class="sm ghost" id="tr-all">${todosSel() ? 'Desmarcar todos' : 'Selecionar todos'}</button>
@@ -337,7 +339,7 @@ async function tabTratamentos(el, p) {
     const all = todosSel(); vis.forEach(t => all ? st.sel.delete(t.id) : st.sel.add(t.id));
     $$('[data-sel]', el).forEach(c => { c.checked = st.sel.has(Number(c.dataset.sel)); }); sync();
   };
-  $('#tr-new', el).onclick = () => editTratamento(null, p, redo);
+  $('#tr-new', el).onclick = () => editTratamento(null, p, redo); clinLigar(el, trat, p, redo);
   $$('[data-ed]', el).forEach(b => b.onclick = () => editTratamento(byId(trat, b.dataset.ed), p, redo));
   $$('[data-del]', el).forEach(b => b.onclick = async () => { if (await confirmDlg('Eliminar este tratamento?', 'Eliminar', true)) { await act(() => DEL('t/tratamentos/' + b.dataset.del)); redo(); } });
   $$('[data-doc]', el).forEach(a => a.onclick = e => { e.preventDefault(); verDocumento(Number(a.dataset.doc)); });

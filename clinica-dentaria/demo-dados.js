@@ -457,6 +457,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
   ], false);
 
   require('./demo-entidades')({ run, all, inserir, data, rececao }); // convenções, autorizações, qualidade e encomendas (frente ENTIDADES)
+  require('./demo-clinico')({ run, all }); // registo clínico: implantes com lote, periodontogramas, imagens, alternativas
   // a faturação de demonstração fica por fazer: demo-faturacao.js emite-a pelo núcleo fiscal depois de db.js carregar (só com esta marca)
   run("INSERT INTO config VALUES ('demo_faturacao', 'pendente') ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor");
 };

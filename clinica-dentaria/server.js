@@ -22,6 +22,7 @@ const IMP = require('./impressao');
 const CHEQUE = require('./cheque').ligar({ linhaFiscal, docComLinhas, soMeus, exigirPaciente }); // cheque-dentista (docs/cheque-dentista.md)
 const COBRANCA = require('./cobranca').ligar({ linhaFiscal, docComLinhas, feriadosAno, soMeus }); // cobrança da consulta (spec §7)
 const CONV = require('./convencoes'), QUALIDADE = require('./qualidade'), ENCOMENDAS = require('./encomendas'); // frente ENTIDADES: convenções e autorizações, registos de qualidade, encomendas
+const CLINICO = require('./clinico').ligar({ exigirPaciente, restrito: u => restrito(u), calcLinha: l => calcLinha(l) }); // registo clínico: modelos de nota, dados por especialidade, plano com fases e alternativas, imagens
 const COMERCIAL = require('./comercial').ligar({ enviarMensagens: (b, u, base) => COM.enviarA({ modelo_id: b.modelo_id, canais: b.canais, paciente_ids: b.paciente_ids, contactos: b.contactos, enviar: b.enviar, origem: b.origem || 'manual', user: u, base }) }); // módulo Comercial (CRM): funil, seguimento, campanhas
 const { all, get, run, tx, validarNif } = D;
 
@@ -751,6 +752,7 @@ function aceitarOrcamento(id, user) {
       for (let i = 0; i < n; i++) insert('tratamentos', { paciente_id: o.paciente_id, medico_id: o.medico_id, servico_id: l.servico_id, descricao: l.descricao,
         dente: l.dente, estado: 'planeado', preco: l.preco, desconto_pct: l.desconto_pct, iva: l.iva, orcamento_id: id });
     }
+    CLINICO.orcamentoAceite(id, o.paciente_id, user); // orçamento feito a partir de uma alternativa do plano: aceitá-lo aceita-a
   });
   D.log(user.id, 'aceitar orçamento', o.numero);
   return orcamentoCompleto(id);
@@ -1369,6 +1371,7 @@ async function api(req, res, url) {
         }
         break;
       }
+      if (id && CLINICO.SUB.includes(r2_)) return CLINICO.doPaciente(m, id, parts, q, body, user); // plano (fases e alternativas), implantes e imagens da ficha
       if (id && r2_ === 'perio') { if (!get('SELECT 1 FROM pacientes WHERE id=?', id)) throw new HttpError(404, 'Paciente não encontrado'); return PERIO.doPaciente(m, id, body, user); }
       if (m === 'GET' && !id) {
         const s = (q.get('q') || '').trim();
@@ -1417,7 +1420,7 @@ async function api(req, res, url) {
         o.numero orcamento_numero, o.estado orcamento_estado, mk.inicio marcacao_inicio FROM tratamentos t
         LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN documentos d ON d.id=t.documento_id LEFT JOIN orcamentos o ON o.id=t.orcamento_id LEFT JOIN marcacoes mk ON mk.id=t.marcacao_id
         LEFT JOIN cheques_dentista ch ON ch.id=t.cheque_id
-        WHERE t.paciente_id=? ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id);
+        WHERE t.paciente_id=? AND t.estado IN ('planeado','realizado') ORDER BY CASE t.estado WHEN 'planeado' THEN 0 ELSE 1 END, t.data DESC, t.id DESC`, id); // propostas e arquivados de alternativas: pacientes/:id/plano
       if (id && r2_ === 'notas') return all(`SELECT n.*, md.nome medico_nome, u.nome user_nome FROM notas_clinicas n LEFT JOIN medicos md ON md.id=n.medico_id
         LEFT JOIN users u ON u.id=n.user_id WHERE n.paciente_id=? ORDER BY n.data DESC, n.id DESC`, id);
       if (id && r2_ === 'anamnese-extra') {
@@ -1443,6 +1446,7 @@ async function api(req, res, url) {
       return get('SELECT * FROM anamnese WHERE paciente_id=?', id);
     }
     case 'perio': if (id) return PERIO.doExame(m, id, body, user); break;
+    case 'clinico': return CLINICO.api(m, parts, q, body, user, res);
     case 'notas': {
       if (m === 'POST') {
         if (!body.texto) throw new HttpError(400, 'Escreva a nota');

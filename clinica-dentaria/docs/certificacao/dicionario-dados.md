@@ -202,6 +202,8 @@ Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A de
 | `atalho` | integer |  | `0` | 1 = aparece nos atalhos do odontograma. |
 | `portal` | integer |  | `0` | 1 = o paciente pode marcar (ou pedir) este tratamento na Área do paciente; por omissão 0. |
 | `consent_modelo_id` | integer |  |  | Consentimento informado associado a este tipo de tratamento (→ consent_modelos.id): a ficha avisa quando o ato existe e o documento não está assinado. |
+| `categoria_clinica` | text |  |  | Dados da especialidade que o ato pede (endodontia, implante, restauracao, ortodontia); vazio = nenhum. |
+| `modelo_nota_id` | integer |  |  | Modelo de nota clínica proposto ao registar o ato (→ notas_modelos.id). |
 
 ### ivas
 
@@ -252,7 +254,7 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `descricao` | text |  |  | Designação do ato. |
 | `dente` | text |  |  | Dente ou dentes. |
 | `faces` | text |  |  | Faces do dente. |
-| `estado` | text |  | `'planeado'::text` | Estado clínico: planeado, feito… |
+| `estado` | text |  | `'planeado'::text` | Estado clínico: planeado, realizado; proposto (numa alternativa do plano por decidir) e arquivado (alternativa não escolhida). |
 | `data` | text |  |  | Data em que foi feito (data da prestação). |
 | `preco` | double precision |  | `0` | Preço sem IVA. |
 | `desconto_pct` | double precision |  | `0` | Desconto em percentagem. |
@@ -274,6 +276,9 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `conv_estado` | text |  |  | Controlo, marcado à mão, do valor a receber da entidade: 'por_faturar' (ou vazio), 'faturado', 'recebido'. Não emite documentos. |
 | `conv_estado_em` | text |  |  | Data e hora da última mudança de `conv_estado`. |
 | `conv_ref` | text |  |  | Referência livre desse controlo (n.º da fatura ou do lote no portal da entidade). |
+| `dados_clinicos` | text |  |  | Dados da especialidade pedidos pelo tipo de tratamento (JSON validado: endodontia, implante com lote e UDI, restauração, ortodontia); sem relevância fiscal. |
+| `fase` | integer |  |  | Fase do plano de tratamento (1, 2, …); vazio = sem fase. |
+| `alternativa` | text |  |  | Alternativa do plano a que o ato pertence (A, B, …); enquanto não é escolhida o estado é `proposto`, e os atos das outras ficam `arquivado`. |
 
 ### orcamentos
 
@@ -499,9 +504,10 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
+| `notas_modelos` | Modelos de nota clínica: texto com campos de escolha `[a\|b]` e campos livres `[…]`, que o médico preenche ao escrever a nota. Sem relevância fiscal. | id, nome, texto, ordem, ativo |
 | `pacientes_medicos` | Atribuição de pacientes a médicos (controlo de acesso do perfil médico). | paciente_id, medico_id, motivo, atribuido_por, atribuido_em, ordem |
 | `pedidos_recentes` | Documentos emitidos nos últimos segundos, para recusar o mesmo pedido repetido (duplo clique, reenvio); as entradas expiram em segundos. | chave, t, numero |
-| `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em |
+| `perio_exames` | Exames periodontais. | id, paciente_id, data, medico_id, dados, notas, criado_em, criado_por |
 | `portal_codigos` | Área do paciente: ligações de uso único para definir a palavra-passe (1 hora; 24 horas no convite da receção) e códigos de 6 dígitos para confirmar um e-mail ou telemóvel novo (10 minutos). Guarda o destino e só o resumo do token ou do código, as tentativas e se já foi usado; não vão na cópia de segurança. | id, destino, canal, finalidade, codigo_hash, paciente_id, sessao, tentativas, usado, t |
 | `portal_contas` | Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado. | paciente_id, pass_hash, pw_em, criado_em |
 | `portal_pacientes` | Área do paciente: por paciente, o último acesso e o seguro que o próprio indicou e a receção ainda não validou (entidade e n.º de beneficiário); a entidade da ficha só muda quando a receção valida. | paciente_id, acesso_em, entidade_id, beneficiario, seguro_em |

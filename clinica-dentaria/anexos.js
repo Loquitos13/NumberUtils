@@ -9,7 +9,13 @@ const PREFIXO = 'anexos/';
 // No modo remoto o alojamento (Vercel) corta os pedidos acima de ~4,5 MB antes de chegarem aqui: o limite baixa para 4 MB, com uma mensagem que o diz.
 const LIMITE = D.remoto ? 4 * 1024 * 1024 : 20 * 1024 * 1024;
 const MSG_LIMITE = D.remoto ? 'Ficheiro demasiado grande: neste alojamento o limite é 4 MB por ficheiro' : null; // local: a mensagem de sempre do servidor
-const CATEGORIAS = ['RX', 'Foto intraoral', 'Consentimento', 'Relatório', 'Outro'];
+// total por paciente (todos os ficheiros da ficha): a base de dados guarda o conteúdo, e uma ficha não deve ocupar mais do que isto
+const LIMITES = { ficheiro: LIMITE, total: D.remoto ? 150 * 1024 * 1024 : 500 * 1024 * 1024 };
+const CATEGORIAS = ['RX', 'RX panorâmica', 'Foto intraoral', 'Antes', 'Depois', 'Consentimento', 'Relatório', 'Outro'];
+// as categorias do separador Imagens (rótulo no ecrã); as outras são documentos
+const TIPOS_IMAGEM = [['RX', 'RX periapical'], ['RX panorâmica', 'RX panorâmica'], ['Foto intraoral', 'Fotografia intraoral'], ['Antes', 'Antes'], ['Depois', 'Depois'], ['Outro', 'Outro']];
+const usado = pid => Number(D.get('SELECT COALESCE(SUM(tamanho),0) n FROM anexos WHERE paciente_id=?', pid).n);
+const MB = n => `${Math.round(n / 1048576)} MB`;
 // o tipo vem dos primeiros bytes, nunca da extensão
 const TIPOS = [
   { mime: 'image/jpeg', ext: 'jpg', ok: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -21,7 +27,10 @@ const erro = (status, msg) => Object.assign(new Error(msg), { status });
 
 function validar(o) {
   if ('categoria' in o && !CATEGORIAS.includes(o.categoria)) throw erro(400, 'Categoria inválida');
-  if (o.dente != null && !/^[1-8][1-8]$/.test(String(o.dente))) throw erro(400, 'Dente inválido (numeração FDI)');
+  if (o.dente != null) { // um dente ou vários (uma panorâmica, um antes/depois de vários dentes): "16" ou "16,17"
+    o.dente = String(o.dente).split(/[,;\s]+/).filter(Boolean).join(',');
+    if (!/^[1-8][1-8](,[1-8][1-8]){0,15}$/.test(o.dente)) throw erro(400, 'Dente inválido (numeração FDI, ex.: 16 ou 16,17)');
+  }
   if (o.data != null && !/^\d{4}-\d{2}-\d{2}$/.test(String(o.data))) throw erro(400, 'Data inválida');
   if (o.descricao != null) o.descricao = String(o.descricao).slice(0, 500);
 }
@@ -33,6 +42,7 @@ async function carregar(pid, q, user, lerCorpo) {
   validar(o);
   let buf; try { buf = await lerCorpo(); } catch (e) { if (e.status === 413 && MSG_LIMITE) e.message = MSG_LIMITE; throw e; }
   if (!buf.length) throw erro(400, 'Ficheiro vazio');
+  if (usado(pid) + buf.length > LIMITES.total) throw erro(413, `Esta ficha já tem ${MB(usado(pid))} de ficheiros: o limite por paciente é ${MB(LIMITES.total)}. Elimine ficheiros que já não façam falta ou reduza a imagem.`);
   const tipo = TIPOS.find(t => t.ok(buf));
   if (!tipo) throw erro(415, 'Tipo de ficheiro não aceite (JPG, PNG, WebP ou PDF)');
   const ficheiro = `${pid}/${crypto.randomBytes(16).toString('hex')}.${tipo.ext}`;
@@ -70,7 +80,7 @@ function antesCrud(method, id, o, user) {
     if (user.perfil !== 'admin') throw erro(403, 'Apenas administradores podem eliminar ficheiros');
     const a = D.get('SELECT * FROM anexos WHERE id=?', id);
     if (!a) throw erro(404, 'Não encontrado');
-    D.tx(() => { D.run('DELETE FROM anexos WHERE id=?', id); D.apagarFicheiro(PREFIXO + a.ficheiro); });
+    D.tx(() => { D.run('DELETE FROM anexos WHERE id=?', id); D.apagarFicheiro(PREFIXO + a.ficheiro); D.apagarFicheiro('miniaturas/' + a.ficheiro); });
     D.log(user.id, 'eliminar anexos', `id=${id}`);
     return { ok: true };
   }
@@ -96,4 +106,4 @@ function migrarDoDisco() {
 }
 migrarDoDisco();
 
-module.exports = { carregar, servir, antesCrud, migrarDoDisco, CATEGORIAS, LIMITE };
+module.exports = { carregar, servir, antesCrud, migrarDoDisco, CATEGORIAS, LIMITE, LIMITES, TIPOS_IMAGEM, usado };
