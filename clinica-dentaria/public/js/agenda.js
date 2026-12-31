@@ -39,6 +39,7 @@ route('agenda', async (view, params) => {
       <div class="card" id="ag-filter"></div>
       <div class="card"><div class="row between"><h2 style="margin:0">Lista de espera</h2><span class="badge warn n" id="ag-esp-n">…</span></div>
         <div class="row" style="margin-top:8px"><button class="sm" id="ag-esp">Ver lista</button><button class="sm" id="ag-esp-add">Adicionar</button></div></div>
+      <div class="card" id="ag-cores"></div>
       <div class="card"><details><summary>Legenda dos estados</summary><div class="legend" style="margin-top:8px">${ativos(L().estados).map(e => `<span><span class="dot" style="background:${esc(e.cor)}"></span>${esc(e.nome)}</span>`).join('')}</div></details></div>
     </div>
     <div class="agenda-main">
@@ -87,7 +88,7 @@ route('agenda', async (view, params) => {
     $('select', f).onchange = e => { AG.medicoSemana = Number(e.target.value); drawAgenda(); };
   } else if (AG.mode !== 'gabinetes') {
     f.innerHTML = `<label class="f">Médicos</label>` + meds.map(m => `<label class="check" style="display:flex;margin:4px 0">
-      <input type="checkbox" value="${m.id}" ${AG.medicos.has(m.id) ? 'checked' : ''}><span class="dot" style="background:${esc(m.cor)}"></span>${esc(m.nome)}</label>`).join('') +
+      <input type="checkbox" value="${m.id}" ${AG.medicos.has(m.id) ? 'checked' : ''}>${esc(m.nome)}</label>`).join('') +
       `<div class="row" style="margin-top:6px"><button class="sm" data-all>Todos</button><button class="sm" data-none>Nenhum</button></div>`;
     $$('input', f).forEach(c => c.onchange = () => { c.checked ? AG.medicos.add(Number(c.value)) : AG.medicos.delete(Number(c.value)); drawAgenda(); });
     $('[data-all]', f).onclick = () => { AG.medicos = new Set(meds.map(m => m.id)); render(); };
@@ -125,6 +126,16 @@ async function drawMiniCal() {
 
 function weekStart(iso) { const d = new Date(iso + 'T12:00:00'); return addDays(iso, -((d.getDay() + 6) % 7)); }
 
+// legenda: só as cores das marcações que estão à vista
+function legendaCores(marc) {
+  const el = $('#ag-cores'); if (!el) return;
+  const m = new Map(marc.map(x => { const t = corTratamento(x.servico_id); return [t.nome, t]; }));
+  const l = [...m.values()].sort((a, b) => !a.cor - !b.cor || a.nome.localeCompare(b.nome, 'pt'));
+  el.hidden = !l.length;
+  el.innerHTML = `<h2>Cores dos tratamentos</h2><div class="legend cores">${l.map(t => `<span><span class="dot" style="background:${esc(t.cor || 'var(--graphite)')}"></span>${esc(t.nome)}</span>`).join('')}</div>
+    ${App.user.perfil === 'admin' ? '<a class="lnk small" href="#/config/especialidades">Alterar cores</a>' : ''}`;
+}
+
 async function drawAgenda() {
   const body = $('#ag-body'); if (!body) return;
   drawMiniCal();
@@ -154,7 +165,7 @@ async function drawAgenda() {
     cols = ativos(L().gabinetes).map(g => ({ key: 'g' + g.id, title: g.nome, date: AG.date, gabinete_id: g.id, filter: m => m.gabinete_id === g.id }));
   } else {
     $('#ag-title').textContent = dataLonga(AG.date);
-    cols = meds.filter(m => AG.medicos.has(m.id)).map(m => ({ key: 'm' + m.id, title: m.nome, color: m.cor, date: AG.date, medico_id: m.id, filter: x => x.medico_id === m.id }));
+    cols = meds.filter(m => AG.medicos.has(m.id)).map(m => ({ key: 'm' + m.id, title: m.nome, date: AG.date, medico_id: m.id, filter: x => x.medico_id === m.id }));
   }
 
   await ultima('agenda', Promise.all([...new Set([de, ate].map(d => Number(d.slice(0, 4))))].map(loadFeriados)));
@@ -167,11 +178,12 @@ async function drawAgenda() {
 
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));
+    legendaCores(rows);
     body.innerHTML = `<div class="card fichas-sm">${table(rows, [
       { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>-${fmtTime(m.fim)}` },
       { h: 'Paciente', cls: 'f-quem', f: m => `<b>${esc(m.paciente_nome)}</b><div class="small muted num">n.º ${esc(m.paciente_numero)}${m.paciente_telemovel ? ' · ' + esc(m.paciente_telemovel) : ''}</div>` },
-      { h: 'Médico', cls: 'f-sub', f: m => `<span class="ag-med"><span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}</span>${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
-      { h: 'Serviço', cls: 'f-sub', f: m => esc(m.servico_nome) },
+      { h: 'Médico', cls: 'f-sub', f: m => `${esc(m.medico_nome)}${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
+      { h: 'Serviço', cls: 'f-sub', f: m => { const { cor } = corTratamento(m.servico_id); return cor ? `<span class="com-cor"><span class="dot" style="background:${esc(cor)}"></span>${esc(m.servico_nome)}</span>` : esc(m.servico_nome); } },
       { h: 'Estado', cls: 'f-est', f: estadoBadge },
       { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) },
     ], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: 'Sem marcações neste dia.', caption: 'Marcações do dia' })}</div>
@@ -180,6 +192,7 @@ async function drawAgenda() {
     bindEstadoRapido(body);
     return;
   }
+  legendaCores(marc.filter(m => cols.some(c => c.filter(m))));
   if (!cols.length) { body.innerHTML = '<div class="empty card">Selecione pelo menos um médico.</div>'; return; }
 
   const nSlots = Math.ceil((t1 - t0) / step);
@@ -200,7 +213,7 @@ async function drawAgenda() {
   const rm = AG.remarcar;
   let h = (rm ? `<div class="alert info row between" role="status" style="margin-bottom:8px"><span>A remarcar <b>${esc(rm.paciente_nome)}</b> (${fmtDT(rm.inicio)}). Clique numa hora livre, ou escolha-a com as setas e Enter. Esc cancela.</span><button class="sm" data-rm-x>Cancelar remarcação</button></div>` : '') +
     `<div class="cal" style="grid-template-columns:56px ${cols.map(c => `minmax(${Math.max(AG.mode === 'semana' ? 110 : 150, c.nLanes * 110)}px,1fr)`).join(' ')}">
-    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh${c.date === isoDate() && AG.mode === 'semana' ? ' hoje' : ''}" title="${esc(c.hol ? `${c.title}, feriado: ${c.hol}` : c.title)}"${c.color ? ` style="--md:${esc(c.color)}"` : ''}>${esc(t)}</div>`; }).join('')}
+    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh${c.date === isoDate() && AG.mode === 'semana' ? ' hoje' : ''}" title="${esc(c.hol ? `${c.title}, feriado: ${c.hol}` : c.title)}">${esc(t)}</div>`; }).join('')}
     <div class="times" style="height:${H}px">`;
   for (let i = 0; i < nSlots; i++) {
     const t = t0 + i * step;
@@ -232,7 +245,7 @@ async function drawAgenda() {
       const sub = AG.mode === 'gabinetes' ? e.medico_nome : (e.servico_nome || '');
       const estreito = nL >= 3; // faixa estreita: o nome vai primeiro, a hora passa para a 2.ª linha
       h += `<div class="ev ${inact ? 'inact' : ''}${hh < 30 ? ' curta' : ''}${e.nao_atribuido ? ' alheia' : ''}" data-id="${e.id}" data-s="${s}" data-f="${f}" tabindex="-1" role="button" aria-label="${esc(`${estreito ? `${e.paciente_nome}, ${fmtTime(e.inicio)}` : `${fmtTime(e.inicio)} ${e.paciente_nome}`}, ${[e.estado_nome, !inact && respostaTxt(e), portalTxt(e), cobrancaTxt(e), sub, e.notas && 'notas', e.primeira && '1.ª consulta'].filter(Boolean).join(', ')}, até ${fmtTime(e.fim)}`)}"
-        style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};--md:${esc(e.medico_cor || e.estado_cor)};${rm ? 'pointer-events:none;opacity:.55;' : ''}"
+        style="top:${top}px;height:${hh}px;left:calc(${e._lane * w}% + 3px);width:calc(${w}% - 6px);right:auto;--st:${esc(e.estado_cor)};${corTratamento(e.servico_id).cor ? `--md:${esc(corTratamento(e.servico_id).cor)};` : ''}${rm ? 'pointer-events:none;opacity:.55;' : ''}"
         title="${esc(`${fmtTime(e.inicio)}-${fmtTime(e.fim)} ${e.paciente_nome}\n${e.servico_nome || ''}\n${e.estado_nome}${!inact && respostaTxt(e) ? ' · ' + respostaTxt(e) + (e.desmarcar_motivo ? ': ' + e.desmarcar_motivo : '') : ''}${cobrancaTxt(e) ? ' · ' + cobrancaTxt(e) : ''}${e.notas ? '\n' + e.notas : ''}`)}">
         <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${rcEv(e)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
     }

@@ -158,14 +158,14 @@ const medicosDoPaciente = pid => all(`SELECT pm.medico_id, md.nome, pm.motivo, p
 // ---------- CRUD genérico ----------
 // writable: colunas editáveis; admin: escrita apenas para administradores
 const TABLES = {
-  especialidades: { cols: ['nome', 'abreviatura', 'ativo'], admin: true, order: 'nome' },
+  especialidades: { cols: ['nome', 'abreviatura', 'cor', 'ativo'], admin: true, order: 'nome' },
   medicos: { cols: ['nome', 'abreviatura', 'especialidade_id', 'cedula', 'nif', 'email', 'telefone', 'cor', 'comissao_pct', 'ativo'], admin: true, order: 'nome' },
   gabinetes: { cols: ['nome', 'ativo'], admin: true, order: 'nome' },
   estados: { cols: ['nome', 'cor', 'categoria', 'ordem', 'ativo'], admin: true, order: 'ordem, id' },
   razoes_visita: { cols: ['abreviatura', 'descricao', 'ativo'], admin: true, order: 'abreviatura' },
   feriados: { cols: ['nome', 'data', 'fixo', 'ativo'], admin: true, order: 'data' },
   entidades: { cols: ['nome', 'nif', 'desconto_pct', 'comparticipacao_pct', 'morada', 'cod_postal', 'localidade', 'ativo', 'tipo', 'telefone', 'email', 'observacoes'], admin: true, order: 'nome' },
-  servicos: { cols: ['codigo', 'nome', 'especialidade_id', 'preco', 'iva', 'iva_id', 'simbolo', 'atalho', 'duracao_min', 'por_dente', 'ativo'], admin: true, order: 'codigo, nome' },
+  servicos: { cols: ['codigo', 'nome', 'especialidade_id', 'preco', 'iva', 'iva_id', 'simbolo', 'atalho', 'duracao_min', 'por_dente', 'cor', 'ativo'], admin: true, order: 'codigo, nome' },
   laboratorios: { cols: ['nome', 'contacto', 'telefone', 'email', 'ativo'], admin: false, order: 'nome' },
   armazens: { cols: ['nome', 'ativo'], admin: true, order: 'id' },
   produtos: { cols: ['codigo', 'nome', 'familia', 'unidade', 'stock_min', 'stock_ideal', 'preco_custo', 'fornecedor', 'ativo'], admin: false, order: 'nome' },
@@ -272,6 +272,7 @@ function crud(method, table, id, query, body, user) {
     if ((atual && !meu(atual.medico_id)) || (method !== 'DELETE' && 'medico_id' in body && !meu(body.medico_id)))
       throw new HttpError(403, 'O perfil de médico só gere as suas próprias ausências: peça à receção ou a um administrador.');
   }
+  if ((table === 'servicos' || table === 'especialidades') && body?.cor && !/^#[0-9a-f]{6}$/i.test(body.cor)) throw new HttpError(400, 'Cor inválida: use o formato #rrggbb');
   if (table === 'anexos') { const r = ANX.antesCrud(method, id, body, user); if (r) return r; } // normaliza o body antes do pick
   // comparticipação de 100 % daria ao paciente uma fatura de total 0, que o núcleo fiscal só aceita em ofertas e abates de adiantamento
   if (table === 'entidades' && body.comparticipacao_pct != null && body.comparticipacao_pct !== '' && !(Number(body.comparticipacao_pct) >= 0 && Number(body.comparticipacao_pct) < 100)) {
@@ -810,7 +811,7 @@ function estatisticas(q, user) {
   const ambito = ambitoDe(user), medico = ambito === 'medico', clinica = ambito === 'clinica';
   const pm = medico ? [user.medico_id ?? -1] : [], so = col => medico ? ` AND ${col}=?` : ''; // o médico sem medico_id não vê nada
   const porEstado = all(`SELECT e.nome, e.cor, COUNT(*) n FROM marcacoes m JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ?${so('m.medico_id')} GROUP BY e.id ORDER BY e.ordem`, de, ateFim, ...pm);
-  const porMedico = all(`SELECT md.nome, md.cor, COUNT(*) n,
+  const porMedico = all(`SELECT md.nome, COUNT(*) n,
     SUM(CASE WHEN e.categoria='REALIZADAS' THEN 1 ELSE 0 END) realizadas, SUM(CASE WHEN e.categoria='FALTAS' THEN 1 ELSE 0 END) faltas
     FROM marcacoes m JOIN medicos md ON md.id=m.medico_id LEFT JOIN estados e ON e.id=m.estado_id WHERE m.inicio BETWEEN ? AND ?${so('m.medico_id')} GROUP BY md.id ORDER BY n DESC`, de, ateFim, ...pm);
   const fatMedico = ambito === 'atividade' ? [] : all(`SELECT COALESCE(md.nome,'(sem médico)') nome, md.cor, md.comissao_pct, ROUND(SUM(c.valor),2) total

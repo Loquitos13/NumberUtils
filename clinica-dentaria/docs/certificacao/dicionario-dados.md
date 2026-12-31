@@ -204,6 +204,7 @@ Tabela de tratamentos e preços: é a tabela de artigos (Product) do SAF-T. A de
 | `consent_modelo_id` | integer |  |  | Consentimento informado associado a este tipo de tratamento (→ consent_modelos.id): a ficha avisa quando o ato existe e o documento não está assinado. |
 | `categoria_clinica` | text |  |  | Dados da especialidade que o ato pede (endodontia, implante, restauracao, ortodontia); vazio = nenhum. |
 | `modelo_nota_id` | integer |  |  | Modelo de nota clínica proposto ao registar o ato (→ notas_modelos.id). |
+| `cor` | text |  |  | Cor própria na agenda (#rrggbb); vazia = a da especialidade. |
 
 ### ivas
 
@@ -498,7 +499,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `envios_automaticos` | Mensagens automáticas já decididas (falta, aniversário, revisão, pós-consulta): a chave única impede o envio a dobrar. | id, tipo, paciente_id, marcacao_id, ref, enviado_em |
 | `equipamento_registos` | Registos de qualidade: manutenções, calibrações e testes de cada equipamento, com a data da próxima. Não se apagam: anulam-se com motivo. | id, equipamento_id, tipo, data, descricao, resultado, executante, proxima, user_id, criado_em, anulado_em, anulado_por, anulado_motivo |
 | `equipamentos` | Registos de qualidade: equipamentos da clínica (autoclave, radiologia, compressor…), com a data e a validade do registo da prática de radiologia nos de RX. | id, nome, tipo, marca, modelo, n_serie, local, rx_registo_data, rx_registo_validade, observacoes, ativo, criado_em |
-| `especialidades` | Especialidades clínicas. | id, nome, ativo, abreviatura |
+| `especialidades` | Especialidades clínicas (com a cor que os seus tratamentos têm na agenda). | id, nome, ativo, abreviatura, cor |
 | `estados` | Estados das consultas e cores. | id, nome, cor, categoria, ordem, ativo |
 | `esterilizacao_ciclos` | Registos de qualidade: ciclos de esterilização (autoclave, n.º do ciclo, tipo, indicadores físico, químico e biológico, resultado, operador). Não se apagam: anulam-se com motivo. | id, data, equipamento_id, numero_ciclo, tipo, ind_fisico, ind_quimico, ind_biologico, resultado, operador, observacoes, user_id, criado_em, anulado_em, anulado_por, anulado_motivo |
 | `feriados` | Feriados. | id, nome, data, fixo, ativo |
@@ -509,7 +510,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `laboratorios` | Laboratórios de prótese. | id, nome, contacto, telefone, email, ativo |
 | `lista_espera` | Lista de espera. | id, paciente_id, medico_id, servico_id, preferencia, notas, estado, criado_em |
 | `marcacoes` | Consultas marcadas na agenda. | id, paciente_id, medico_id, gabinete_id, servico_id, inicio, fim, estado_id, notas, primeira, criado_por, criado_em, remarcacoes, alterado_por, alterado_em, lembrete_em, aviso_em, confirmada_em, desmarcar_em, desmarcar_motivo, sem_cobranca, fecho_clinico, portal, chegou_em, gabinete_em, saida_em, concluida_em, saida_dispensas |
-| `medicos` | Médicos (cor na agenda, comissão). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
+| `medicos` | Médicos (comissão; a coluna `cor` deixou de se usar). | id, nome, abreviatura, especialidade_id, cedula, nif, email, telefone, cor, comissao_pct, ativo |
 | `movimentos_stock` | Entradas, saídas e ajustes de stock. | id, produto_id, armazem_id, tipo, qtd, lote, validade, data, motivo, user_id |
 | `notas_clinicas` | Notas clínicas. | id, paciente_id, medico_id, user_id, data, texto, marcacao_id |
 | `notas_modelos` | Modelos de nota clínica: texto com campos de escolha `[a\|b]` e campos livres `[…]`, que o médico preenche ao escrever a nota. Sem relevância fiscal. | id, nome, texto, ordem, ativo |

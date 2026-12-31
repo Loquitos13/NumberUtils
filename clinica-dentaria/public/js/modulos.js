@@ -30,7 +30,7 @@ route('inicio', async (view) => {
         <div class="fichas-sm" id="in-hoje">${table(meus, [
           { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>` },
           { h: 'Paciente', cls: 'f-quem', f: m => `${m.nao_atribuido ? esc(m.paciente_nome) : `<a href="#/paciente/${m.paciente_id}">${esc(m.paciente_nome)}</a>`}${m.servico_nome ? `<div class="small muted">${esc(m.servico_nome)}</div>` : ''}` },
-          ...(medico ? [] : [{ h: 'Médico', cls: 'f-sub', f: m => `<span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}` }]),
+          ...(medico ? [] : [{ h: 'Médico', cls: 'f-sub', f: m => esc(m.medico_nome) }]),
           { h: 'Estado', cls: 'f-est', f: estadoBadge },
           { h: '', cls: 'right f-acoes', f: m => estadoRapido(m) }], { onClick: abrirMarcacao, rowCls: m => m.nao_atribuido ? 'alheia' : '', empty: medico ? 'Hoje não tem consultas marcadas.' : 'Hoje não há consultas marcadas.', caption: 'Consultas de hoje' })}</div>
         ${meus.length ? '' : '<div class="row"><button data-acao="nova-marcacao">Nova marcação</button></div>'}</div>
@@ -226,7 +226,7 @@ route('estatisticas', async (view) => {
       <div class="fact"><div class="l">Novos pacientes</div><div class="v">${k.novos}</div>${k.emDivida != null ? `<div class="small muted">Dívida total: ${eur(k.emDivida)}</div>` : ''}</div></div>
       <div class="grid g2">
         <div class="card"><h2 style="font-size:.92rem">Marcações por estado</h2>${hbars(s.porEstado, { color: r => r.cor })}</div>
-        <div class="card"><h2 style="font-size:.92rem">Marcações por médico</h2>${table(s.porMedico, [{ h: 'Médico', f: r => `<span class="dot" style="background:${esc(r.cor)}"></span>${esc(r.nome)}` },
+        <div class="card"><h2 style="font-size:.92rem">Marcações por médico</h2>${table(s.porMedico, [{ h: 'Médico', f: r => esc(r.nome) },
           { h: 'Total', cls: 'right', f: r => r.n }, { h: 'Realizadas', cls: 'right', f: r => r.realizadas }, { h: 'Faltas', cls: 'right', f: r => r.faltas }], { empty: 'Sem dados' })}</div>
         ${k.faturado != null ? `<div class="card"><h2 style="font-size:.92rem" title="Valor dos atos faturados por cada médico (preço menos descontos comerciais), seja quem for que os pague: paciente, adiantamento ou entidade">${s.ambito === 'medico' ? 'Os meus atos faturados e comissão' : 'Atos faturados por médico e comissões'}</h2>${table(s.fatMedico, [{ h: 'Médico', f: r => esc(r.nome) }, { h: 'Valor dos atos', cls: 'right', f: r => eur(r.total) },
           { h: '%', cls: 'right', f: r => num(r.comissao_pct || 0) + '%' }, { h: 'Comissão', cls: 'right', f: r => eur(r.comissao) }], { empty: 'Sem faturação' })}</div>

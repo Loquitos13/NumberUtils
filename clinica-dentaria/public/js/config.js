@@ -19,12 +19,12 @@ const CFG_GRUPOS = [
 const CRUD_DEFS = {
   medicos: { table: 'medicos', title: 'Médico', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'abreviatura', h: 'Abrev.' },
     { k: 'especialidade_id', h: 'Especialidade', t: 'sel', list: () => L().especialidades, span: 2 }, { k: 'cedula', h: 'Cédula OMD' }, { k: 'nif', h: 'NIF' },
-    { k: 'telefone', h: 'Telefone' }, { k: 'email', h: 'E-mail', span: 2 }, { k: 'cor', h: 'Cor', t: 'color' }, { k: 'comissao_pct', h: 'Comissão %', t: 'num' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
+    { k: 'telefone', h: 'Telefone' }, { k: 'email', h: 'E-mail', span: 2 }, { k: 'comissao_pct', h: 'Comissão %', t: 'num' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   servicos: { table: 'servicos', title: 'Tratamento', cols: [{ k: 'codigo', h: 'Código' }, { k: 'nome', h: 'Nome', req: 1, span: 3 },
     { k: 'especialidade_id', h: 'Especialidade', t: 'sel', list: () => L().especialidades, span: 2 }, { k: 'preco', h: 'Preço €', t: 'num' }, { k: 'iva', h: 'IVA %', t: 'num' },
     { k: 'iva_id', h: 'IVA', t: 'sel', list: () => L().ivas, lab: ivaLabel }, { k: 'duracao_min', h: 'Duração (min)', t: 'num' },
-    { k: 'simbolo', h: 'Símbolo no odontograma', t: 'opt', opts: () => SIMBOLOS, span: 2 }, { k: 'atalho', h: 'Atalho no odontograma', t: 'bool' }, { k: 'por_dente', h: 'Por dente', t: 'bool' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
-  especialidades: { table: 'especialidades', title: 'Especialidade', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 2 }, { k: 'abreviatura', h: 'Abreviatura' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
+    { k: 'simbolo', h: 'Símbolo no odontograma', t: 'opt', opts: () => SIMBOLOS, span: 2 }, { k: 'atalho', h: 'Atalho no odontograma', t: 'bool' }, { k: 'por_dente', h: 'Por dente', t: 'bool' }, { k: 'cor', h: 'Cor na agenda', t: 'corh', span: 2 }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
+  especialidades: { table: 'especialidades', title: 'Especialidade', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 2 }, { k: 'abreviatura', h: 'Abreviatura' }, { k: 'cor', h: 'Cor na agenda', t: 'color', span: 2, help: 'Vale para os tratamentos desta especialidade que não tenham cor própria.' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   gabinetes: { table: 'gabinetes', title: 'Gabinete', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   estados: { table: 'estados', title: 'Estado', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 2 }, { k: 'cor', h: 'Cor', t: 'color' },
     { k: 'categoria', h: 'Categoria', t: 'opt', opts: [['OUTRAS', 'Outras (ativa)'], ['REALIZADAS', 'Realizada'], ['FALTAS', 'Falta'], ['INATIVAS', 'Inativa (desmarcada/cancelada)']] },
@@ -51,7 +51,8 @@ const CRUD_DEFS = {
 function cellView(c, r) {
   const v = r[c.k];
   if (c.t === 'bool') return v ? 'Sim' : '<span class="muted">-</span>';
-  if (c.t === 'color') return `<span class="dot" style="background:${esc(v)}"></span>`;
+  if (c.t === 'color') return v ? `<span class="dot" style="background:${esc(v)}"></span>` : '<span class="muted">-</span>';
+  if (c.t === 'corh') { const t = corTratamento(r.id); return `${t.cor ? `<span class="dot" style="background:${esc(t.cor)}"></span>` : ''}<span class="small muted">${v ? 'própria' : t.cor ? '' : '-'}</span>`; }
   if (c.t === 'sel') { const o = byId(c.list(), v); return esc(o ? (c.lab ? c.lab(o) : o.nome) : ''); }
   if (c.t === 'opt') { const os = typeof c.opts === 'function' ? c.opts() : c.opts; return esc(((os.find(o => o[0] === v) || [])[1] || v || '').split(': ')[0]); }
   if (c.k === 'preco') return eur(v);
@@ -61,6 +62,7 @@ function cellView(c, r) {
 function cellInput(c, v) {
   if (c.t === 'bool') return `<div style="padding-top:6px">${chk(c.k, v, c.h)}</div>`;
   if (c.t === 'color') return inp(c.k, v || '#2563eb', 'type="color"');
+  if (c.t === 'corh') return `<div class="row">${chk('cor_propria', v, 'Cor própria')}${inp(c.k, v || '#2563eb', `type="color" aria-label="Cor própria" data-corh ${v ? '' : 'hidden'}`)}</div><div class="muted small">Sem cor própria, usa a da especialidade.</div>`;
   if (c.t === 'num') return inp(c.k, v ?? 0, 'type="number" step="any"');
   if (c.t === 'sel') return sel(c.k, opts(c.list(), v, { empty: 'Por escolher', label: c.lab || 'nome' }));
   if (c.t === 'opt') return sel(c.k, optsArr(typeof c.opts === 'function' ? c.opts() : c.opts, v));
@@ -91,11 +93,13 @@ async function crudSection(body, def) {
         if (f.taxa === 0 && !f.isencao_cod) throw new Error('As taxas de 0% precisam de código e motivo de isenção');
         if (f.isencao_cod && !f.isencao_motivo) f.isencao_motivo = (L().isencoes.find(i => i[0] === f.isencao_cod) || [])[1];
       }
+      if ('cor_propria' in f) { if (!f.cor_propria) f.cor = null; delete f.cor_propria; }
       if (def.table === 'servicos' && f.iva_id) f.iva = byId(L().ivas, f.iva_id)?.taxa ?? 0;
       isNew ? await POST('t/' + def.table, f) : await PUT(`t/${def.table}/${r.id}`, f);
       toast('Guardado'); await refreshLookups(); render();
     } });
     modal({ title: (isNew ? 'Novo: ' : 'Editar: ') + def.title, body: `<form class="form-grid">${def.cols.map(c => fld(c.h, cellInput(c, r[c.k]) + (c.help ? `<div class="muted small">${esc(c.help)}</div>` : ''), c.span ? 's' + c.span : '')).join('')}</form>`, buttons });
+    const cp = $('.modal [name=cor_propria]'); if (cp) cp.onchange = () => { $('.modal [data-corh]').hidden = !cp.checked; };
   };
   $('#cr-q').oninput = draw; $('#cr-new').onclick = () => edit(null);
   $('#cr-csv').onclick = () => downloadCSV(def.table, rows, cols);

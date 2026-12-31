@@ -30,6 +30,11 @@ const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julh
 function dataLonga(iso) { const d = new Date(iso + 'T12:00:00'); return `${DIAS[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()].toLowerCase()} de ${d.getFullYear()}`; }
 const pl = (n, um, varios = um + 's') => `${n} ${n === 1 ? um : varios}`; // "1 presente", "3 presentes"
 function byId(list, id) { return (list || []).find(x => String(x.id) === String(id)); }
+// cor de um tratamento na agenda: a própria ou a da especialidade ('' = nenhuma); nome: o que aparece na legenda
+function corTratamento(id) {
+  const t = id && byId(L().servicos, id), e = t && byId(L().especialidades, t.especialidade_id);
+  return t?.cor ? { cor: t.cor, nome: t.nome } : e?.cor ? { cor: e.cor, nome: e.nome } : { cor: '', nome: 'Sem cor definida' };
+}
 function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 // ---------- API ----------

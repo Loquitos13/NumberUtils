@@ -522,6 +522,8 @@ const MIGRACOES = [
   ...['categoria_clinica TEXT', 'modelo_nota_id INTEGER'].map(c => 'ALTER TABLE servicos ADD COLUMN ' + c),
   ...['dados_clinicos TEXT', 'fase INTEGER', 'alternativa TEXT'].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
   'ALTER TABLE perio_exames ADD COLUMN criado_por INTEGER',
+  // cores da agenda: a do tratamento; vazia = a da especialidade
+  'ALTER TABLE servicos ADD COLUMN cor TEXT', 'ALTER TABLE especialidades ADD COLUMN cor TEXT',
   // valor personalizado ao cobrar (cobranca.js): o motivo, opcional, fica no ato; o valor entra pelo desconto do ato
   'ALTER TABLE tratamentos ADD COLUMN ajuste_motivo TEXT',
   // avaliações revistas pelo administrador (estado: NULL = por rever, 'aceite', 'arquivada') e avaliações registadas à mão (origem + quem registou; sem consulta)
@@ -1107,6 +1109,8 @@ function repor() {
 // O texto ordena-se e compara-se byte a byte (COLLATE "C") em todas as colunas, seja qual for a collation com que a base de dados foi criada
 // (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
 const DDL = () => [SCHEMA, SCHEMA2, SCHEMA_CRM, SCHEMA_PORTAL, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
+const CORES_ESPECIALIDADES = { 'Medicina Dentária Geral': '#2563eb', Ortodontia: '#db2777', Implantologia: '#059669', Endodontia: '#ea580c', Periodontologia: '#65a30d',
+  Odontopediatria: '#ca8a04', Prostodontia: '#7c3aed', 'Cirurgia Oral': '#92400e', 'Higiene Oral': '#0891b2', 'Estética Dentária': '#c026d3' };
 const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc', JSON.stringify(MODELOS_BASE), fs.readFileSync(path.join(__dirname, 'rls.js'), 'utf8')].join('\n')).digest('hex').slice(0, 12);
 let faltaAdmin = false, chaveErrada = false; // modo remoto, base vazia e sem ADMIN_PASSWORD: não há como dar a primeira palavra-passe a ninguém (o server.js responde 503 a tudo)
 const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch (e) { if (e.code === 'INDISPONIVEL') throw e; return null; } }; // sem tabela config: base vazia
@@ -1174,6 +1178,12 @@ if (!chaveErrada && versaoBD() !== VERSAO) tx(() => {
   if (!get("SELECT valor FROM config WHERE chave='atalhos_iniciais'")) {
     run("UPDATE servicos SET atalho=1 WHERE codigo IN ('C001','H001','R001','R002','E001','X001','D002','P001')");
     run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
+  }
+
+  // cor de cada especialidade na agenda, uma só vez (o vermelho fica de fora: é o dos alertas). As que a clínica criou começam sem cor
+  if (!get("SELECT 1 FROM config WHERE chave='cores_tratamentos'")) {
+    for (const [n, c] of Object.entries(CORES_ESPECIALIDADES)) run('UPDATE especialidades SET cor=? WHERE nome=? AND cor IS NULL', c, n);
+    run("INSERT INTO config VALUES ('cores_tratamentos','1')");
   }
 
   // textos de origem que tinham travessão: só mudam os que ninguém alterou (nada em documentos emitidos nem assinados, que guardam a sua cópia)
