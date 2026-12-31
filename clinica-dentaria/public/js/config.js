@@ -3,7 +3,7 @@
 const CFG_SECTIONS = [
   ['clinica', 'Empresa / clínica'], ['fiscal', 'Faturação certificada'], ['agenda', 'Agenda e feriados'], ['ivas', 'Tabela de IVA'], ['medicos', 'Médicos'], ['servicos', 'Tratamentos e preços'], ['especialidades', 'Especialidades'],
   ['gabinetes', 'Gabinetes'], ['estados', 'Estados das consultas'], ['razoes', 'Razões 1.ª visita'], ['entidades', 'Entidades / seguros'], ['cheque', 'Cheque-dentista'],
-  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['clinico', 'Notas e dados clínicos'], ['utilizadores', 'Utilizadores'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
+  ['laboratorios', 'Laboratórios'], ['armazens', 'Armazéns'], ['mensagens', 'E-mail e SMS'], ['sms', 'Modelos de mensagem'], ['anamnese', 'Anamnese'], ['clinico', 'Notas e dados clínicos'], ['utilizadores', 'Utilizadores'], ['seguranca', 'Segurança'], ['painel', 'Painel do administrador'], ['registos', 'Registos'], ['importar', 'Importar pacientes'], ['backup', 'Cópia de segurança'],
 ];
 // a navegação da configuração: cada grupo é um menu que abre as suas secções (20 separadores numa linha não cabiam)
 const CFG_GRUPOS = [
@@ -12,7 +12,7 @@ const CFG_GRUPOS = [
   ['Consultas', ['estados', 'razoes', 'anamnese', 'clinico']],
   ['Mensagens', ['mensagens', 'sms']],
   ['Fornecedores', ['laboratorios', 'armazens']],
-  ['Sistema', ['painel', 'registos', 'importar', 'backup']],
+  ['Sistema', ['painel', 'seguranca', 'registos', 'importar', 'backup']],
 ];
 
 // definição genérica: k = coluna, t = tipo
@@ -104,7 +104,7 @@ async function crudSection(body, def) {
 
 route('config', async (view, [sec = 'clinica']) => {
   const admin = App.user.perfil === 'admin';
-  const nomes = Object.fromEntries(CFG_SECTIONS), visivel = k => !['fiscal', 'painel'].includes(k) || admin;
+  const nomes = Object.fromEntries(CFG_SECTIONS), visivel = k => !['fiscal', 'painel', 'seguranca'].includes(k) || admin;
   view.innerHTML = `<div class="page-head"><h1>Configuração${nomes[sec] ? ` <span class="cfg-sec">› ${nomes[sec]}</span>` : ''}</h1></div>
     <nav class="subnav cfg-nav" aria-label="Secções da configuração">${CFG_GRUPOS.map(([g, ks]) => `<details class="mais${ks.includes(sec) ? ' active' : ''}"><summary>${g}</summary><div class="mais-menu" role="menu">${
       ks.filter(visivel).map(k => `<button role="menuitem" class="${k === sec ? 'active' : ''}" ${k === sec ? 'aria-current="page"' : ''} data-s="${k}">${nomes[k]}</button>`).join('')}</div></details>`).join('')}</nav>
@@ -113,6 +113,7 @@ route('config', async (view, [sec = 'clinica']) => {
   $$('.subnav button', view).forEach(b => b.onclick = () => go('#/config/' + b.dataset.s));
   const body = $('#cf-body');
   if (sec === 'painel') return painelAdmin(body);
+  if (sec === 'seguranca') return segurancaConfig(body);
   if (CRUD_DEFS[sec]) return crudSection(body, CRUD_DEFS[sec]);
   if (sec === 'importar') return importarSection(body, admin);
   if (sec === 'cheque') return chequeConfig(body, admin);
@@ -291,7 +292,7 @@ route('config', async (view, [sec = 'clinica']) => {
         ${fld('Nome *', inp('nome', u.nome, 'required'), 's2')}${fld('Login *', inp('login', u.login, 'autocomplete="off" required'), 's2')}
         ${fld('Perfil', sel('perfil', optsArr(PERFIS, u.perfil)), 's2')}${fld('Médico associado', sel('medico_id', opts(L().medicos, u.medico_id, { empty: 'Por escolher' })), 's2')}
         ${fld(isNew ? 'Palavra-passe provisória (mín. 8) *' : 'Nova palavra-passe provisória (vazio = manter)', inp('password', '', `type="password" autocomplete="new-password" minlength="8"${isNew ? ' required' : ''}`), 's2')}
-        <div class="s2" style="padding-top:22px">${chk('ativo', u.ativo, 'Ativo')}</div></form>`,
+        <div class="s2" style="padding-top:22px">${chk('ativo', u.ativo, 'Ativo')}</div>${u.dois_passos && u.id !== App.user.id ? `<div class="s4">${chk('tirar_dois_passos', 0, 'Desligar a verificação em dois passos (perdeu o telemóvel e os códigos)')}</div>` : ''}</form>`,
       buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
         const f = readForm($('form', c.body)); f.medico_id = f.medico_id ? Number(f.medico_id) : null;
         if (!f.password) delete f.password;
@@ -314,12 +315,12 @@ route('config', async (view, [sec = 'clinica']) => {
       ${e ? `<p id="bk-estado"><b class="${dias > 7 ? 'danger' : nunca ? '' : 'ok'}">${nunca ? 'Ainda não descarregou nenhuma cópia.' : `Última cópia descarregada: ${fmtDT(e.descarregada_em)}${dias > 0 ? ` (há ${dias} dia${dias === 1 ? '' : 's'})` : ' (hoje)'}.`}</b><br>
         <span class="muted">${e.remoto ? esc(e.nota) + '</span></p>' : ''}${e.remoto ? '' : `Cópia automática diária neste computador: ${e.automatica_em ? `última em ${fmtDate(e.automatica_em)}, ${e.automaticas} guardada${e.automaticas === 1 ? '' : 's'}` : 'ainda nenhuma (a primeira faz-se poucos minutos depois de ligar o servidor)'}; ficam as últimas ${e.max}, em <code>${esc(e.pasta)}</code>.
         Estão no mesmo disco: não protegem de uma avaria, roubo ou incêndio; para isso é a cópia descarregada.</span></p>`}` : ''}
-      <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail.</div>
+      <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail. As notas, os RX e os outros dados sensíveis dos pacientes vão cifrados${e?.remoto ? ': para repor a cópia é precisa a chave <code>SEGREDO_APP</code>, que não vai aqui dentro' : ', com a chave no ficheiro <code>segredo-app.key</code> (se usar a variável <code>SEGREDO_APP</code>, a chave não vai na cópia)'}.</div>
       ${e?.partes ? `<p>Neste alojamento só se descarregam cerca de 4 MB de cada vez: a cópia vem em ${e.partes.length} partes. Descarregue-as todas e guarde-as juntas.</p>
         <p id="bk-partes">${e.partes.map((x, i) => `<a class="btn ${i ? '' : 'primary'}" ${i ? '' : 'id="bk-descarregar"'} href="${esc(x.url)}">${esc(x.nome)}</a>`).join(' ')}</p>`
       : admin ? '<p><a class="btn primary" id="bk-descarregar" href="/api/backup">Descarregar cópia de segurança</a></p>' : '<p><button class="primary" disabled>Descarregar cópia de segurança</button> <span class="muted small">Só o administrador descarrega a cópia.</span></p>'}
       <details class="mais-dados" ${e?.remoto ? 'hidden' : ''}><summary>Como repor uma cópia</summary><p class="muted small">Extraia o .zip (o descarregado ou um da pasta das cópias automáticas), pare o servidor, apague a pasta <code>data/pg</code>, ponha em <code>data/</code> o <code>clinica.sql</code>, a pasta <code>anexos</code> e o <code>logo.png</code> do .zip e volte a iniciar.
-        Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p></details>`;
+        Da pasta <code>fiscal</code> do .zip copie só o <code>chave-privada.pem</code>, e só se faltar em <code>data/fiscal</code>. Copie também o <code>segredo-app.key</code> do .zip para a pasta <code>data</code>: é a chave dos dados cifrados. Não apague o <code>data/fiscal/estado.json</code>: é por ele que a aplicação percebe que foi reposta uma cópia antiga. Nesse caso regista a reposição, fecha as séries afetadas e abre séries novas, para nenhum número de fatura se repetir.</p></details>`;
     // depois de descarregar, a data (e a faixa do topo) atualizam-se sem sair do ecrã
     if (admin) $('#bk-descarregar').addEventListener('click', () => setTimeout(async () => { await refreshLookups(); if (location.hash === '#/config/backup' && !$('.modal')) render(); }, 2500));
   }
@@ -343,7 +344,7 @@ function painelLinhas(p) {
       p.mensagens.automaticos ? pl(p.mensagens.automaticos, 'envio automático ligado', 'envios automáticos ligados') : 'envios automáticos desligados'].join(' · ') + '.', '#/config/mensagens', 'Configurar'),
     p.mensagens.automaticos && !p.mensagens.url_publica ? lin(false, 'Endereço público por definir', 'As mensagens automáticas saem sem a ligação para o paciente confirmar ou desmarcar.', '#/config/mensagens', 'Definir') : '',
     p.mensagens.cron ? '' : lin(false, 'Tarefas agendadas desligadas', 'Falta a variável CRON_SECRET (16 ou mais caracteres) no alojamento: sem ela não saem lembretes automáticos.', '', ''),
-    p.segredos && !p.segredos.cifrados ? lin(false, 'Palavras-passe de envio por cifrar', 'A palavra-passe do e-mail e a chave do fornecedor de SMS estão guardadas sem cifra na base de dados. Defina a variável SEGREDO_APP (32 ou mais caracteres) no alojamento e volte a arrancar.', '', '') : '',
+    p.segredos && !p.segredos.cifrados ? lin(false, 'Dados dos pacientes por cifrar', 'As notas, a anamnese, os RX e as palavras-passe de envio estão guardados sem cifra na base de dados. Falta definir a chave (SEGREDO_APP) no alojamento.', '#/config/seguranca', 'Ver') : '',
     p.segredos?.ilegiveis?.length ? lin(false, 'Palavras-passe de envio por repor', 'A palavra-passe do e-mail ou a chave de SMS foram cifradas com outra chave (por exemplo, uma cópia reposta noutra máquina). Volte a escrevê-las.', '#/config/mensagens', 'Escrever') : '',
     u.por_mudar_pw ? lin(false, 'Palavras-passe por mudar', (u.por_mudar_pw === 1 ? '1 utilizador ainda não escolheu a sua palavra-passe.' : `${u.por_mudar_pw} utilizadores ainda não escolheram a sua palavra-passe.`), '#/config/utilizadores', 'Ver') : '',
     u.sem_medico ? lin(false, 'Médicos sem ficha associada', (u.sem_medico === 1 ? '1 utilizador com perfil de médico não está ligado a um médico e não vê pacientes.' : `${u.sem_medico} utilizadores com perfil de médico não estão ligados a um médico e não veem pacientes.`), '#/config/utilizadores', 'Corrigir') : '',

@@ -58,7 +58,10 @@ test('a cópia de segurança é um ZIP com clinica.sql e os anexos', async () =>
   const zip = Buffer.from(await r.arrayBuffer());
   const e = lerZip(zip);
 
-  assert.deepEqual(e[`anexos/${a.ficheiro}`], PNG);
+  const { eCifrado, CABECA } = require('../cifra');
+  assert.ok(eCifrado(e[`anexos/${a.ficheiro}`]) && e[`anexos/${a.ficheiro}`].length === PNG.length + CABECA, 'os anexos vão cifrados na cópia');
+  assert.ok(e['segredo-app.key'], 'com a chave no computador, a cópia leva-a');
+  assert.deepEqual(D.lerFicheiro(`anexos/${a.ficheiro}`).conteudo, PNG);
   assert.ok(e['clinica.sql'], 'falta clinica.sql');
   // repor: o clinica.sql numa pasta de dados nova é carregado no arranque, em vez dos dados iniciais
   const reposto = fs.mkdtempSync(path.join(os.tmpdir(), 'clinica-reposto-'));
@@ -131,7 +134,7 @@ test('a cópia leva fiscal/ (a chave) mas não o estado.json; repor a cópia int
     assert.equal(r.chave, e['fiscal/chave-privada.pem'].toString(), 'a chave da cópia foi importada');
     assert.deepEqual(r.assinaturas, [], 'os documentos repostos verificam-se com a chave importada');
     assert.equal(r.logo, 'logótipo-reposto');
-    assert.ok(r.anexos.length && r.anexos.every(a => a.tamanho === e['anexos/' + a.ficheiro].length), JSON.stringify(r.anexos));
+    assert.ok(r.anexos.length && r.anexos.every(a => a.tamanho === e['anexos/' + a.ficheiro].length - require('../cifra').CABECA), JSON.stringify(r.anexos));
     assert.ok(r.anexos.every(a => !fs.existsSync(path.join(reposto, 'anexos', a.ficheiro))) && !fs.existsSync(path.join(reposto, 'logo.png')));
     assert.ok(fs.existsSync(path.join(reposto, 'fiscal', 'chave-privada.pem')));
   } finally { fs.rmSync(reposto, { recursive: true, force: true }); }

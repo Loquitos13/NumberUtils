@@ -1514,3 +1514,11 @@ select.cm-e-perdido { border-left-color: var(--borda); }
 .ap-liga input { width: 20px; height: 20px; min-height: 0; margin: 1px 0 0; flex-shrink: 0; accent-color: var(--navy); }
 .ap-liga small { display: block; font-size: .92rem; color: var(--muted); font-weight: var(--fw); }
 .entrada-form .ap-abrir { margin-top: 14px; }
+
+/* Segurança */
+.sg-lin { display: grid; grid-template-columns: calc(92px * var(--tx)) 1fr auto; gap: 4px 14px; padding: 11px 0; border-top: 1px solid var(--rule-2); align-items: start; }
+.sg-lin:first-child { border-top: 0; } .sg-rede { max-width: 720px; } .sg-rede textarea { width: 100%; font-variant-numeric: tabular-nums; }
+.sg-qr { width: 210px; margin: 0 auto 12px; background: #fff; padding: 8px; } .sg-qr svg { display: block; width: 100%; height: auto; }
+.sg-chave { word-break: break-word; } .sg-cod { font-size: 1.15rem; line-height: 1.8; columns: 2; margin: 0; user-select: all; }
+.sg-aviso { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 200; display: flex; gap: 14px; align-items: center; background: var(--sobre, #fff); border: 1px solid var(--red); border-radius: 4px; padding: 12px 16px; box-shadow: 0 6px 24px rgba(20, 28, 48, .18); max-width: calc(100vw - 24px); }
+@media (max-width: 700px) { .sg-lin { grid-template-columns: 1fr; } .sg-aviso { bottom: 84px; width: calc(100vw - 24px); } }

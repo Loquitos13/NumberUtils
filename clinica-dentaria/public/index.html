@@ -21,6 +21,7 @@
         <h1>Iniciar sessão</h1>
         <div class="field"><label class="f" for="lg-u">Utilizador</label><input id="lg-u" name="login" autocomplete="username" required autofocus></div>
         <div class="field"><label class="f" for="lg-p">Palavra-passe</label><input id="lg-p" name="password" type="password" autocomplete="current-password" required></div>
+        <div class="field hidden" id="lg-2p"><label class="f" for="lg-c">Código da aplicação de autenticação</label><input id="lg-c" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="12"><small class="muted">Sem o telemóvel, use um código de recuperação.</small></div>
         <div id="login-err" class="alert danger hidden" role="alert"></div>
         <button class="primary">Entrar</button>
         <button type="button" class="ghost ap-abrir"><i data-ic="olho"></i>Acessibilidade</button>
@@ -52,7 +53,7 @@
       <nav id="nav"></nav>
       <div class="user"><div class="nm" id="user-name"></div>
         <button class="sm icon ap-abrir" id="btn-aparencia" title="Acessibilidade: texto, cores e contraste" aria-label="Acessibilidade: texto, cores e contraste"><i data-ic="olho"></i></button>
-        <button class="sm icon" id="btn-pass" title="Alterar palavra-passe" aria-label="Alterar palavra-passe"><i data-ic="key"></i></button>
+        <button class="sm icon" id="btn-pass" title="Palavra-passe e dois passos" aria-label="Palavra-passe e dois passos"><i data-ic="key"></i></button>
         <button class="sm" id="btn-logout">Sair</button></div>
     </aside>
     <main id="main">
@@ -103,6 +104,7 @@
   <script src="js/qualidade.js"></script>
   <script src="js/encomendas.js"></script>
   <script src="js/afixar.js"></script>
+  <script src="js/seguranca.js"></script>
   <script src="js/nav-movel.js"></script>
   <script src="js/main.js"></script>
 </body>

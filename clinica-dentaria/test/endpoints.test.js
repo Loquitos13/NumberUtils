@@ -60,7 +60,8 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 const N = 999999; // ids inexistentes: os pedidos não alteram dados
 const E = [];
 const ep = (acesso, metodo, url, corpo, extra = {}) => E.push({ acesso, metodo, url, corpo, ...extra });
-ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {}); ep('todos', 'PUT', 'aparencia', {});
+ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {}); ep('todos', 'PUT', 'aparencia', {}); ep('todos', 'GET', 'dois-passos'); ep('todos', 'POST', 'dois-passos/iniciar', {});
+for (const u of ['seguranca', 'seguranca/acessos']) ep('admin', 'GET', u); ep('admin', 'PUT', 'seguranca/rede', {}); ep('admin', 'PUT', 'seguranca/inatividade', {}); ep('admin', 'POST', 'seguranca/cifrar', {});
 ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
 ep('admin', 'GET', 'admin'); ep('admin', 'POST', 'admin/demo', {}); ep('admin', 'POST', 'admin/demo-repor', {}); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);

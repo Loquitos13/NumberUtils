@@ -47,8 +47,8 @@ function guardar(pid, body, user) {
 
 // texto das perguntas de alerta ativas respondidas "sim"; uma pergunta desativada guarda a resposta mas deixa de alertar
 function alertas(pid) {
-  return D.all(`SELECT p.texto FROM anamnese_respostas r JOIN anamnese_perguntas p ON p.id=r.pergunta_id
-    WHERE r.paciente_id=? AND p.ativo=1 AND p.alerta=1 AND r.valor='sim' ORDER BY p.ordem, p.id`, pid).map(r => r.texto);
+  return D.all(`SELECT p.texto, r.valor FROM anamnese_respostas r JOIN anamnese_perguntas p ON p.id=r.pergunta_id
+    WHERE r.paciente_id=? AND p.ativo=1 AND p.alerta=1 ORDER BY p.ordem, p.id`, pid).filter(r => r.valor === 'sim').map(r => r.texto);
 }
 
 module.exports = { validarPergunta, respostas, guardar, alertas };

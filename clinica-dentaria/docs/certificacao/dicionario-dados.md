@@ -336,6 +336,8 @@ Utilizadores da aplicação. O `id` é o SourceID dos documentos; um utilizador 
 | `medico_id` | integer |  |  | Médico a que o utilizador corresponde (→ medicos.id), no perfil médico. |
 | `ativo` | integer |  | `1` | 1 = pode entrar. |
 | `trocar_pw` | integer |  | `0` | 1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador). |
+| `totp` | text |  |  | Verificação em dois passos, em JSON e cifrado: chave da aplicação de autenticação, último passo usado (um código não serve duas vezes) e resumos SHA-256 dos códigos de recuperação por usar. |
+| `totp_ativo` | integer |  | `0` | 1: a entrada desta conta pede o código da aplicação de autenticação. |
 | `aparencia` | text |  |  | Opções de acessibilidade desta pessoa, em JSON: `texto` (100, 115, 130 ou 150 %), `fundo`, `negrito`, `espaco`, `contraste` e `parado`. NULL = as de origem. |
 
 Únicos: (login).
@@ -474,6 +476,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 
 | Tabela | Descrição | Colunas |
 |---|---|---|
+| `acessos_fichas` | Quem abriu a ficha de quem: uma linha por utilizador, paciente e dia. Guardam-se dois anos. Vê-se em Configuração › Segurança. | paciente_id, user_id, dia, vezes, primeira, ultima |
 | `anamnese` | Anamnese antiga do paciente (texto). | paciente_id, alergias, doencas, medicacao, fumador, gravidez, hipertensao, diabetes, cardiaco, anticoagulantes, hepatite, observacoes, atualizado_em |
 | `anamnese_perguntas` | Perguntas da anamnese definidas pelo administrador. | id, texto, tipo, opcoes, alerta, ordem, ativo |
 | `anamnese_respostas` | Respostas de cada paciente à anamnese. | paciente_id, pergunta_id, valor |

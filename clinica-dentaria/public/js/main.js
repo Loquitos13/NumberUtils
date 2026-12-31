@@ -31,10 +31,12 @@ $('#login-form').addEventListener('submit', async e => {
   const f = readForm(e.target);
   $('#login-err').classList.add('hidden');
   try {
-    App.user = await api('POST', 'login', { login: f.login, password: f.password });
-    e.target.reset();
+    App.user = await api('POST', 'login', { login: f.login, password: f.password, ...(f.codigo && { codigo: f.codigo }) });
+    e.target.reset(); $('#lg-2p').classList.add('hidden'); sgEntrou();
     await startApp();
-  } catch (err) { $('#login-err').textContent = err.message; $('#login-err').classList.remove('hidden'); }
+  } catch (err) {
+    if (err.codigo === 'dois_passos') { const c = $('#lg-2p'), nova = c.classList.contains('hidden'); c.classList.remove('hidden'); $('input', c).value = ''; $('input', c).focus(); if (nova) return; }
+    $('#login-err').textContent = err.message; $('#login-err').classList.remove('hidden'); }
 });
 $('#trocar-pw').addEventListener('submit', async e => {
   e.preventDefault();
@@ -46,8 +48,10 @@ $('#trocar-pw').addEventListener('submit', async e => {
   } catch (x) { err.textContent = x.message; err.classList.remove('hidden'); }
 });
 $('#btn-logout').onclick = async () => { await POST('logout').catch(() => {}); App.user = null; showLoginScreen(); };
-$('#btn-pass').onclick = () => modal({ title: 'Alterar palavra-passe', size: 'sm', body: `<form>
-    ${fld('Palavra-passe atual', inp('atual', '', 'type="password"'))}${fld('Nova palavra-passe', inp('nova', '', 'type="password"'))}${fld('Repetir nova', inp('nova2', '', 'type="password"'))}</form>`,
+$('#btn-pass').onclick = () => modal({ title: 'Palavra-passe e dois passos', size: 'sm', body: `<form>
+    ${fld('Palavra-passe atual', inp('atual', '', 'type="password"'))}${fld('Nova palavra-passe', inp('nova', '', 'type="password"'))}${fld('Repetir nova', inp('nova2', '', 'type="password"'))}
+    <p class="muted" style="margin-top:14px">Verificação em dois passos: ${App.user.dois_passos ? 'ligada' : 'desligada'}. <button type="button" class="sm" id="ps-2p">${App.user.dois_passos ? 'Desligar' : 'Ligar'}</button></p></form>`,
+  onOpen: c => { $('#ps-2p', c.body).onclick = () => { c.close(); doisPassosModal(); }; },
   buttons: [{ label: 'Cancelar' }, { label: 'Alterar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body)); if (f.nova !== f.nova2) throw new Error('As palavras-passe não coincidem');
     await POST('password', f); toast('Palavra-passe alterada');

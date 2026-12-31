@@ -277,7 +277,7 @@ test('o médico só vê as suas consultas na agenda; uma consulta sua com um pac
 
 // ---------- classificação do router: nenhuma rota fica de fora ----------
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
-const SEM_PACIENTE = ['logout', 'me', 'aparencia', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
+const SEM_PACIENTE = ['seguranca', 'dois-passos', 'logout', 'me', 'aparencia', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
   'stocks', 'qualidade', 'encomendas' /* sem dados de pacientes */, 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
   'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */, 'automacoes' /* idem */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
@@ -479,7 +479,7 @@ test('migração: base antiga fica com as atribuições semeadas; reabrir não d
     { env: { ...process.env, DATA_DIR: d2, ADMIN_PASSWORD: 'x', DEMO: '' }, encoding: 'utf8' }).trim();
   try {
     // base "antiga": sem a tabela, com médicos em fichas, marcações e tratamentos
-    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos'); D.run("DELETE FROM config WHERE chave IN ('atrib_seed_v2','esquema_versao')");
+    corre(`D.db.exec('DROP TABLE IF EXISTS pacientes_medicos CASCADE'); D.run("DELETE FROM config WHERE chave IN ('atrib_seed_v2','esquema_versao')");
       for (const n of ['M1','M2','M3']) D.run('INSERT INTO medicos (nome) VALUES (?)', n);
       for (const n of ['A','B']) D.run('INSERT INTO pacientes (nome) VALUES (?)', n);
       D.run('UPDATE pacientes SET medico_id=1 WHERE id=1');

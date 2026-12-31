@@ -25,7 +25,7 @@
     <div class="nm-conta"><div class="nm-quem"></div>
       <button type="button" data-nm="btn-new-pac"><i data-ic="plus"></i>Novo paciente</button>
       <button type="button" data-nm="btn-aparencia"><i data-ic="olho"></i>Acessibilidade</button>
-      <button type="button" data-nm="btn-pass"><i data-ic="key"></i>Alterar palavra-passe</button>
+      <button type="button" data-nm="btn-pass"><i data-ic="key"></i>Palavra-passe e dois passos</button>
       <button type="button" data-nm="btn-logout"><i data-ic="logout"></i>Sair</button></div></div>`;
   app.append(barra, folha); // dentro de #app: o último filho de <body> continua a ser o modal aberto (core.js conta com isso)
 

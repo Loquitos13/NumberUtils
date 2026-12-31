@@ -189,6 +189,8 @@ const T = {
     perfil: 'Perfil de acesso: `admin`, `rececao`, `assistente` ou `medico`.',
     medico_id: 'Médico a que o utilizador corresponde (→ medicos.id), no perfil médico.',
     ativo: '1 = pode entrar.',
+    totp: 'Verificação em dois passos, em JSON e cifrado: chave da aplicação de autenticação, último passo usado (um código não serve duas vezes) e resumos SHA-256 dos códigos de recuperação por usar.',
+    totp_ativo: '1: a entrada desta conta pede o código da aplicação de autenticação.',
     aparencia: 'Opções de acessibilidade desta pessoa, em JSON: `texto` (100, 115, 130 ou 150 %), `fundo`, `negrito`, `espaco`, `contraste` e `parado`. NULL = as de origem.',
     trocar_pw: '1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador).',
   }],
@@ -354,6 +356,7 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
   // Área do paciente (portal) — sem relevância fiscal
   portal_codigos: ['Área do paciente: ligações de uso único para definir a palavra-passe (1 hora; 24 horas no convite da receção) e códigos de 6 dígitos para confirmar um e-mail ou telemóvel novo (10 minutos). Guarda o destino e só o resumo do token ou do código, as tentativas e se já foi usado; não vão na cópia de segurança.'],
   portal_sessoes: ['Área do paciente: sessões abertas (resumo SHA-256 do token do cookie, a ficha dona da conta, a pessoa escolhida — ela ou um dependente —, início e última atividade). Terminam com 30 minutos sem atividade ou 12 horas; não vão na cópia de segurança.'],
+  acessos_fichas: ['Quem abriu a ficha de quem: uma linha por utilizador, paciente e dia. Guardam-se dois anos. Vê-se em Configuração › Segurança.'],
   portal_contas: ['Área do paciente: a palavra-passe da conta de cada ficha (resumo scrypt com sal, o mesmo esquema das contas internas) e quando foi definida. A conta é o e-mail da ficha; os dependentes entram pela conta do encarregado.'],
   portal_alteracoes: ['Área do paciente: desmarcações e mudanças de data feitas pelo paciente (ou pedidas por ele), para os limites de abuso — mudanças por consulta e desmarcações em 30 dias.', {
     id: 'Identificador do registo.', paciente_id: 'Paciente da consulta (→ pacientes.id).', marcacao_id: 'Consulta alterada (→ marcacoes.id).', tipo: "'desmarcar' ou 'remarcar'.", t: 'Momento (milissegundos desde 1970).' }],

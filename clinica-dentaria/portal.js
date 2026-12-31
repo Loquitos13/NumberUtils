@@ -975,6 +975,7 @@ async function rotas(req, res, url) {
   const pedida = req.headers['x-pessoa'] ?? q.get('p');
   if (pedida != null) { if (!s.pessoas.some(p => String(p.id) === String(pedida))) throw erro(404, 'Não encontrado'); s.paciente_id = Number(pedida); }
   const pid = eu(s);
+  if (leitura) D.restringir({ pacientes: s.pessoas.map(p => p.id) }); // na base de dados (rls.js) só se lê a conta e os dependentes
   switch (r0) {
     case 'consultas':
       if (G(!r1)) return consultas(pid);

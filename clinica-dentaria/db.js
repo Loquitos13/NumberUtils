@@ -19,6 +19,7 @@ if (!remoto) {
 const DIR_PG = remoto && !process.env.DATABASE_URL ? fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'clinica-pg-')) : DATA_DIR;
 const DB_FILE = process.env.DATABASE_URL ? '(Postgres remoto: DATABASE_URL)' : path.join(DIR_PG, 'pg'); // pasta do Postgres embutido
 const P = require('./db-worker').abrir(DIR_PG);
+const CIFRA = require('./cifra'), cif = CIFRA.criar({ DATA_DIR, remoto }), RLS = require('./rls');
 
 // Do SQL que o código escreve para o que o Postgres quer:
 // - parâmetros: ? (posicional) passa a $1, $2… (um ? dentro de um literal '…' fica como está);
@@ -65,15 +66,29 @@ function prm(p) {
     throw new TypeError(`Valor de tipo ${typeof v} não pode ser parâmetro de SQL`);
   });
 }
-function all(sql, ...p) { return P.q(pg(sql), prm(p)).rows; }
-function get(sql, ...p) { return P.q(pg(sql), prm(p)).rows[0]; }
+// Leitura com as regras por linha da base de dados (rls.js). Cada pedido HTTP tem o seu contexto (pedido); restringir() fecha-o ao que um médico
+// ou uma conta da Área do paciente pode ver: a partir daí os SELECT fora de transação correm com o papel restrito.
+const contexto = new (require('node:async_hooks').AsyncLocalStorage)();
+let rlsAtivo = false;
+const pedido = fn => contexto.run({}, fn);
+const semRestricao = pedido; // trabalho de fundo lançado durante um pedido (envios, lembretes): vê tudo
+function restringir({ medico = null, pacientes = [] }) {
+  const c = contexto.getStore(); if (!c || !rlsAtivo) return;
+  const n = v => { if (!Number.isInteger(Number(v))) throw new TypeError('restringir: id inválido'); return Number(v); };
+  c.pre = `SELECT set_config('role','${RLS.PAPEL}',true), set_config('clinica.medico','${medico == null ? '' : n(medico)}',true), set_config('clinica.pacientes','${pacientes.map(n).join(',')}',true)`;
+}
+const papelDe = sql => { const pre = P.tx === 0 && contexto.getStore()?.pre; return pre && /^\s*(SELECT|WITH)\b/i.test(sql) && !/\b(INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/i.test(sql) ? { papel: pre } : undefined; };
+// cru: como está na base de dados, sem decifrar (cópia de segurança e varrimento da cifra)
+const cru = (sql, ...p) => P.q(pg(sql), prm(p)).rows;
+function all(sql, ...p) { return cif.linhas(P.q(pg(sql), prm(cif.parametros(sql, p)), papelDe(sql)).rows); }
+function get(sql, ...p) { return cif.linhas(P.q(pg(sql), prm(cif.parametros(sql, p)), papelDe(sql)).rows)[0]; }
 // { lastInsertRowid, changes } como no SQLite: um INSERT numa tabela com id devolve-o (RETURNING id)
-const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas', 'ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_sessoes', 'portal_pacientes', 'portal_contas'];
+const SEM_ID = ['config', 'sessions', 'anamnese', 'pacientes_medicos', 'anamnese_respostas', 'ficheiros', 'tentativas_login', 'pedidos_recentes', 'portal_sessoes', 'portal_pacientes', 'portal_contas', 'acessos_fichas'];
 function run(sql, ...p) {
   const t = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql)?.[1];
   const comId = t && !SEM_ID.includes(t) && !/\bRETURNING\b/i.test(sql);
   if (/\bconfig\b/.test(sql)) cfgMemo = null;
-  const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), prm(p));
+  const r = P.q(pg(comId ? sql + ' RETURNING id' : sql), prm(cif.parametros(sql, p)));
   return { changes: r.n, lastInsertRowid: comId && r.rows.length ? r.rows.at(-1).id : 0 };
 }
 // o que resta do "handle" do SQLite que módulos, testes e scripts usam diretamente
@@ -401,6 +416,12 @@ const MIGRACOES = [
   ...['aviso_em TEXT', 'confirmada_em TEXT', 'desmarcar_em TEXT', 'desmarcar_motivo TEXT'].map(c => 'ALTER TABLE marcacoes ADD COLUMN ' + c),
   ...['origem TEXT', 'contacto_id INTEGER'].map(c => 'ALTER TABLE sms_historico ADD COLUMN ' + c),
   'ALTER TABLE users ADD COLUMN trocar_pw INTEGER DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN totp TEXT', // verificação em dois passos (JSON: chave, último passo usado, resumos dos códigos de recuperação); cifrada (cifra.js)
+  'ALTER TABLE users ADD COLUMN totp_ativo INTEGER DEFAULT 0',
+  // quem abriu a ficha de quem, por dia (seguranca.js)
+  `CREATE TABLE IF NOT EXISTS acessos_fichas (paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE, user_id INTEGER NOT NULL, dia TEXT NOT NULL,
+    vezes INTEGER NOT NULL DEFAULT 1, primeira TEXT DEFAULT (agora()), ultima TEXT DEFAULT (agora()), PRIMARY KEY (paciente_id, user_id, dia))`,
+  'CREATE INDEX IF NOT EXISTS idx_acessos_dia ON acessos_fichas(dia)',
   'ALTER TABLE users ADD COLUMN aparencia TEXT', // opções de acessibilidade desta pessoa (JSON: texto, fundo, negrito, espaco, contraste, parado)
   // faturação certificada (docs/spec-faturacao-certificada.md §2)
   ...["serie_id INTEGER", "seq INTEGER", "hash TEXT", "hash_control TEXT", "system_entry_date TEXT", "atcud TEXT", "qr TEXT", "ambiente TEXT", "legado INTEGER DEFAULT 0", "cliente_nome TEXT", "cliente_nif TEXT", "cliente_morada TEXT", "cliente_cp TEXT", "cliente_localidade TEXT", "cliente_pais TEXT", "data_prestacao TEXT", "origem TEXT", "estado_em TEXT", "estado_por INTEGER", "estado_motivo TEXT", "impressoes INTEGER DEFAULT 0", "formacao INTEGER DEFAULT 0"].map(c => 'ALTER TABLE documentos ADD COLUMN ' + c),
@@ -1062,7 +1083,7 @@ function exportar(ficheiro) {
         const cc = colunas(t), cols = cc.map(c => c.name), LOTE = 500, porId = cols.includes('id');
         // tabelas com id: lê-se aos lotes, a seguir ao último id lido (as outras são pequenas: de uma vez)
         for (let ultimo = -1; ;) {
-          const linhas = porId ? all(`SELECT ${cols.join(',')} FROM ${t} WHERE id > ? ORDER BY id LIMIT ${LOTE}`, ultimo) : all(`SELECT ${cols.join(',')} FROM ${t} ORDER BY 1${cols.length > 1 ? ', 2' : ''}`);
+          const linhas = porId ? cru(`SELECT ${cols.join(',')} FROM ${t} WHERE id > ? ORDER BY id LIMIT ${LOTE}`, ultimo) : cru(`SELECT ${cols.join(',')} FROM ${t} ORDER BY 1${cols.length > 1 ? ', 2' : ''}`);
           // uma instrução por linha do ficheiro (as mudanças de linha dos dados vão como chr(10)): repor é correr linha a linha
           if (linhas.length) fs.writeSync(fd, `INSERT INTO ${t} (${cols.join(',')}) VALUES ${linhas.map(l => '(' + cols.map(c => literal(l[c])).join(',') + ')').join(',')};`.replace(/\r/g, "'||chr(13)||'").replace(/\n/g, "'||chr(10)||'") + '\n');
           if (!porId || linhas.length < LOTE) break;
@@ -1086,12 +1107,17 @@ function repor() {
 // O texto ordena-se e compara-se byte a byte (COLLATE "C") em todas as colunas, seja qual for a collation com que a base de dados foi criada
 // (no Neon tanto pode ser C.UTF-8 como en_US.UTF-8, e nesta 'medico' < 'Zé' e a pontuação não conta): é a ordem do Postgres embutido.
 const DDL = () => [SCHEMA, SCHEMA2, SCHEMA_CRM, SCHEMA_PORTAL, ...MIGRACOES.map(m => m.replace('ADD COLUMN', 'ADD COLUMN IF NOT EXISTS')), INDICES].join(';\n').replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
-const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc', JSON.stringify(MODELOS_BASE)].join('\n')).digest('hex').slice(0, 12);
-let faltaAdmin = false; // modo remoto, base vazia e sem ADMIN_PASSWORD: não há como dar a primeira palavra-passe a ninguém (o server.js responde 503 a tudo)
+const VERSAO = crypto.createHash('sha1').update([DDL(), triggersFiscais, seed, 'minusc', JSON.stringify(MODELOS_BASE), fs.readFileSync(path.join(__dirname, 'rls.js'), 'utf8')].join('\n')).digest('hex').slice(0, 12);
+let faltaAdmin = false, chaveErrada = false; // modo remoto, base vazia e sem ADMIN_PASSWORD: não há como dar a primeira palavra-passe a ninguém (o server.js responde 503 a tudo)
 const versaoBD = () => { try { return get("SELECT valor FROM config WHERE chave='esquema_versao'")?.valor; } catch (e) { if (e.code === 'INDISPONIVEL') throw e; return null; } }; // sem tabela config: base vazia
 // Numa transação: ou fica tudo ou nada, e duas instâncias que arranquem ao mesmo tempo sobre uma base por criar (Vercel) não se atropelam —
 // a segunda espera na fila das transações e, quando entra, já encontra a versão certa.
-if (versaoBD() !== VERSAO) tx(() => {
+// dados já cifrados e a chave não é (nenhuma d)as que os cifraram: não se abre nem se migra nada (o server.js responde 503 a tudo). Comparam-se os
+// identificadores das chaves, que não dizem nada sobre elas.
+const chaveDosDados = () => { try { return get("SELECT valor FROM config WHERE chave='dados_chave'")?.valor || ''; } catch (e) { if (e.code === 'INDISPONIVEL') throw e; return ''; } };
+const conferirChave = () => { const c = chaveDosDados(); if (c && !(cif.atual && c.split(',').every(i => cif.todas.some(k => k.id === i)))) chaveErrada = faltaAdmin = true; };
+conferirChave();
+if (!chaveErrada && versaoBD() !== VERSAO) tx(() => {
   if (versaoBD() === VERSAO) return;
   const existe = (t, c) => !!get("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?", t, c);
   // as perguntas iniciais só entram quando a tabela é criada (se o administrador as apagar, não voltam)
@@ -1161,8 +1187,13 @@ if (versaoBD() !== VERSAO) tx(() => {
   for (const u of all('SELECT id, login, pass_hash FROM users WHERE trocar_pw=0 AND ativo=1')) {
     if (checkPassword(u.login, u.pass_hash) && process.env.DEMO !== '1') run('UPDATE users SET trocar_pw=1 WHERE id=?', u.id);
   }
+  const guardar = (k, v) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', k, v);
+  guardar('rls_motivo', RLS.instalar({ all, get, db }) || ''); // '' = ativo
+  if (cif.atual) guardar('dados_chave', [...new Set([cif.atual.id, ...chaveDosDados().split(',').filter(Boolean)])].join(',')); // com que chave se cifra, na mesma transação dos primeiros valores
   run("INSERT INTO config VALUES ('esquema_versao', ?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", VERSAO);
 });
+if (!chaveErrada) conferirChave(); // uma cópia reposta agora mesmo pode ter sido cifrada com outra chave
+rlsAtivo = !faltaAdmin && get("SELECT valor FROM config WHERE chave='rls_motivo'")?.valor === '';
 
 // DEMO=1 acrescentada depois de a base de dados já ter sido criada (o caso de um alojamento): os dados de demonstração entram na mesma,
 // desde que ainda não haja médicos, pacientes nem documentos. Uma vez só: fica a marca em config.
@@ -1184,16 +1215,19 @@ const AGORA_US = "to_char(clock_timestamp() AT TIME ZONE 'Europe/Lisbon', 'YYYY-
 // → { conteudo: Buffer, mime, tamanho, criado_em } ou undefined
 function lerFicheiro(caminho) {
   const f = get('SELECT conteudo, mime, tamanho, criado_em FROM ficheiros WHERE caminho=?', caminho);
-  return f && { ...f, conteudo: bytes(f.conteudo) };
+  return f && { ...f, conteudo: cif.decifrarBytes(bytes(f.conteudo)) };
 }
+// os ficheiros dos pacientes (RX, documentos, fotografias) ficam cifrados; o logótipo e a chave fiscal ficam como estavam
+const eDePaciente = c => /^(anexos|fotos)\//.test(c);
+const lerFicheiroCru = caminho => { const f = get('SELECT conteudo FROM ficheiros WHERE caminho=?', caminho); return f && bytes(f.conteudo); };
 function gravarFicheiro(caminho, conteudo, mime = null) {
   if (!Buffer.isBuffer(conteudo)) throw new TypeError('gravarFicheiro: o conteúdo tem de ser um Buffer');
   run(`INSERT INTO ficheiros (caminho, conteudo, mime, tamanho, criado_em) VALUES (?,?,?,?,${AGORA_US})
-    ON CONFLICT (caminho) DO UPDATE SET conteudo=excluded.conteudo, mime=excluded.mime, tamanho=excluded.tamanho, criado_em=excluded.criado_em`, caminho, conteudo, mime, conteudo.length);
+    ON CONFLICT (caminho) DO UPDATE SET conteudo=excluded.conteudo, mime=excluded.mime, tamanho=excluded.tamanho, criado_em=excluded.criado_em`, caminho, eDePaciente(caminho) ? cif.cifrarBytes(conteudo) : conteudo, mime, CIFRA.eCifrado(conteudo) ? conteudo.length - CIFRA.CABECA : conteudo.length);
 }
 const apagarFicheiro = caminho => run('DELETE FROM ficheiros WHERE caminho=?', caminho).changes > 0;
 // sem o conteúdo: [{ caminho, mime, tamanho, criado_em }] dos caminhos que começam por `prefixo`, por ordem
-const listarFicheiros = (prefixo = '') => all('SELECT caminho, mime, tamanho, criado_em FROM ficheiros WHERE starts_with(caminho, ?) ORDER BY caminho', prefixo);
+const listarFicheiros = (prefixo = '') => all('SELECT caminho, mime, tamanho, octet_length(conteudo) tamanho_cru, criado_em FROM ficheiros WHERE starts_with(caminho, ?) ORDER BY caminho', prefixo);
 
 // Lê-se várias vezes no mesmo pedido (seis numa cobrança, cada uma uma ida à base de dados): a leitura vale até ao fim do turno síncrono
 // em curso (um pedido não cede a vez a outro a meio) ou até alguém escrever na tabela (run/exec) ou desfazer uma transação.
@@ -1204,19 +1238,8 @@ const listarFicheiros = (prefixo = '') => all('SELECT caminho, mime, tamanho, cr
 // arranque, só legível pelo dono). No modo remoto sem SEGREDO_APP não há onde guardar uma chave: os valores ficam em claro e o painel
 // do administrador avisa. A cópia de segurança leva-os como estão na base de dados (cifrados): repor noutra máquina sem a mesma chave
 // não parte nada — esses dois valores leem-se vazios e o painel pede para os voltar a escrever.
-const SEGREDOS_CFG = ['smtp_password', 'sms_token'], CIF = 'cif1:', F_SEGREDO = path.join(DATA_DIR, 'segredo-app.key');
-const chaveSegredos = (() => {
-  const env = process.env.SEGREDO_APP || '';
-  if (env.length >= 32) return { k: Buffer.from(crypto.hkdfSync('sha256', env, '', 'clinica-config-v1', 32)), origem: 'SEGREDO_APP' };
-  if (env) console.error('SEGREDO_APP ignorada: tem de ter pelo menos 32 caracteres.');
-  if (remoto) return null;
-  try {
-    if (!fs.existsSync(F_SEGREDO)) try { fs.writeFileSync(F_SEGREDO, crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    const k = Buffer.from(fs.readFileSync(F_SEGREDO, 'utf8').trim(), 'hex');
-    if (k.length !== 32) throw new Error('conteúdo inválido');
-    return { k, origem: 'ficheiro' };
-  } catch (e) { console.error(`Chave dos segredos (${F_SEGREDO}): ${e.message}. A palavra-passe do SMTP e o token de SMS ficam por cifrar.`); return null; }
-})();
+const SEGREDOS_CFG = ['smtp_password', 'sms_token'], CIF = 'cif1:';
+const chaveSegredos = cif.atual && { k: cif.atual.config, origem: cif.atual.origem };
 function cifrarSegredo(chave, v) {
   if (!chaveSegredos || v == null || v === '' || String(v).startsWith(CIF)) return v;
   const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', chaveSegredos.k, iv);
@@ -1228,11 +1251,12 @@ function cifrarSegredo(chave, v) {
 function decifrarSegredo(chave, v) {
   if (typeof v !== 'string' || !v.startsWith(CIF)) return v;
   if (!chaveSegredos) return null;
-  try {
-    const b = Buffer.from(v.slice(CIF.length), 'base64url'), d = crypto.createDecipheriv('aes-256-gcm', chaveSegredos.k, b.subarray(0, 12));
+  for (const { config: k } of cif.todas) try {
+    const b = Buffer.from(v.slice(CIF.length), 'base64url'), d = crypto.createDecipheriv('aes-256-gcm', k, b.subarray(0, 12));
     d.setAAD(Buffer.from(chave)); d.setAuthTag(b.subarray(12, 28));
     return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
-  } catch { return null; }
+  } catch { /* outra chave */ }
+  return null;
 }
 // grava um valor de config; os segredos vão cifrados (havendo chave)
 const gravarConfig = (chave, valor) => run('INSERT INTO config VALUES (?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor', chave,
@@ -1245,6 +1269,51 @@ function estadoSegredos() {
 }
 // valores gravados antes de haver cifra (ou antes de haver chave): cifram-se no arranque
 if (chaveSegredos && !faltaAdmin) for (const l of all(`SELECT chave, valor FROM config WHERE chave IN (${SEGREDOS_CFG.map(() => '?').join(',')}) AND valor <> '' AND NOT starts_with(valor, ?)`, ...SEGREDOS_CFG, CIF)) gravarConfig(l.chave, l.valor);
+
+// ---------- cifra do que está por cifrar ----------
+// O que foi gravado antes de haver chave, com a chave anterior, ou por expressões SQL (dados de demonstração). Aos lotes, cada um na sua
+// transação; repetir não faz mal. Cada linha identifica-se pela versão que se leu (ctid): se alguém a mudar entretanto, fica para a vez seguinte.
+const ESTADO_CIFRA = cif.atual && cif.atual.id + '-' + crypto.createHash('sha1').update(JSON.stringify(CIFRA.COLUNAS)).digest('hex').slice(0, 6);
+if (cif.atual && !faltaAdmin) { // antes de se gravar o primeiro valor cifrado, fica escrito com que chave (é o que impede abrir com outra)
+  const antes = chaveDosDados(), ids = [...new Set([cif.atual.id, ...antes.split(',').filter(Boolean)])].join(',');
+  if (ids !== antes) gravarConfig('dados_chave', ids); // já havia dados em claro, ou a chave mudou
+}
+const PREF_ATUAL = cif.atual && `${CIFRA.PREF}${cif.atual.id}:`;
+const falta = c => `(${c} <> '' AND NOT starts_with(${c}, '${PREF_ATUAL}'))`;
+const FICH_FALTA = cif.atual && `(caminho LIKE 'anexos/%' OR caminho LIKE 'fotos/%') AND substring(conteudo FROM 1 FOR ${CIFRA.MAGIA.length + 3}) <> '\\x${CIFRA.MAGIA.toString('hex')}${cif.atual.id}'::bytea`;
+function porCifrar() {
+  if (!cif.atual || faltaAdmin) return null;
+  return Number(get(`SELECT ${Object.entries(CIFRA.COLUNAS).map(([t, cs]) => `(SELECT COUNT(*) FROM ${t} WHERE ${cs.map(falta).join(' OR ')})`).join('+')}+(SELECT COUNT(*) FROM ficheiros WHERE ${FICH_FALTA}) n`).n);
+}
+// → quantas linhas e ficheiros cifrou; ms: tempo que pode gastar; se: só quando ainda não se acabou uma vez com esta chave
+function cifrarPendentes({ ms = Infinity, se = false } = {}) {
+  if (!cif.atual || faltaAdmin || (se && getConfig().dados_cifrados === ESTADO_CIFRA)) return 0;
+  const fim = Date.now() + ms; let feitas = 0;
+  for (const [t, cs] of Object.entries(CIFRA.COLUNAS)) for (let n = 1; n;) {
+    if (Date.now() > fim) return feitas;
+    n = tx(() => {
+      const l = cru(`SELECT ctid::text ct, ${cs.join(',')} FROM ${t} WHERE ${cs.map(falta).join(' OR ')} LIMIT 200`);
+      if (!l.length) return 0;
+      // os consentimentos assinados não se alteram (trigger): aqui muda só a forma como estão guardados, e o resumo SHA-256 de cada um continua a conferir
+      const trig = t === 'consent_docs' && cru("SELECT 1 FROM pg_trigger WHERE tgname='consent_docs_imutavel' AND NOT tgisinternal").length;
+      if (trig) db.exec('ALTER TABLE consent_docs DISABLE TRIGGER consent_docs_imutavel');
+      const feito = P.q(pg(`UPDATE ${t} x SET ${cs.map((c, i) => `${c}=v.c${i}`).join(',')} FROM (VALUES ${l.map(() => `(?::text${',?::text'.repeat(cs.length)})`).join(',')}) v(ct,${cs.map((c, i) => 'c' + i).join(',')}) WHERE x.ctid=v.ct::tid`),
+        l.flatMap(r => [r.ct, ...cs.map(c => (r[c] == null ? null : cif.cifrar(cif.decifrar(r[c]))))])).n;
+      if (trig) db.exec('ALTER TABLE consent_docs ENABLE TRIGGER consent_docs_imutavel');
+      return feito;
+    });
+    feitas += n;
+  }
+  for (;;) {
+    if (Date.now() > fim) return feitas;
+    const f = cru(`SELECT caminho, conteudo FROM ficheiros WHERE ${FICH_FALTA} LIMIT 1`)[0];
+    if (!f) break;
+    run('UPDATE ficheiros SET conteudo=? WHERE caminho=?', cif.cifrarBytes(cif.decifrarBytes(bytes(f.conteudo))), f.caminho); feitas++;
+  }
+  gravarConfig('dados_cifrados', ESTADO_CIFRA); gravarConfig('dados_chave', cif.atual.id); // tudo com a chave atual: a anterior já não faz falta
+  return feitas;
+}
+const estadoCifra = () => ({ ativa: !!cif.atual, origem: cif.atual?.origem || null, por_cifrar: porCifrar(), anterior: cif.todas.length > 1 });
 
 function getConfig() {
   if (!cfgMemo) {
@@ -1260,7 +1329,7 @@ function log(userId, acao, detalhe) {
 }
 
 module.exports = { ISENCOES, AUTOMATISMOS, db, DB_FILE, DATA_DIR, remoto, faltaAdmin, all, get, run, tx, aposCommit, triggersFiscais, exportar, tabelas, colunas,
-  lerFicheiro, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, gravarConfig, estadoSegredos, SEGREDOS_CFG, log, addDays, validarNif, validarDataNasc };
+  lerFicheiro, lerFicheiroCru, gravarFicheiro, apagarFicheiro, listarFicheiros, hashPassword, checkPassword, getConfig, gravarConfig, estadoSegredos, SEGREDOS_CFG, cifrarPendentes, estadoCifra, FICHEIRO_CHAVE: cif.atual?.origem === 'ficheiro' ? cif.ficheiro : null, chaveErrada, cru, pedido, semRestricao, restringir, estadoRls: () => ({ ativo: rlsAtivo, motivo: getConfig().rls_motivo || null }), log, addDays, validarNif, validarDataNasc };
 
 // Faturação de demonstração (DEMO=1, base acabada de semear por esta versão): só aqui, com o módulo completo, porque emite pelo núcleo fiscal,
 // que precisa de db.js inteiro. Aos lotes, cada um na sua transação; um erro fica registado e não impede o arranque (demo-faturacao.js).

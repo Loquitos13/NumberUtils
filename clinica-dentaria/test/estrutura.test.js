@@ -82,7 +82,7 @@ test('cada coluna do CRUD genérico (TABLES) existe na tabela real', () => {
 test('cada tabela referida no SQL dos módulos do servidor existe', () => {
   const faltam = [];
   for (const f of SERVIDOR) {
-    for (const [, t] of ler(f).matchAll(/\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_]+)\b/g)) if (!tabelasBD.has(t) && !/^(pg_class|information_schema)$/.test(t)) faltam.push(`${f}: ${t}`);
+    for (const [, t] of ler(f).matchAll(/\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_]+)\b/g)) if (!tabelasBD.has(t) && !/^(pg_class|pg_trigger|pg_tables|pg_roles|information_schema)$/.test(t)) faltam.push(`${f}: ${t}`);
   }
   assert.deepEqual([...new Set(faltam)], []);
 });

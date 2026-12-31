@@ -69,7 +69,7 @@ const ATO_SQL = `SELECT t.*, s.categoria_clinica, md.nome medico_nome, o.numero 
   LEFT JOIN servicos s ON s.id=t.servico_id LEFT JOIN medicos md ON md.id=t.medico_id LEFT JOIN orcamentos o ON o.id=t.orcamento_id LEFT JOIN marcacoes mk ON mk.id=t.marcacao_id`;
 const lerDados = t => { try { return t.dados_clinicos ? JSON.parse(t.dados_clinicos) : null; } catch { return null; } };
 function ato(id, user) {
-  const t = get(`${ATO_SQL} WHERE t.id=?`, id);
+  const t = D.semRestricao(() => get(`${ATO_SQL} WHERE t.id=?`, id)); // sem as regras por linha: o ato de outro médico é "sem permissão", não "não existe"
   if (!t) throw erro(404, 'Tratamento não encontrado');
   acesso(user, t.paciente_id);
   return t;
@@ -168,7 +168,7 @@ function imagens(pid, q) {
   return { imagens: lista, usado: ANX.usado(pid), limite_ficheiro: ANX.LIMITES.ficheiro, limite_total: ANX.LIMITES.total, tipos: ANX.TIPOS_IMAGEM };
 }
 function anexoImagem(id, user) {
-  const a = get('SELECT * FROM anexos WHERE id=?', id);
+  const a = D.semRestricao(() => get('SELECT * FROM anexos WHERE id=?', id));
   if (!a) throw erro(404, 'Imagem não encontrada');
   acesso(user, a.paciente_id);
   if (!String(a.mime).startsWith('image/')) throw erro(400, 'Este ficheiro não é uma imagem');

@@ -41,13 +41,13 @@ if (isMainThread) {
       tx: 0, refs: 1, n: 0, perdida: false, inicio: null, // n: instruções pedidas até agora (para contar as de cada pedido HTTP)
       // opcoes.multi: várias instruções separadas por ';' (sem parâmetros). Dentro de uma transação cada instrução vai num
       // SAVEPOINT: um erro desfaz só essa instrução (como no SQLite) em vez de deixar a transação inteira abortada.
-      q(sql, params = [], { multi = false, sp = ponte.tx > 0 } = {}) {
+      q(sql, params = [], { multi = false, sp = ponte.tx > 0, papel = null } = {}) {
         // a ligação caiu a meio da transação em curso: o servidor já a desfez, nada do que vier a seguir pode ficar gravado como se fosse dela
         if (ponte.perdida && ponte.tx > 0) throw Object.assign(new Error('Base de dados indisponível: a ligação caiu a meio da operação'), { code: 'INDISPONIVEL', status: 503 });
         ponte.n++;
         // inicio: o BEGIN de uma transação que ainda não fez nada vai à boleia da primeira instrução (menos uma ida ao servidor por transação)
         const pre = ponte.inicio; ponte.inicio = null;
-        try { return pedir({ sql, params, multi, sp, pre }); }
+        try { return pedir({ sql, params, multi, sp, pre, papel }); }
         catch (e) { if (e.code === 'INDISPONIVEL' && ponte.tx > 0) ponte.perdida = true; throw e; }
       },
       fechar() { if (fechada || --ponte.refs > 0) return; try { pedir({ fechar: true }); } finally { fechada = true; abertas.delete(dir); port1.close(); } },
@@ -176,6 +176,8 @@ if (isMainThread) {
     try {
       const db = await (ligacao ||= ligar());
       if (m.fechar) { await db.close(); r = { rows: [], n: 0 }; }
+      // papel (rls.js): muda de papel e corre a consulta no mesmo pedido, que é uma transação implícita: a mudança acaba com ela, também se der erro
+      else if (m.papel) r = await db.exec(`${m.papel}; ${comLiterais(m.sql, m.params)}`);
       else if (!m.sp) r = await (m.pre ? db.exec(`${m.pre}; ${m.sql}`) : m.multi ? db.exec(m.sql) : db.query(m.sql, m.params));
       else {
         // Dentro de uma transação cada instrução vai num SAVEPOINT (um erro desfaz só essa instrução, como no SQLite), e vai numa só ida

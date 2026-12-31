@@ -58,6 +58,7 @@ async function api(method, url, body, { fica = false } = {}) {
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
   if (velho()) return NUNCA;
+  if (r.status === 403 && data && data.codigo === 'rede' && !url.startsWith('login') && !url.startsWith('seguranca')) { showLogin(); const x = $('#login-err'); x.textContent = data.erro; x.classList.remove('hidden'); }
   if (!r.ok) { const e = new Error((data && data.erro) || `Erro ${r.status}`); e.status = r.status; e.codigo = data && data.codigo; throw e; }
   if (method !== 'GET') document.dispatchEvent(new CustomEvent('rc-api', { detail: { metodo: method, url, corpo: body, res: data } })); // rececao.js: lista de saída ao concluir/cobrar
   return data;

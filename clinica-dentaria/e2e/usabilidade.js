@@ -2092,7 +2092,7 @@ async function main() {
           conta: [...document.querySelectorAll('#nm-folha .nm-conta button')].map(b => b.textContent.trim()), fundo: document.querySelector('#nm-folha .nm-painel').getBoundingClientRect().bottom <= innerHeight + 1 }));
         assert.deepEqual(f.itens, lateral.filter(r => !['inicio', 'agenda', 'pacientes', 'comercial'].includes(r)), 'o resto do menu, pela mesma ordem');
         assert.equal(f.sep, 1, 'o separador antes de Configuração'); assert.equal(f.exp, 'true'); assert.equal(f.modal, 'true'); assert.ok(f.dentro, 'o foco não entrou na folha'); assert.equal(f.baixos, 0, 'alvos da folha com menos de 44 px');
-        assert.deepEqual(f.conta, ['Novo paciente', 'Acessibilidade', 'Alterar palavra-passe', 'Sair']); assert.ok(f.fundo, 'a folha sai do ecrã');
+        assert.deepEqual(f.conta, ['Novo paciente', 'Acessibilidade', 'Palavra-passe e dois passos', 'Sair']); assert.ok(f.fundo, 'a folha sai do ecrã');
         for (let i = 0; i < 14; i++) { await page.keyboard.press(i % 5 === 4 ? 'Shift+Tab' : 'Tab'); assert.ok(await page.evaluate(() => !!document.activeElement.closest('#nm-folha')), `o foco saiu da folha ao ${i + 1}.º Tab`); }
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('#nm-folha').isHidden(), true, 'Esc não fechou'); assert.equal(await page.evaluate(() => document.activeElement.id), 'nm-mais', 'o foco não voltou ao botão');
