@@ -1210,9 +1210,11 @@ async function main() {
         const linha = rec.pg.locator('#in-hoje tr', { hasText: meu.nome }).filter({ has: rec.pg.locator('.rc-esp') }).first();
         assert.match(await linha.locator('.rc-esp').innerText(), /chegou agora|espera há \d+ min/);
         assert.ok(/ambar|verde|vermelho/.test(await linha.locator('.rc-esp').getAttribute('class')), 'a espera tem cor');
-        assert.match(await rec.pg.locator('#rc-topo-espera').innerText(), /Sala de espera:\s*[1-9]/);
+        // o contador do topo refresca sozinho (ao mudar de ecrã e de minuto a minuto): pede-se o refrescamento e lê-se só depois de ele acabar, em vez de ler logo
+        const topoEspera = async p => { await p.evaluate(() => rcTopo()); return p.locator('#rc-topo-espera').innerText(); };
+        assert.match(await topoEspera(rec.pg), /Sala de espera:\s*[1-9]/);
         const { pg } = ana; await ana.nav('#/inicio');
-        assert.match(await pg.locator('#rc-topo-espera').innerText(), /À minha espera:\s*[1-9]/);
+        assert.match(await topoEspera(pg), /À minha espera:\s*[1-9]/);
         await pg.click('#rc-topo-espera'); await pg.waitForSelector(`${modalTopo} #rc-sala li`);
         const li = pg.locator(`${modalTopo} #rc-sala li`, { hasText: meu.nome }).last();
         assert.match(await li.innerText(), /chegou agora|espera há \d+ min/);
