@@ -364,6 +364,8 @@ function listaHoje() {
       nome: p.nome, paciente_id: p.id, telemovel: p.telemovel, email: p.email, acao: 'mensagem', modelo: 'Revisão anual', ordem: p.ultima });
     if (rev.length > lim) itens.revisoesEmEspera = rev.length - lim;
   }
+  // chamadas de retorno (automacoes.js): quem recebeu o e-mail e o SMS e continua sem consulta marcada
+  for (const t of require('./automacoes').paraTelefonar(agora)) if (!itens.some(i => i.tipo === 'revisao' && i.paciente_id === t.paciente_id)) por(9, t);
   itens.sort((a, b) => a.grupo - b.grupo || String(a.ordem).localeCompare(String(b.ordem)));
   return itens;
 }

@@ -246,9 +246,11 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Endereço público da aplicação', inp('url_publica', c.url_publica, `type="url" placeholder="${esc(location.origin)}"`), 's2')}
       ${fld('Enviar a partir das', inp('envio_de', c.envio_de || '08:00', 'type="time"'))}${fld('e até às', inp('envio_ate', c.envio_ate || '21:00', 'type="time"'))}
       <div class="s4 small muted">O endereço público é o que o paciente abre a partir da mensagem para confirmar ou avisar que não pode vir. Os envios automáticos só levam essa ligação se ele estiver preenchido.</div>
+      <div class="s4" id="cf-auto"></div>
       <div class="s4 row" style="margin-top:8px"><button type="button" id="msg-test-email">Testar e-mail</button><button type="button" id="msg-test-sms">Testar SMS</button><div class="spacer"></div><button class="primary" id="msg-save">Guardar</button></div>
     </form>`;
     const form = $('#cf-msg');
+    autoConfig($('#cf-auto'), c); // chamadas de retorno, lista de espera, avaliações (automacoes.js)
     const forn = $('#smtp-forn'), nota = () => { $('#smtp-nota').textContent = SMTP[forn.value]?.[4] || 'Use os dados de envio (SMTP) da conta de e-mail da clínica. Confirme sempre com «Testar e-mail».'; };
     forn.onchange = () => { const v = SMTP[forn.value]; if (v) { if (v[1]) form.smtp_host.value = v[1]; form.smtp_porta.value = v[2]; form.smtp_seguranca.value = v[3]; App.dirty = true; } nota(); };
     nota();
@@ -265,7 +267,7 @@ route('config', async (view, [sec = 'clinica']) => {
     const guardar = async () => {
       const f = readForm(form);
       for (const [a] of AUTOS) { const k = a + '_canais'; f[k] = [f[k + '_sms'] && 'sms', f[k + '_email'] && 'email'].filter(Boolean).join(','); delete f[k + '_sms']; delete f[k + '_email']; f[a + '_auto'] = String(f[a + '_auto']); }
-      f.url_publica = String(f.url_publica || '').trim().replace(/\/+$/, '');
+      f.url_publica = String(f.url_publica || '').trim().replace(/\/+$/, ''); autoGuardar(f);
       await PUT('config', f); await refreshLookups(); App.dirty = false;
     };
     $('#msg-save').onclick = async () => { await act(guardar, 'Configuração guardada'); };

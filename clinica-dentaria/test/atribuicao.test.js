@@ -237,7 +237,7 @@ test('o médico só vê as suas consultas na agenda; uma consulta sua com um pac
 // rotas sem dados de pacientes (ou só de administrador); todas as outras têm de estar em ROTAS ou LISTAS
 const SEM_PACIENTE = ['logout', 'me', 'password', 'config', 'servicos-frequentes', 'lookups', 'users', 'importar', 'pesquisa-vagas', 'bloqueios', 'feriados',
   'stocks', 'estatisticas', 'logs', 'backup', 'fiscal', 'saft', 'admin' /* só administradores */, 'agenda' /* o médico só recebe as suas consultas (agendaPara) */,
-  'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */];
+  'comercial' /* só admin e receção, que veem todos os pacientes; o médico recebe 403 (teste abaixo) */, 'automacoes' /* idem */];
 test('router: cada rota da API está classificada (com ou sem dados de pacientes)', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const router = src.slice(src.indexOf('async function api('), src.indexOf('// ---------- ficheiros estáticos'));
@@ -257,6 +257,13 @@ test('router: cada rota da API está classificada (com ou sem dados de pacientes
 test('comercial: o médico e o assistente não entram (nem veem nomes de pacientes que não são seus)', async () => {
   for (const quem of ['medA', 'medB', 'assistente']) for (const url of ['comercial/hoje', 'comercial/contactos', 'comercial/campanhas', `comercial/historico?paciente_id=${P1}`, 'comercial/indicadores'])
     assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
+});
+
+test('automações (lista de espera, avaliações, chamadas de retorno): o médico e o assistente não entram', async () => {
+  for (const quem of ['medA', 'medB', 'assistente']) for (const url of ['automacoes', 'automacoes/vagas?de=2031-01-01', 'automacoes/vaga?medico_id=1&inicio=2031-01-01T10:00&fim=2031-01-01T10:30', 'automacoes/avaliacoes', 'automacoes/retorno/ensaio'])
+    assert.equal((await pedido('GET', url, { ck: ck[quem] })).status, 403, `${quem} ${url}`);
+  assert.equal((await pedido('POST', 'automacoes/vaga', { ck: ck.medA, corpo: { medico_id: MA, inicio: '2031-06-02T10:00', fim: '2031-06-02T10:30' } })).status, 403);
+  assert.equal((await pedido('GET', 'automacoes/avaliacoes', { ck: ck.rececao })).status, 200);
 });
 
 // ---------- atribuir / retirar ----------

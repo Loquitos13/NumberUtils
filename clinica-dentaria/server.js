@@ -860,7 +860,8 @@ const enviarMensagens = (body, user, base) => COM.enviarA({ modelo_id: body.mode
 
 // mensagens automáticas (lembretes, faltas, aniversários, revisões, pós-consulta): a cada 5 minutos no processo permanente (setInterval) ou
 // pelo cron do alojamento (GET /api/cron/lembretes). As regras estão em comunicacao.js. → número de lembretes enviados nesta execução
-const lembretesAutomaticos = async opcoes => (await COM.automaticos(opcoes)).lembretes;
+const AUTO = require('./automacoes').ligar({ guardarMarcacao, baseDe, feriadosAno }); // chamadas de retorno, vaga → lista de espera, pedido de avaliação
+const lembretesAutomaticos = async opcoes => (await AUTO.automaticos(opcoes)).lembretes;
 
 // ---------- tarefas agendadas pelo alojamento (modo remoto: não há processo permanente para os setInterval) ----------
 // GET /api/cron/lembretes e GET /api/cron/diario, com Authorization: Bearer <CRON_SECRET> (é o que o cron da Vercel envia). Sem sessão: a rota
@@ -875,7 +876,7 @@ async function cron(req, tarefa) {
   if (req.method !== 'GET') throw new HttpError(405, 'Método não suportado');
   exigirCron(req);
   // diario: o cron pode correr uma só vez por dia (janela do lembrete até ao fim do dia); 22 s de envios, que o pedido tem 30
-  if (tarefa === 'lembretes') return { ok: true, ...await COM.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
+  if (tarefa === 'lembretes') return { ok: true, ...await AUTO.automaticos({ diario: true, prazo: Date.now() + 22e3 }) };
   if (tarefa === 'diario') { // repetir não faz mal: verificar é idempotente e as limpezas só apagam o que já expirou
     const v = FISCAL.verificar({ completo: false }), t = Date.now();
     return { ok: true, integridade: { ok: v.ok, verificados: v.verificados, problemas: v.problemas.length, bloqueada: v.bloqueada }, cheques: CHEQUE.atualizar(),
@@ -1245,6 +1246,7 @@ async function api(req, res, url) {
 
   const user = currentUser(req);
   if (!user) throw new HttpError(401, 'Sessão expirada. Inicie sessão novamente.');
+  AUTO.aproveitar(); // pedidos de avaliação vencidos (o atraso conta-se em horas)
   COM.aproveitar(); // mensagens por reenviar: aproveita a atividade (no alojamento o cron é diário); no máximo uma leitura de 5 em 5 minutos
 
   const [r0, r1, r2_] = parts;
@@ -1725,6 +1727,7 @@ async function api(req, res, url) {
         return { formacao: !!body.ativo };
       }
       return FISCAL.api(m, r1, /^\d+$/.test(r2_ || '') ? Number(r2_) : null, body, user, res);
+    case 'automacoes': return AUTO.rota(m, r1, r2_, body, user, q, baseDe(req)); // só admin e receção (o módulo recusa os outros perfis)
     case 'comercial': return COMERCIAL.api(m, parts, body, user, q); // só admin e receção (o módulo recusa os outros perfis)
     case 'saft': requireAdmin(user); return SAFT.api(m, r1, q, user, res, body); // SAF-T (PT): só administradores
     case 'backup': requireAdmin(user);
@@ -1771,6 +1774,7 @@ async function tratar(req, res) {
         { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     }
     if (url.pathname.startsWith('/c/')) return await COM.paginaPublica(req, res, url, ipDe(req)); // respostas do paciente às mensagens: sem sessão, com token
+    if (url.pathname.startsWith('/r/')) return await AUTO.paginaPublica(req, res, url, ipDe(req)); // aceitar uma vaga, avaliar a consulta: sem sessão, com token
     if (url.pathname === '/portal' || url.pathname.startsWith('/portal/')) return await PORTAL.tratar(req, res, url); // Área do paciente: sessão própria, nunca a das contas internas
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const out = await api(req, res, url);

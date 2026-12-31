@@ -453,6 +453,7 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `anamnese_respostas` | Respostas de cada paciente à anamnese. | paciente_id, pergunta_id, valor |
 | `anexos` | Ficheiros do paciente (RX, fotografias, consentimentos); o conteúdo fica na tabela `ficheiros`, com o caminho `anexos/` + `ficheiro`. | id, paciente_id, nome_original, ficheiro, mime, tamanho, categoria, descricao, dente, data, criado_por, criado_em |
 | `armazens` | Armazéns de stock. | id, nome, ativo |
+| `avaliacoes` | Pedidos de avaliação enviados depois da consulta e a resposta do paciente: nota de 1 a 5 e, nas notas de 1 a 3, o comentário (só para a clínica). Um pedido por marcação; guarda só o resumo SHA-256 do token da ligação. | id, paciente_id, marcacao_id, medico_id, token, pedido_em, nota, comentario, respondeu_em |
 | `bloqueios` | Bloqueios de agenda (férias, ausências). | id, medico_id, inicio, fim, tipo, motivo, criado_por |
 | `campanha_destinatarios` | Comercial: a quem cada campanha foi enviada (paciente ou contacto), por que canal, para que destino e com que resultado. As mensagens a pacientes ficam também em `sms_historico`. | id, campanha_id, paciente_id, contacto_id, canal, destino, estado |
 | `campanhas` | Comercial: campanhas de mensagens enviadas — nome, segmento (filtros em JSON), modelo, canais, quantos ficaram de fora por falta de consentimento ou de contacto, quem enviou e quando. | id, nome, segmento, modelo_id, canais, excluidos, user_id, criado_em |
@@ -483,8 +484,11 @@ Todos abortam a instrução com a mensagem `Documento emitido: não pode ser alt
 | `produtos` | Produtos de stock (consumíveis; não são artigos de faturação). | id, codigo, nome, familia, unidade, stock_min, stock_ideal, preco_custo, fornecedor, ativo |
 | `proteses` | Trabalhos de laboratório. | id, paciente_id, medico_id, laboratorio_id, tipo, descricao, dentes, cor, referencia, data_emissao, data_prevista, data_envio, data_rececao, data_entrega, fase, custo, notas |
 | `razoes_visita` | Razões da primeira visita. | id, abreviatura, descricao, ativo |
+| `retornos` | Chamadas de retorno: uma linha por paciente e por ciclo (`ref` é o dia da última consulta), com a data de cada passo — e-mail, SMS, entrada na lista de telefonemas do Comercial — e como fechou (marcou consulta ou deixou de autorizar mensagens). | id, paciente_id, ref, iniciado_em, email_em, sms_em, telefone_em, fechado_em, fecho |
 | `seguimentos` | Comercial: o que a receção já tratou, adiou ou deu como perdido na lista «Hoje». Uma linha por assunto (`chave`, por exemplo `f:<marcação>` para uma falta); `ate` é a data até à qual o assunto fica fora da lista. | id, chave, estado, ate, nota, titulo, user_id, data |
 | `series` | Numeração dos documentos anteriores à faturação certificada (legado); os documentos novos usam `series_fiscais`. | id, tipo, ano, prefixo, ultimo |
 | `sms_historico` | Histórico de SMS e e-mails enviados (com a origem: envio manual, automatismo ou campanha). | id, paciente_id, telefone, texto, data, estado, user_id, canal, erro, marcacao_id, origem, contacto_id, reenvios, proxima_em, carga |
 | `sms_modelos` | Modelos de mensagens. | id, nome, texto, ativo, assunto |
 | `tentativas_login` | Falhas de login recentes por endereço, por conta e por conta+endereço (bloqueio temporário); as entradas expiram ao fim de 15 minutos. | chave, n, t |
+| `vaga_avisos` | Lista de espera: vagas livres da agenda avisadas a quem está à espera (médico, início e fim, quem avisou e quando). `paciente_id` é quem ficou com a vaga — o primeiro a aceitar — e `marcacao_id` a marcação criada. | id, medico_id, inicio, fim, criado_por, criado_em, paciente_id, marcacao_id, ocupada_em |
+| `vaga_convites` | Lista de espera: a quem cada aviso de vaga foi enviado. Guarda só o resumo SHA-256 do token da ligação «Quero esta vaga»; serve também para o limite de 2 avisos por pessoa e por dia. | id, aviso_id, espera_id, paciente_id, token, enviado_em |

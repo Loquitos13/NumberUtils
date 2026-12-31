@@ -359,6 +359,62 @@ module.exports = function semearDemoAlargado({ run, all }) {
   const seguinte = novas.filter(m => m.d === amanha && m.p.tel);
   if (seguinte[0]) sms.push([seguinte[0].p.id, seguinte[0].p.tel, TEXTO_SMS.lembrete, `${data(0)} 08:05:00`, 'erro', null, 'sms', 'Saldo de SMS insuficiente', seguinte[0].id, 'lembrete', 3, null]);
   if (seguinte[1]) sms.push([seguinte[1].p.id, seguinte[1].p.tel, TEXTO_SMS.lembrete, `${data(0)} 08:05:00`, 'erro', null, 'sms', 'Sem resposta do fornecedor', seguinte[1].id, 'lembrete', 1, `${data(1)} 08:00:00`]);
+  // ---------- mensagens que trabalham sozinhas (automacoes.js): avaliações, chamadas de retorno e uma vaga avisada à lista de espera ----------
+  {
+    const resumo = t => require('node:crypto').createHash('sha256').update(t).digest('hex'); // as ligações de demonstração não se abrem: fica só o resumo, como nas verdadeiras
+    // avaliações das últimas semanas: quase todas boas, duas com reparos (o comentário fica só para a clínica), três sem resposta
+    const COMENT = { 2: 'Esperei quase 40 minutos depois da hora marcada e ninguém avisou.', 3: 'O tratamento correu bem, mas não percebi bem o orçamento que me deram no fim.' };
+    const NOTAS_D = [5, 5, 4, 5, null, 5, 3, 5, 4, 5, null, 5, 2, 5, 4, 5, 5, null, 4, 5];
+    const jaPediu = new Set(), aval = [];
+    for (const m of novas.filter(m => m.estado === EST['Concluída'] && m.d <= -1 && m.d >= -45 && m.p.email && !m.p.menor).reverse()) {
+      if (jaPediu.has(m.p.id) || aval.length >= NOTAS_D.length) continue;
+      jaPediu.add(m.p.id);
+      const nota = NOTAS_D[aval.length], pedido = `${m.iso}T${hm(Math.min(m.fim + 120, 1200))}`;
+      aval.push([m.p.id, m.id, m.med, resumo('demo-avaliacao-' + m.id), pedido, nota, COMENT[nota] || null, nota ? `${data(Math.min(0, m.d + 1))}T${p2(8 + aval.length % 12)}:${p2(7 + aval.length * 2)}` : null]);
+      sms.push([m.p.id, m.p.email, 'Como correu a sua consulta?\n\nOlá, obrigado pela sua visita à clínica.\nComo correu a consulta? Demora 10 segundos: https://clinica.example/r/a…', pedido.replace('T', ' ') + ':00', 'enviado', null, 'email', null, m.id, 'avaliacao', 0, null]);
+    }
+    inserir('avaliacoes', ['paciente_id', 'marcacao_id', 'medico_id', 'token', 'pedido_em', 'nota', 'comentario', 'respondeu_em'], aval, false);
+    // chamadas de retorno: nove fichas antigas que não vêm há 7 a 11 meses e não têm consulta marcada. Sete já vão a meio da sequência
+    // (três à espera do SMS, duas à espera do telefonema, duas na lista «Hoje» do Comercial); as outras duas são as que o ensaio conta.
+    const RET = [['Ezequiel Frazão', 'M', 1958], ['Belmiro Carrapato', 'M', 1949], ['Pulquéria Azinhaga', 'F', 1972], ['Tertuliano Marmeleiro', 'M', 1966], ['Venância Cabanelas', 'F', 1981],
+      ['Eleutério Lamegal', 'M', 1954], ['Hermengarda Póvoas', 'F', 1963], ['Sinforosa Tramagal', 'F', 1977], ['Quintino Sardoal', 'M', 1989]];
+    const fechados = new Set([...feriados].map(f => f.slice(5)));
+    const diaAntigo = n => { while (dia(n).getDay() === 0 || dia(n).getDay() === 6 || fechados.has(data(n).slice(5))) n--; return n; };
+    const R = RET.map(([nome, genero, ano], i) => ({ nome, genero, ano, i, ultima: diaAntigo(-(205 + i * 17)), tel: '9000005' + p2(i + 1), email: i % 4 === 3 ? null : semAcentos(nome.split(' ')[0]) + '@example.com', med: 1 + (i % 2) * 4 }));
+    const idsR = inserir('pacientes', ['numero', 'nome', 'data_nasc', 'genero', 'telemovel', 'email', 'morada', 'cod_postal', 'localidade', 'medico_id', 'entidade_id', 'rgpd_consent', 'rgpd_data', 'sms_ok', 'email_ok', 'criado_em'],
+      R.map(p => [++numero, p.nome, `${p.ano}-${p2(1 + p.i % 12)}-${p2(3 + p.i * 2)}`, p.genero, p.tel, p.email, `${RUAS[p.i % RUAS.length]}, ${201 + p.i * 4}`, `4400-${String(310 + p.i * 9)}`, 'Vila Nova de Gaia', p.med, 1,
+        1, data(p.ultima - 300), 1, 1, `${data(p.ultima - 300)} 10:${p2(10 + p.i)}:00`]));
+    R.forEach((p, i) => { p.id = idsR[i]; });
+    inserir('marcacoes', ['paciente_id', 'medico_id', 'gabinete_id', 'servico_id', 'inicio', 'fim', 'estado_id', 'primeira', 'criado_por', 'criado_em'],
+      R.map(p => [p.id, p.med, GAB[p.med], SV[p.med === 5 ? 'H001' : 'C001'].id, `${data(p.ultima)}T11:00`, `${data(p.ultima)}T11:30`, EST['Concluída'], 0, rececao, `${data(p.ultima - 12)} 10:00:00`]), false);
+    const PASSOS = [[-3, null, null], [-5, null, null], [-6, null, null], [-12, -5, null], [-13, -6, null], [-19, -12, -4], [-21, -14, -6]]; // dias: entrada (e-mail), SMS, lista de telefonemas
+    const T = n => (n == null ? null : `${data(n)}T10:05`);
+    const TXT_RET = 'já passaram 7 meses desde a sua última consulta na clínica.';
+    inserir('retornos', ['paciente_id', 'ref', 'iniciado_em', 'email_em', 'sms_em', 'telefone_em'], R.slice(0, PASSOS.length).map((p, i) => {
+      const [ini, s0, t] = PASSOS[i], s = p.email ? s0 : ini; // sem e-mail: começa logo no SMS
+      const ola = `Olá ${p.nome.split(' ')[0]}, `;
+      if (p.email) sms.push([p.id, p.email, `Está na altura da sua consulta de rotina\n\n${ola}${TXT_RET} Para marcar, ligue-nos ou responda a este e-mail.`, `${data(ini)} 10:05:00`, 'enviado', null, 'email', null, null, 'retorno', 0, null]);
+      if (s != null) sms.push([p.id, p.tel, `${ola}${TXT_RET} Para marcar a consulta de rotina ligue-nos. Sair: https://clinica.example/c/…`, `${data(s)} 10:05:00`, 'enviado', null, 'sms', null, null, 'retorno', 0, null]);
+      return [p.id, data(p.ultima), T(ini), p.email ? T(ini) : null, T(s), T(t)];
+    }), false);
+    // lista de espera: mais duas pessoas para um médico com uma tarde livre no próximo dia útil, e essa vaga já avisada (ninguém aceitou ainda)
+    let vaga = null;
+    for (const med of [1, 2, 5, 3, 4]) {
+      const k = `m${med}|${data(amanha)}`;
+      if (!DIAS[med].includes(dia(amanha).getDay())) continue; // não trabalha nesse dia
+      const [de0, ate0] = dia(amanha).getDay() === 6 ? [600, 750] : [900, 1050]; // ao sábado só há manhã
+      for (let t = de0; t <= ate0 && !vaga; t += 15) if (!choque(k, t, t + 30)) vaga = { med, t };
+      if (vaga) break;
+    }
+    if (vaga) {
+      const naLista = new Set([5, A(6), A(12), A(20)]);
+      const quem = pool.filter(p => !p.antigo && !p.menor && p.tel && !naLista.has(p.id) && !noDia.get(data(amanha))?.has(p.id)).slice(-2);
+      inserir('lista_espera', ['paciente_id', 'medico_id', 'servico_id', 'preferencia', 'notas', 'criado_em'], quem.map((p, i) => [p.id, vaga.med, SV.C001.id, i ? (vaga.t < 780 ? 'Manhãs' : 'Tardes') : null, i ? null : 'Pode vir em qualquer dia, com um dia de aviso', `${data(-4 + i)} 11:${p2(15 + i * 20)}:00`]), false);
+      const [aviso] = inserir('vaga_avisos', ['medico_id', 'inicio', 'fim', 'criado_por', 'criado_em'], [[vaga.med, `${data(amanha)}T${hm(vaga.t)}`, `${data(amanha)}T${hm(vaga.t + 30)}`, rececao, `${data(0)}T09:12`]]);
+      inserir('vaga_convites', ['aviso_id', 'paciente_id', 'token', 'enviado_em'], quem.map(p => [aviso, p.id, resumo('demo-vaga-' + p.id), `${data(0)}T09:12`]), false);
+      for (const p of quem) sms.push([p.id, p.tel, `Olá, abriu uma vaga na clínica: ${data(amanha).split('-').reverse().join('/')} às ${hm(vaga.t)}. Fica com ela quem responder primeiro: https://clinica.example/r/v…`, `${data(0)} 09:12:00`, 'enviado', rececao, 'sms', null, null, 'vaga', 0, null]);
+    }
+  }
   sms.sort((a, b) => a[3].localeCompare(b[3])); // o histórico lista do mais recente para o mais antigo pela ordem de registo
   inserir('sms_historico', ['paciente_id', 'telefone', 'texto', 'data', 'estado', 'user_id', 'canal', 'erro', 'marcacao_id', 'origem', 'reenvios', 'proxima_em'], sms, false);
 

@@ -1284,6 +1284,46 @@ async function main() {
       await fecharModais();
       return `NC de ${ft.numero} em nome de ${ft.cliente_nome}`;
     });
+    // ---------- mensagens que trabalham sozinhas (automacoes.js) ----------
+    await check('Mensagens automáticas: retorno com ensaio, vaga e avaliação no ecrã dos lembretes, com pré-visualização; sem scroll horizontal a 390 e 1400 px', async () => {
+      const sobra = () => page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth));
+      let n;
+      for (const w of [1400, 390]) {
+        await page.setViewportSize({ width: w, height: 900 }); await nav('#/config/mensagens'); await page.waitForSelector('#au-ret .au-ensaio-n', { state: 'attached' });
+        assert.deepEqual(await page.$$eval('#cf-auto > details', ds => ds.map(d => d.id)), ['au-conf', 'au-ret', 'au-vaga', 'au-aval'], 'as quatro no mesmo sítio');
+        await page.evaluate(() => document.querySelectorAll('#cf-auto > details').forEach(d => { d.open = true; }));
+        assert.ok(await sobra() <= 0, `scroll horizontal a ${w} px`);
+        n = Number(await page.textContent('#au-ret .au-ensaio-n b').then(t => t.replace(/\D/g, '')));
+        assert.ok(n >= 1, 'o ensaio diz quantas pessoas seriam abrangidas');
+      }
+      assert.equal(await page.isChecked('#au-ret [name=retorno_auto]'), false, 'desligado por omissão'); assert.equal(await page.isChecked('#au-aval [name=avaliacao_auto]'), false);
+      await page.setViewportSize({ width: 1366, height: 768 }); await nav('#/config/mensagens'); await page.waitForSelector('#au-ret .au-ensaio-n', { state: 'attached' });
+      await page.evaluate(() => { document.querySelector('#au-aval').open = true; }); await page.click('[data-au-previa="avaliacao"]');
+      const m = page.locator('.modal-bg:last-of-type .modal'); await m.locator('.au-msg').first().waitFor();
+      assert.match(await m.textContent(), /Olá Maria, obrigado pela sua visita/); assert.ok(!/\{[a-z_]+\}/.test(await m.locator('.au-msg').first().textContent()), 'sem variáveis por trocar');
+      await fecharModais();
+      return `ensaio: ${n} pessoas`;
+    });
+    await check('Vaga → lista de espera: a vaga avisada mostra «Aviso enviado a N» na agenda e diz quem falta responder; Relatórios › Avaliações com média e comentários', async () => {
+      const v = await page.evaluate(async () => (await GET(`automacoes/vagas?de=${isoDate()}&ate=${addDays(isoDate(), 14)}`))[0]);
+      assert.ok(v && v.n >= 1, 'a demonstração traz uma vaga avisada');
+      for (const w of [1366, 390]) {
+        await page.setViewportSize({ width: w, height: w < 500 ? 844 : 768 }); await nav('#/agenda/' + v.inicio.slice(0, 10)); await page.waitForSelector('.vaga-aviso');
+        assert.equal(await page.textContent('.vaga-aviso'), `Aviso enviado a ${v.n}`);
+        const cx = await page.$eval('.vaga-aviso', e => { const r = e.getBoundingClientRect(), c = e.parentElement.getBoundingClientRect(); return { dentro: r.left >= c.left - 1 && r.right <= c.right + 1, alt: r.height }; });
+        assert.ok(cx.dentro, 'o aviso cabe na coluna do médico'); if (w < 500) assert.ok(cx.alt >= 32, `alvo de toque: ${cx.alt} px`);
+      }
+      await page.$eval('.vaga-aviso', e => e.click());
+      const m = page.locator('.modal-bg:last-of-type .modal'); await m.waitFor();
+      assert.match(await m.textContent(), /Ainda ninguém aceitou/); await fecharModais();
+      await nav('#/avaliacoes'); await page.waitForSelector('.au-media');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'sem scroll horizontal a 390 px');
+      assert.match(await page.textContent('.au-media'), /Média \d,\d em 5/); assert.ok(await page.locator('td.au-com:not(:empty)').count() >= 1, 'comentários das notas baixas');
+      await page.setViewportSize({ width: 1366, height: 768 });
+      // a página pública não diz se a ligação existiu: resposta igual para qualquer token errado, sem sessão e em português
+      const r = await ctx.request.get(base + '/r/vAAAAAAAAAAAAAAAAAAAAAA'); assert.equal(r.status(), 404); assert.match(await r.text(), /já não é válida/);
+      return `vaga de ${v.inicio.replace('T', ' ')} avisada a ${v.n}`;
+    });
     await check('Segurança: Content-Security-Policy na aplicação interna, sem código em linha', async () => {
       const cab = async u => (await page.request.get(base + u)).headers()['content-security-policy'] || '';
       const pol = await cab('/');
