@@ -352,6 +352,7 @@ function painelLinhas(p) {
     lin(u.falhados_24h > 20 ? false : null, 'Tentativas de entrada falhadas', `${u.falhados_24h} nas últimas 24 horas.`, '#/config/registos', 'Ver registos'),
     ...entidadesPainel(p),
     demoFatSeguir(p.dados?.demo_faturacao) ? lin(false, 'Dados de demonstração', `A preparar a faturação de exemplo: <span class="demo-fat">${demoFatTexto(p.dados.demo_faturacao)}</span>. Avança sozinha enquanto um administrador tiver a aplicação aberta; esta linha desaparece quando acabar.`, '', '') : '',
+    p.dados?.demo_repor && !p.dados.demo_faturacao ? lin(null, 'Dados de demonstração', 'Esta instalação é de demonstração. <button type="button" class="sm" data-demo-repor>Repor os dados de demonstração</button>', '', '') : '',
   ].filter(Boolean);
 }
 // Dados de demonstração num alojamento (DEMO=1): a faturação de exemplo faz-se aos lotes. Enquanto houver trabalho, o browser do administrador
@@ -408,3 +409,15 @@ async function painelAdmin(body) {
     </div>
     <div class="small muted" style="margin-top:12px">Versão ${esc(p.versao)} · ${p.alojamento === 'remoto' ? 'alojada na Internet, com base de dados externa' : 'instalada neste computador'}</div>`;
 }
+
+// Repor os dados de demonstração (só instalações com DEMO=1): apaga TUDO e volta a criar os dados de exemplo. Pede a palavra-passe do administrador.
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('[data-demo-repor]')) return;
+  modal({ title: 'Repor os dados de demonstração', body: `<p class="alert danger">Apaga <b>tudo</b> o que está nesta instalação (pacientes, agenda, documentos, utilizadores, configuração) e volta a criar os dados de exemplo. Não se pode desfazer.</p>
+    <div class="form-grid">${fld('A sua palavra-passe', '<input type="password" id="dr-pw" autocomplete="current-password">', 's4')}</div>
+    <p class="small muted" style="margin:10px 0 0">Depois de repor, entre de novo como administrador com a palavra-passe definida no alojamento. A faturação de exemplo demora alguns minutos a ficar completa.</p>`,
+  buttons: [{ label: 'Cancelar' }, { label: 'Apagar tudo e repor', cls: 'danger', onClick: async c => {
+    await api('POST', '/admin/demo-repor', { password: $('#dr-pw', c.body).value });
+    toast('Dados apagados. A recriar a demonstração…'); setTimeout(() => location.reload(), 4000);
+  } }] });
+});

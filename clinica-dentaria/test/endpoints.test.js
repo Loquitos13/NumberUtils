@@ -63,7 +63,7 @@ const ep = (acesso, metodo, url, corpo, extra = {}) => E.push({ acesso, metodo, 
 ep('sempre', 'GET', 'me'); ep('sempre', 'POST', 'password', {});
 ep('todos', 'GET', 'config'); ep('admin', 'PUT', 'config', {});
 ep('todos', 'GET', 'servicos-frequentes'); ep('todos', 'GET', 'lookups');
-ep('admin', 'GET', 'admin'); ep('admin', 'POST', 'admin/demo', {}); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
+ep('admin', 'GET', 'admin'); ep('admin', 'POST', 'admin/demo', {}); ep('admin', 'POST', 'admin/demo-repor', {}); ep('admin', 'GET', 'users'); ep('admin', 'POST', 'users', {}); ep('admin', 'PUT', `users/${N}`, {}); ep('admin', 'DELETE', `users/${N}`);
 ep('admin', 'POST', 'importar/pacientes', {});
 ep('admin', 'GET', 'importar'); ep('admin', 'GET', 'importar/modelo'); ep('admin', 'GET', `importar/relatorio/${N}`); ep('admin', 'POST', 'importar/analisar', {}); ep('admin', 'POST', 'importar/desfazer', {});
 const TABELAS = { especialidades: 1, medicos: 1, gabinetes: 1, estados: 1, razoes_visita: 1, feriados: 1, entidades: 1, servicos: 1, laboratorios: 0, armazens: 1,
@@ -447,4 +447,11 @@ test('painel do administrador: estado do sistema numa leitura, sem segredos', as
   assert.equal(p.fiscal.ambiente, 'preparacao');
   assert.ok(p.numeros.pacientes >= 0 && p.dados.base_bytes > 0 && p.utilizadores.sessoes.length >= 1);
   assert.doesNotMatch(JSON.stringify(p), /pass_hash|PRIVATE KEY|token/i);
+});
+
+test('admin/demo-repor: fora de uma instalação de demonstração alojada não apaga nada', async () => {
+  const antes = D.get('SELECT COUNT(*)::int n FROM pacientes').n;
+  const r = await pedido('POST', '/api/admin/demo-repor', { ck: ck.admin, corpo: { password: 'admin' } });
+  assert.equal(r.status, 400); assert.match(r.texto, /demonstração alojada/);
+  assert.equal(D.get('SELECT COUNT(*)::int n FROM pacientes').n, antes);
 });
