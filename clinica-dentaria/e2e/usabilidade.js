@@ -1292,6 +1292,100 @@ async function main() {
       });
     } finally { await rec.c.close(); await ana.c.close(); }
 
+    // ---------- odontograma: registar um tratamento (dente → tratamento → «Por fazer» / «Feito hoje») ----------
+    {
+      const med = await sessao('ana'); const pg = med.pg;
+      try {
+        const pid = await pg.evaluate(async () => (await POST('t/pacientes', { nome: 'Ulrico Registo-Teste', data_nasc: '1984-05-06' })).id);
+        const atos = () => pg.evaluate(pid => GET(`pacientes/${pid}/tratamentos`), pid);
+        const ultimo = re => pg.waitForFunction(re => new RegExp(re).test(document.querySelector('#od-ultimo')?.textContent || ''), re, { timeout: 3000 });
+        await check('Odontograma: dente → tratamento → «Feito hoje» em 3 toques; a frase diz o que vai ficar e o registo fecha a seleção', async () => {
+          await med.nav(`#/paciente/${pid}/odontograma`); await pg.waitForSelector('#od-feito');
+          // a ordem do ecrã é a do pensamento: os tratamentos vêm antes dos dois botões, e os dois estados têm um só nome
+          assert.ok(await pg.evaluate(() => !!(document.querySelector('#tp-list').compareDocumentPosition(document.querySelector('#od-feito')) & Node.DOCUMENT_POSITION_FOLLOWING)), 'os botões de registo deviam vir depois da escolha do tratamento');
+          assert.deepEqual(await pg.$$eval('.od-actions button', l => l.map(b => b.textContent.trim())), ['Por fazer', 'Feito hoje']);
+          const leg = await pg.locator('.odonto-legend').innerText(); assert.ok(/Por fazer/.test(leg) && !/Necess/.test(await pg.locator('#view').innerText()), `vocabulário antigo no ecrã: ${leg}`);
+          assert.ok(await pg.locator('#od-actions.espera').count(), 'sem tratamento escolhido, os botões deviam estar em espera');
+          let n = 0;
+          await pg.click('.tooth[data-n="16"]'); n++;
+          assert.match(await pg.locator('#tp-sel').innerText(), /Dente 16: escolha o tratamento/);
+          await pg.click('.tp-chips .chip >> nth=0'); n++;
+          const nome = await pg.evaluate(() => L().servicos.find(x => x.id === Number(document.querySelector('.tp-chips .chip.on').dataset.sv)).nome);
+          const frase = (await pg.locator('#tp-sel').innerText()).replace(/\s+/g, ' ');
+          assert.ok(frase.includes(`${nome} · dente 16`) && /\d,\d\d\s€/.test(frase), `frase: ${frase}`);
+          await pg.click('#od-feito'); n++; await ultimo(' · dente 16 · feito hoje'); await med.idle();
+          const t = await atos(); assert.deepEqual(t.map(x => [x.estado, x.dente, x.descricao]), [['realizado', '16', nome]]);
+          assert.equal(await pg.locator('.tooth.sel, [data-sv].on').count(), 0, 'depois de registar começa-se do zero');
+          assert.ok(await pg.locator('#od-actions.espera').count(), 'um segundo toque em «Feito hoje» não pode repetir o ato');
+          assert.equal(await pg.locator('.toast').count(), 0, 'a confirmação fica no painel, não num aviso por cima dos botões');
+          assert.equal(n, 3); return `${n} toques → ${nome} · dente 16 · feito hoje`;
+        });
+        await check('Odontograma: «Desfazer» logo a seguir a cada registo (feito, por fazer em vários dentes, e do plano para feito)', async () => {
+          // a médica desfaz o ato que acabou de dar como feito
+          assert.equal(await pg.locator('#od-undo').innerText(), 'Desfazer'); await pg.click('#od-undo'); await ultimo('^Desfeito: '); await med.idle();
+          assert.equal((await atos()).length, 0, 'o ato feito por engano devia ter sido apagado');
+          // vários dentes + faces: a frase diz quantos atos vão ficar
+          const sid = await pg.evaluate(() => L().servicos.find(x => x.ativo && x.por_dente && /Restaura/.test(x.nome)).id);
+          for (const d of [14, 15, 16]) await pg.click(`.tooth[data-n="${d}"] .n`);
+          await pg.click('[data-face="O"]'); await pg.click('[data-face="M"]'); await pg.click(`.tp-i[data-sv="${sid}"]`);
+          const frase = (await pg.locator('#tp-sel').innerText()).replace(/\s+/g, ' ');
+          assert.ok(/· dentes 14, 15, 16 · OM/.test(frase) && /3 ×/.test(frase), `frase: ${frase}`);
+          await pg.click('#od-nec'); await ultimo('dentes 14, 15, 16 · OM · por fazer'); await med.idle();
+          assert.deepEqual((await atos()).map(x => [x.estado, x.dente, x.faces]).sort(), [['planeado', '14', 'OM'], ['planeado', '15', 'OM'], ['planeado', '16', 'OM']]);
+          // ao tocar no dente aparece logo o que lá está por fazer, com «Feito hoje»; desfazer repõe-no no plano
+          await pg.click('.tooth[data-n="15"] .n');
+          assert.match((await pg.locator('#od-histbox').innerText()).replace(/\s+/g, ' '), /Neste dente .*15 OM Por fazer/);
+          await pg.click('#od-histbox [data-done]'); await ultimo('dente 15 · OM · feito hoje'); await med.idle();
+          assert.equal((await atos()).find(x => x.dente === '15').estado, 'realizado');
+          await pg.click('#od-undo'); await ultimo('^Desfeito: '); await med.idle();
+          assert.equal((await atos()).find(x => x.dente === '15').estado, 'planeado', 'desfazer devia repor o ato no plano');
+          // e o último registo «por fazer» também se desfaz de uma vez
+          await pg.click('.tooth[data-n="26"] .n'); await pg.click(`.tp-i[data-sv="${sid}"]`); await pg.click('#od-nec'); await ultimo('dente 26 · por fazer'); await med.idle();
+          await pg.click('#od-undo'); await med.idle(); assert.equal((await atos()).length, 3);
+          return '3 atos por fazer em 6 toques; feito do plano e desfeito';
+        });
+        await check('Odontograma: teclado — dente (Enter), letras procuram o tratamento, Enter escolhe, Enter regista', async () => {
+          await pg.focus('.tooth[data-n="36"]'); await pg.keyboard.press('Enter'); await pg.keyboard.type('destart'); await pg.keyboard.press('Enter');
+          assert.equal(await pg.evaluate(() => document.activeElement.id), 'od-feito', 'depois de escolher, o foco devia estar em «Feito hoje»');
+          await pg.keyboard.press('Enter'); await ultimo(' · dente 36 · feito hoje'); await med.idle();
+          assert.equal(await pg.evaluate(() => document.activeElement.dataset.n), '36', 'o foco devia voltar ao dente');
+          await pg.click('#od-undo'); await med.idle(); return 'Enter, «destart», Enter, Enter';
+        });
+        for (const [w, h] of [[1024, 768], [390, 844]]) await check(`Odontograma a ${w} px: alvos de 40 px no painel de registo, sem scroll horizontal, «Feito hoje» à vista depois de escolher o tratamento`, async () => {
+          await pg.setViewportSize({ width: w, height: h }); await med.nav('#/inicio'); await med.nav(`#/paciente/${pid}/odontograma`); await pg.waitForSelector('#od-feito');
+          await pg.click('.tooth[data-n="46"] .n');
+          const lado = await pg.evaluate(() => document.querySelector('.od-panel').getBoundingClientRect().left >= document.querySelector('.od-chart').getBoundingClientRect().right);
+          if (w >= 1020) { // tablet deitado: painel ao lado do odontograma, tudo sem deslocar a página
+            assert.ok(lado, 'a 1024 px o painel devia estar ao lado do odontograma');
+            assert.ok(await pg.evaluate(() => { const r = document.querySelector('.tp-chips .chip').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'os tratamentos frequentes deviam estar à vista sem deslocar');
+          }
+          await pg.click('.tp-chips .chip >> nth=1');
+          const m = await pg.evaluate(() => { const r = document.querySelector('#od-feito').getBoundingClientRect();
+            return { visto: r.top >= 0 && r.bottom <= innerHeight, sw: document.documentElement.scrollWidth, iw: innerWidth, frase: document.querySelector('#tp-sel').getBoundingClientRect().bottom <= innerHeight,
+              pequenos: [...document.querySelectorAll('.od-panel button, .od-panel input, .od-panel select, .od-panel summary')].filter(b => b.offsetParent && !b.closest('.clin-pend') && b.getBoundingClientRect().height < 39.5).map(b => `${b.id || b.className}:${Math.round(b.getBoundingClientRect().height)}`) }; });
+          assert.ok(m.sw <= m.iw, `scroll horizontal: ${m.sw} > ${m.iw}`);
+          assert.ok(m.visto && m.frase, '«Feito hoje» e a frase deviam estar à vista depois de escolher o tratamento');
+          assert.deepEqual(m.pequenos, [], 'alvos com menos de 40 px');
+          await pg.click('#od-feito'); await ultimo(' · dente 46 · feito hoje'); await med.idle();
+          assert.ok(await pg.evaluate(() => { const r = document.querySelector('#od-undo').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.height >= 39.5; }), '«Desfazer» devia estar à vista');
+          await pg.click('#od-undo'); await med.idle(); return lado ? 'painel ao lado' : 'painel por baixo, rodapé preso';
+        });
+        await pg.setViewportSize({ width: 1366, height: 768 });
+        await check('Consulta sem atos: o ecrã explica de onde vem o valor do botão «Cobrar»', async () => {
+          const m = await pg.evaluate(async () => (await GET('dashboard')).hoje.find(x => x.estado_categoria === 'OUTRAS' && x.cobranca?.estado === 'sem_atos' && x.servico_nome));
+          assert.ok(m, 'sem consultas de hoje por atender');
+          await med.nav('#/consulta/' + m.id); await pg.waitForSelector('#cs-fat');
+          const txt = (await pg.locator('#cs-resumo').innerText()).replace(/\s+/g, ' ');
+          assert.ok(!/Total feito 0,00/.test(txt), 'um total a zero por cima de «Cobrar» com valor baralha');
+          const valor = (await pg.locator('#cs-fat').innerText()).replace(/\s+/g, ' ').replace(/^Cobrar /, '');
+          const exp = (await pg.locator('.cs-proposta').innerText()).replace(/\s+/g, ' ');
+          assert.ok(exp.includes(m.servico_nome) && exp.includes(valor), `explicação: ${exp} · botão: ${valor}`);
+          return exp;
+        });
+        assert.deepEqual(med.erros, [], 'erros na consola do odontograma');
+      } finally { await med.c.close(); }
+    }
+
     // ---------- importar pacientes (Configuração › Sistema › Importar) ----------
     await check('Importar: ficheiro → colunas → ensaio (não grava) → importar → desfazer, sem scroll horizontal a 390 e 1400 px', async () => {
       await page.setViewportSize({ width: 1400, height: 900 }); await nav('#/config/importar'); await page.waitForSelector('#imp-file');
@@ -1426,11 +1520,13 @@ async function main() {
       assert.equal(await page.locator('.pago-por [data-pago].on').textContent(), 'Paciente', 'por omissão paga o paciente');
       await page.click('.tooth[data-n="36"]'); await page.click('#tp-list .tp-i >> nth=0');
       await page.click('.pago-por [data-pago]:not([data-pago=""])'); await toasts();
-      await page.click('#od-feito'); await esperaToast(/pelo cheque n\.º E2E-0001/); await idle();
+      await page.click('#od-feito'); // a confirmação fica no painel, ao lado de "Desfazer"
+      await page.waitForFunction(() => /feito hoje · pelo cheque n\.º E2E-0001/.test(document.querySelector('#od-ultimo')?.textContent || ''), null, { timeout: 3000 }); await idle();
       const ato = await page.evaluate(async pid => (await GET(`pacientes/${pid}/tratamentos`))[0], pid);
       assert.deepEqual([ato.cheque_id, ato.estado, ato.dente], [cid, 'realizado', '36']);
       // a marca "Cheque" no histórico do dente; carregar desliga, "+ Cheque" volta a ligar
-      await page.waitForSelector('#od-histbox [data-chq-des]', { timeout: 3000 }); // o dente continua selecionado
+      assert.equal(await page.locator('.tooth.sel').count(), 0, 'o registo devia fechar a seleção');
+      await page.click('.tooth[data-n="36"]'); await page.waitForSelector('#od-histbox [data-chq-des]', { timeout: 3000 }); // ao tocar no dente vê-se logo o que lá está
       await page.click('#od-histbox [data-chq-des]'); await esperaToast(/volta a ser pago pelo paciente/); await idle();
       await page.click('#od-histbox [data-chq-lig]'); await esperaToast(/pago pelo cheque n\.º E2E-0001/); await idle();
       // faturar o cheque e dar como pago

@@ -1,7 +1,7 @@
 'use strict';
 /* Odontograma: imagens renderizadas de modelos 3D reais (BodyParts3D, CC BY 4.0) em vista vestibular e oclusal,
    com faces clicáveis e símbolos sobrepostos.
-   Notação FDI. Símbolos: vermelho = necessário, azul = feito. */
+   Notação FDI. Símbolos: vermelho = por fazer, azul = feito. */
 
 const COR_NEC = '#d22d3d', COR_FEITO = '#2b58c4';
 

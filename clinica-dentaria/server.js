@@ -255,8 +255,13 @@ function crud(method, table, id, query, body, user) {
   }
   // apagar: tratamentos realizados e próteses só o admin; o plano de tratamentos e o odontograma corrigem-se no dia a dia (fica no log)
   // voltar a planear um realizado abriria caminho a apagá-lo: também só o admin
-  if (method === 'PUT' && table === 'tratamentos' && 'estado' in body && body.estado !== 'realizado' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)) requireAdmin(user);
-  if (method === 'DELETE' && (table === 'proteses' || (table === 'tratamentos' && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)))) requireAdmin(user);
+  // exceção: desfazer um engano no próprio dia. Um ato dado como feito HOJE pelo próprio utilizador (feito_em e feito_por, que só o servidor escreve),
+  // ainda sem documento (acima) nem oferta, pode ser apagado ou voltar a «por fazer» por quem o registou; fica no registo de atividade
+  const feitoHoje = table === 'tratamentos' && id && !!get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado' AND substr(feito_em,1,10)=? AND feito_por=? AND oferta_motivo IS NULL", id, today(), user.id);
+  const desfaz = feitoHoje && (method === 'DELETE' || (method === 'PUT' && 'estado' in body && body.estado !== 'realizado'));
+  if (method === 'PUT' && table === 'tratamentos' && 'estado' in body && body.estado !== 'realizado' && !feitoHoje && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)) requireAdmin(user);
+  if (method === 'DELETE' && (table === 'proteses' || (table === 'tratamentos' && !feitoHoje && get("SELECT 1 FROM tratamentos WHERE id=? AND estado='realizado'", id)))) requireAdmin(user);
+  if (desfaz && !isAdmin(user)) { const t = get('SELECT descricao, dente FROM tratamentos WHERE id=?', id); D.log(user.id, 'desfazer ato feito', `id=${id} "${t.descricao || ''}"${t.dente ? ' dente ' + t.dente : ''} → ${method === 'DELETE' ? 'apagado' : 'por fazer'}`.slice(0, 300)); }
   // o médico só cria, altera e apaga as SUAS ausências (as dos colegas e as da clínica são da receção e do administrador)
   if (table === 'bloqueios' && method === 'POST' && (!body.inicio || !body.fim)) throw new HttpError(400, 'Indique o início e o fim');
   if (table === 'bloqueios' && restrito(user)) {
@@ -287,6 +292,7 @@ function crud(method, table, id, query, body, user) {
       o.user_id = user.id;
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o);
+    if (table === 'tratamentos' && o.estado === 'realizado') { o.feito_em = agora(); o.feito_por = user.id; } // quando e por quem foi dado como feito: é o que permite desfazer no próprio dia
     const conv = table === 'tratamentos' ? CONV.aoCriarAto(o) : null; // convenção do paciente: preço convencionado e o que cabe a cada parte
     const newId = tx(() => {
       if (table === 'pacientes') PORTAL.conferirCadeia(null, o.responsavel_id);
@@ -316,6 +322,10 @@ function crud(method, table, id, query, body, user) {
       if (o.medico_id && Number(o.medico_id) !== get('SELECT medico_id FROM pacientes WHERE id=?', id).medico_id) medicoNoPaciente(id, o.medico_id, 'Médico assistente', user, 'o atribuir');
     }
     if (table === 'anamnese_perguntas') ANAMNESE.validarPergunta(o, get('SELECT * FROM anamnese_perguntas WHERE id=?', id));
+    if (table === 'tratamentos' && 'estado' in o) { // feito_em acompanha o estado: marca-se ao dar como feito, limpa-se ao voltar atrás
+      const era = get('SELECT estado FROM tratamentos WHERE id=?', id).estado;
+      if (o.estado === 'realizado' && era !== 'realizado') { o.feito_em = agora(); o.feito_por = user.id; } else if (o.estado !== 'realizado') { o.feito_em = null; o.feito_por = null; }
+    }
     FISCAL.dadosMestres(table, id, o);
     tx(() => { if (table === 'pacientes' && 'responsavel_id' in o) PORTAL.conferirCadeia(id, o.responsavel_id); update(table, id, o); if (emailMudou) PORTAL.emailMudadoPelaClinica(id, user); if (table === 'tratamentos') CONV.aoAlterarAto(id); });
     D.log(user.id, `editar ${table}`, `id=${id}`);

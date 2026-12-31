@@ -290,6 +290,8 @@ portal: '1 = a entidade aparece ao paciente na Área do paciente, para indicar o
     conv_estado_em: 'Data e hora da última mudança de `conv_estado`.',
     conv_ref: 'Referência livre desse controlo (n.º da fatura ou do lote no portal da entidade).',
     ajuste_motivo: 'Motivo (opcional) do valor alterado por quem cobrou; o valor em si entra pelo desconto do ato (desconto_pct). Não vai para o documento fiscal.',
+    feito_em: 'Momento em que o ato foi dado como feito (escrito só pelo servidor). Quem o registou pode desfazê-lo no próprio dia, enquanto não houver documento.',
+    feito_por: 'Utilizador que deu o ato como feito (escrito só pelo servidor).',
     dados_clinicos: 'Dados da especialidade pedidos pelo tipo de tratamento (JSON validado: endodontia, implante com lote e UDI, restauração, ortodontia); sem relevância fiscal.',
     fase: 'Fase do plano de tratamento (1, 2, …); vazio = sem fase.',
     alternativa: 'Alternativa do plano a que o ato pertence (A, B, …); enquanto não é escolhida o estado é `proposto`, e os atos das outras ficam `arquivado`.',

@@ -1203,3 +1203,60 @@ table.perio-q input.perio-num { width: 100%; max-width: 44px; min-height: 36px; 
   .cb-ops { white-space: normal; } .cb-ops button { display: block; margin: 6px 0 0; min-height: 32px; }
   .cb-aj-td > * { max-width: calc(100vw - 76px); } .cb-aj .field { flex: 1 1 100%; } .cb-aj button { min-height: 32px; white-space: normal; text-align: left; }
 }
+
+/* ================= ODONTOGRAMA: painel de registo (ronda 6) =================
+   Ordem do painel = ordem do pensamento: dente(s) e faces → o que já lá está → tratamento → frase do que vai ficar + «Por fazer» / «Feito hoje».
+   Alvos de 40 px (luvas, tablet). O rodapé (.od-foot) fica preso ao fundo do ecrã enquanto o painel está à vista. */
+.od-panel { display: flex; flex-direction: column; }
+.od-target { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 0; background: none; min-height: 40px; line-height: 1.35; }
+.od-target b { font-size: 1.2rem; }
+.od-target.od-vazio { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.od-target .faces { margin: 0; }
+.faces .face { width: 40px; height: 40px; }
+#od-imgs { align-self: flex-start; min-height: 40px; margin: 2px 0 0 -8px; }
+.od-passo { margin: 14px 0 6px; font-size: 1rem; font-weight: 600; color: var(--graphite); }
+#od-histbox .od-hist li { min-height: 44px; flex-wrap: wrap; justify-content: flex-end; }
+#od-histbox .od-hist li:has([data-done]) .grow { flex: 1 1 calc(100% - 26px); } /* por fazer: o nome numa linha, «Feito hoje» e «Agendar» por baixo, sem o espremer */
+.od-panel .od-hist button.sm { min-height: 40px; flex-shrink: 0; }
+.od-panel .od-hist button.sm.icon { min-width: 40px; justify-content: center; }
+.od-panel .tp { margin-top: 0; }
+.od-panel .tp-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.od-panel .chip { display: flex; align-items: center; min-height: 40px; padding: 3px 10px; border-radius: var(--r); text-align: left; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }
+.od-panel #od-q { min-height: 40px; }
+.od-panel .tp-i { min-height: 40px; align-items: center; padding: 4px 10px; }
+.od-panel .od-more summary { min-height: 40px; display: flex; align-items: center; gap: 6px; }
+.od-panel .od-more summary::before { content: "+"; font-weight: 600; width: 10px; } .od-panel .od-more[open] summary::before { content: "–"; }
+.od-panel .od-more summary::-webkit-details-marker { display: none; } .od-panel .od-more summary { list-style: none; }
+.od-panel .od-more select, .od-panel .od-more button { min-height: 40px; }
+.od-foot { position: sticky; bottom: 0; z-index: 2; margin-top: 8px; padding: 8px 0 6px; background: var(--sheet); border-top: 1px solid var(--rule); box-shadow: 0 -10px 10px -8px var(--sheet); }
+.od-foot .od-pend:empty { display: none; }
+/* registos clínicos por preencher: uma linha por ato, junto aos botões; com mais de dois, a caixa rola */
+.od-foot .clin-pend { margin-bottom: 8px; padding: 0 0 0 8px; background: none; border-radius: 0; max-height: 96px; overflow: auto; }
+.od-foot .clin-pend::before { content: "Registo clínico por preencher"; display: block; font-size: .92rem; color: var(--red-ink); font-weight: 600; }
+.od-foot .clin-pend .grow b, .od-foot .clin-pend .grow .muted { display: none; }
+.od-foot .clin-pend .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.od-foot .clin-pend .row + .row { margin-top: 2px; }
+.od-foot .clin-pend button { min-height: 32px; flex-shrink: 0; }
+.od-ultimo { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--rule-2); line-height: 1.3; }
+.od-ultimo[hidden] { display: none; }
+.od-ultimo .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.od-ultimo .mark { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+.od-ultimo .mark.is-nec { background: #f2b7bc; box-shadow: inset 0 0 0 1px var(--red); } .od-ultimo .mark.is-feito { background: #2f5cc4; }
+.od-ultimo button { min-height: 40px; flex-shrink: 0; }
+.od-foot .pago-por { margin: 0 0 6px; }
+.od-foot .tp-sel, .od-foot .tp-sel:has(> .muted:only-child) { border: 0; background: none; padding: 0; min-height: 2.7em; align-items: flex-start; font-size: 1rem; color: var(--ink); line-height: 1.35; }
+.od-foot .tp-sel .num { flex-shrink: 0; text-align: right; font-weight: 600; }
+.od-frase { min-width: 0; overflow-wrap: anywhere; }
+.od-foot .od-actions { position: static; margin-top: 6px; padding: 0; box-shadow: none; background: none; }
+.od-foot .od-actions button { min-height: 44px; }
+.od-actions.espera button { opacity: .45; }
+.cs-proposta { margin: 6px 0 0; color: var(--graphite); }
+/* tablet deitado (1024 px): odontograma e painel continuam lado a lado, com os dentes um pouco mais estreitos */
+@media (min-width: 1020px) and (max-width: 1100px) {
+  .od-wrap { grid-template-columns: minmax(0, 1fr) 290px; }
+  .consulta-grid { grid-template-columns: minmax(0, 1fr) 290px; grid-template-rows: auto 1fr; grid-template-areas: "chart panel" "side panel"; }
+  .od-wrap, .consulta-grid { gap: 18px 12px; }
+  .od-chart .odonto { padding: 8px 0; }
+  .od-chart svg.dente { width: 33px; height: 101px; }
+}
+@media (prefers-reduced-motion: reduce) { .od-panel button:active { transform: none; } }
