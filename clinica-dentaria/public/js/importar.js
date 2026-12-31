@@ -25,7 +25,7 @@ async function importarSection(body, admin) {
   if (!admin) { body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
   const info = await GET('importar'), MB = Math.round(info.limites.bytes / 1048576);
   body.innerHTML = `<h2 class="h-card">Importar pacientes do programa antigo</h2>
-    <p class="muted small imp-intro">No programa antigo (NoviGest ou outro), abra a lista de pacientes e exporte-a para Excel ou CSV — costuma estar em Listagens ou em Utentes › Exportar.
+    <p class="muted small imp-intro">No programa antigo (NoviGest ou outro), abra a lista de pacientes e exporte-a para Excel ou CSV; costuma estar em Listagens ou em Utentes › Exportar.
       Carregue aqui esse ficheiro. Nada é gravado antes de confirmar no passo 3.<br>
       Importam-se só as fichas dos pacientes. Marcações e saldos ainda não se importam por ficheiro. Faturas do programa antigo nunca se importam: a faturação certificada não aceita documentos de outro programa (consultam-se lá).</p>
     <div id="imp-ultima"></div>
@@ -83,7 +83,7 @@ async function importarSection(body, admin) {
 
   function colunas() {
     const a = analise, p2 = $('#imp-p2');
-    const opts = v => optsArr([['', '— não importar —'], ...info.campos], v);
+    const opts = v => optsArr([['', 'Não importar'], ...info.campos], v);
     p2.hidden = false;
     p2.innerHTML = `<h3><span class="imp-n">2</span> Colunas</h3>
       <p class="muted small">Confirme a que campo da ficha corresponde cada coluna do ficheiro${a.guardado ? ' (as escolhas da última importação já vêm feitas)' : ''}. As que ficarem em "não importar" são ignoradas.

@@ -101,7 +101,7 @@ function editProtese(r, paciente) {
   buttons.push({ label: 'Guardar', cls: 'primary', onClick: c => save(c) });
   modal({ title: r.id ? 'Trabalho de prótese' : 'Novo trabalho de prótese', size: 'lg', body: `<form class="form-grid">
     <div class="s2">${pacField('paciente_id', r.paciente_id, r.paciente_nome, 'Paciente', true)}</div>
-    ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: '—', only: x => x.ativo })))}${fld('Laboratório', sel('laboratorio_id', opts(lk.laboratorios, r.laboratorio_id, { empty: '—', only: x => x.ativo })))}
+    ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: 'Por escolher', only: x => x.ativo })))}${fld('Laboratório', sel('laboratorio_id', opts(lk.laboratorios, r.laboratorio_id, { empty: 'Por escolher', only: x => x.ativo })))}
     ${fld('Tipo', sel('tipo', optsArr(TIPOS_PROT, r.tipo)))}${fld('Dentes', inp('dentes', r.dentes))}${fld('Cor', inp('cor', r.cor, 'placeholder="ex.: A2"'))}${fld('Referência lab.', inp('referencia', r.referencia))}
     ${fld('Descrição / instruções', txt('descricao', r.descricao), 's4')}
     ${fld('Emissão', inp('data_emissao', r.data_emissao, 'type="date"'))}${fld('Prevista', inp('data_prevista', r.data_prevista, 'type="date"'))}
@@ -170,7 +170,7 @@ route('stocks', async (view, [sub = 'existencias']) => {
 });
 async function verLotes(p) {
   const l = await GET('stocks/lotes?produto_id=' + p.id);
-  modal({ title: p.nome, body: table(l, [{ h: 'Armazém', f: r => esc(r.armazem) }, { h: 'Lote', f: r => esc(r.lote || '—') }, { h: 'Validade', f: r => fmtDate(r.validade) }, { h: 'Qtd', cls: 'right', f: r => num(r.qtd) }], { empty: 'Sem existências' }),
+  modal({ title: p.nome, body: table(l, [{ h: 'Armazém', f: r => esc(r.armazem) }, { h: 'Lote', f: r => esc(r.lote || '-') }, { h: 'Validade', f: r => fmtDate(r.validade) }, { h: 'Qtd', cls: 'right', f: r => num(r.qtd) }], { empty: 'Sem existências' }),
     buttons: [{ label: 'Editar produto', left: true, onClick: () => editProduto(p) }, { label: 'Saída', onClick: () => movimentoStock('saida', p) }, { label: 'Entrada', cls: 'primary', onClick: () => movimentoStock('entrada', p) }] });
 }
 async function movimentoStock(tipo, produto) {

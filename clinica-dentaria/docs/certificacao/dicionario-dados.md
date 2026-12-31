@@ -336,6 +336,7 @@ Utilizadores da aplicação. O `id` é o SourceID dos documentos; um utilizador 
 | `medico_id` | integer |  |  | Médico a que o utilizador corresponde (→ medicos.id), no perfil médico. |
 | `ativo` | integer |  | `1` | 1 = pode entrar. |
 | `trocar_pw` | integer |  | `0` | 1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador). |
+| `aparencia` | text |  |  | Opções de acessibilidade desta pessoa, em JSON: `texto` (100, 115, 130 ou 150 %), `fundo`, `negrito`, `espaco`, `contraste` e `parado`. NULL = as de origem. |
 
 Únicos: (login).
 

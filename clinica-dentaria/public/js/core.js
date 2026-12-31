@@ -90,10 +90,10 @@ function faixaFiscal() {
   if (!el || !u) return;
   const admin = u.perfil === 'admin', cfg = '<a href="#/config/fiscal">Configuração › Faturação certificada</a>';
   const [cls, txt, acao] = c.fiscal_bloqueio === '1' ? ['danger', 'Emissão bloqueada: verificação de integridade falhou' + (admin ? '' : '. Avise o administrador.'), admin ? cfg : '']
-    : u.formacao ? ['danger', 'Modo de formação ligado — os documentos são de treino', '<button type="button" class="sm" id="faixa-desligar">Desligar</button>']
+    : u.formacao ? ['danger', 'Modo de formação ligado: os documentos são de treino', '<button type="button" class="sm" id="faixa-desligar">Desligar</button>']
     : admin && diasSemCopia(c) > 7 ? ['danger', c.backup_descarregado_em ? `A última cópia de segurança guardada fora deste computador tem ${diasSemCopia(c)} dias` : 'Ainda não guardou nenhuma cópia de segurança fora deste computador',
       '<a href="#/config/backup">Fazer a cópia agora</a>']
-    : c.fiscal_ambiente === 'preparacao' ? ['', 'Faturação em preparação — os documentos não têm validade fiscal', admin ? cfg : ''] : [];
+    : c.fiscal_ambiente === 'preparacao' ? ['', 'Faturação em preparação: os documentos não têm validade fiscal', admin ? cfg : ''] : [];
   el.hidden = !txt; el.className = cls || '';
   // só mexe no texto quando muda: uma região role="status" volta a ser lida a cada alteração
   if ($('#faixa-txt').textContent !== (txt || '')) $('#faixa-txt').textContent = txt || '';
@@ -423,6 +423,7 @@ const ICONS = {
   edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
   printer: 'M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z',
+  olho: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   key: 'M7.5 16.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zM12 12h9M18 12v3.5M21 12v2.5',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
   x: 'M6 6l12 12M18 6 6 18',
@@ -518,7 +519,7 @@ async function render() {
       // título do separador = título da página (2.4.2)
       const h1 = $('h1', view), clin = (App.L && App.L.config.clinica_nome) || 'Clínica';
       const tt = h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '';
-      document.title = tt ? `${tt} — ${clin}` : `${clin} — Gestão`;
+      document.title = tt ? `${tt} | ${clin}` : `${clin} | Gestão`;
     }
   }
 }

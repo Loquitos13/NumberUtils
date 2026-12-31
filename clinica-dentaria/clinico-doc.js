@@ -33,7 +33,7 @@ function implante({ clinica: c, paciente: p, ato: t, dados: d }) {
   const linha = (l, v, cls = '') => `<dt>${l}</dt><dd class="${v ? cls : 'falta'}">${v ? esc(v) : 'por registar'}</dd>`;
   const medidas = d.diametro && d.comprimento ? `${num(d.diametro)} × ${num(d.comprimento)} mm` : d.diametro ? `diâmetro ${num(d.diametro)} mm` : d.comprimento ? `comprimento ${num(d.comprimento)} mm` : '';
   const quando = d.data_colocacao || (t.estado === 'realizado' ? t.data : '');
-  return `<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><title>Informação do implante — ${esc(p.nome)}</title><style>${CSS}</style></head><body>
+  return `<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><title>Informação do implante: ${esc(p.nome)}</title><style>${CSS}</style></head><body>
 <header><div class="cl"><b>${esc(c.clinica_nome || '')}</b><div>${esc(c.clinica_morada || '')}</div><div>${esc(c.clinica_cp || '')}</div>
   <div>${[c.clinica_telefone && 'Tel. ' + esc(c.clinica_telefone), c.clinica_email && esc(c.clinica_email)].filter(Boolean).join(' · ')}</div>${c.clinica_ers ? `<div>ERS n.º ${esc(c.clinica_ers)}</div>` : ''}</div>
   <div><h1>Informação do implante</h1><div class="ref">Documento para o paciente</div></div></header>

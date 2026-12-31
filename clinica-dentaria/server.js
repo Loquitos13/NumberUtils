@@ -95,7 +95,7 @@ function lerUtilizador(req) {
   const t = sidDe(req);
   if (!t) return null;
   // formacao: modo de formação desta sessão (só o admin liga); vive na linha da sessão, igual para todas as instâncias, e acaba com ela
-  const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw, COALESCE(s.formacao, 0) formacao FROM sessions s JOIN users u ON u.id = s.user_id
+  const u = get(`SELECT u.id, u.nome, u.login, u.perfil, u.medico_id, u.trocar_pw, u.aparencia, COALESCE(s.formacao, 0) formacao FROM sessions s JOIN users u ON u.id = s.user_id
               WHERE s.token = ? AND u.ativo = 1 AND s.criado_em > agora('-12 hours')`, t);
   return u || null;
 }
@@ -1065,7 +1065,7 @@ function listagem(tipo, q, user) {
       filtro(where, params, 'm.criado_por', 'user_id'); filtro(where, params, 'm.paciente_id', 'paciente_id'); soMeus(user, 'm.paciente_id', where, params);
       const grupo = { medico: 'medico_nome', entidade: 'entidade_nome', utilizador: 'criado_por_nome', paciente: 'paciente_nome' }[por] || 'medico_nome';
       const rows = all(`${AG} WHERE ${where.join(' AND ')} ORDER BY ${grupo === 'paciente_nome' ? 'p.nome' : grupo}, m.inicio`, ...params);
-      for (const r of rows) { r.entidade_nome ||= 'Particular'; r.criado_por_nome ||= '—'; }
+      for (const r of rows) { r.entidade_nome ||= 'Particular'; r.criado_por_nome ||= '-'; }
       return { titulo: 'Marcações por ' + { medico: 'médico', entidade: 'entidade', utilizador: 'utilizador', paciente: 'paciente' }[por], grupo,
         cols: [...agCols, { k: 'entidade_nome', h: 'Entidade' }, { k: 'criado_por_nome', h: 'Marcado por' }], rows };
     }
@@ -1265,7 +1265,7 @@ async function api(req, res, url) {
     const token = crypto.randomBytes(24).toString('hex');
     run("INSERT INTO sessions (token, user_id, criado_em) VALUES (?,?,agora())", crypto.createHash('sha256').update(token).digest('hex'), u.id);
     D.log(u.id, 'login', '');
-    return send(res, 200, { id: u.id, nome: u.nome, perfil: u.perfil, medico_id: u.medico_id, trocar_pw: u.trocar_pw },
+    return send(res, 200, { id: u.id, nome: u.nome, perfil: u.perfil, medico_id: u.medico_id, trocar_pw: u.trocar_pw, aparencia: u.aparencia },
       { 'Set-Cookie': `sid=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${60 * 60 * 12}${HTTPS || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : ''}` });
   }
 
@@ -1285,6 +1285,15 @@ async function api(req, res, url) {
   switch (r0) {
     case 'logout': run('DELETE FROM sessions WHERE token=?', sidDe(req)); return { ok: true };
     case 'me': return user;
+    // opções de acessibilidade de quem está a usar (tamanho do texto, cores…): só os valores conhecidos (public/js/aparencia.js)
+    case 'aparencia': {
+      if (m !== 'PUT') throw new HttpError(405, 'Método não suportado');
+      const a = { texto: [100, 115, 130, 150].includes(body.texto) ? body.texto : 100, fundo: ['branco', 'creme', 'azul', 'cinza', 'escuro'].includes(body.fundo) ? body.fundo : 'branco' };
+      for (const k of ['negrito', 'espaco', 'contraste', 'parado']) a[k] = body[k] ? 1 : 0;
+      const aparencia = JSON.stringify(a);
+      run('UPDATE users SET aparencia=? WHERE id=?', aparencia, user.id);
+      return { aparencia };
+    }
     case 'password': {
       const u = get('SELECT * FROM users WHERE id=?', user.id);
       if (!D.checkPassword(String(body.atual || ''), u.pass_hash)) throw new HttpError(400, 'Palavra-passe atual incorreta');
@@ -1601,8 +1610,8 @@ async function api(req, res, url) {
         if (!para) throw new HttpError(400, 'O paciente não tem e-mail');
         // o mesmo HTML da impressão (feito no servidor a partir da BD, nunca HTML vindo do browser); conta como uma via entregue
         // e vai em anexo .html: no corpo, os programas de e-mail estragam os estilos e o QR (SVG)
-        const prep = d.ambiente === 'preparacao' ? '[PREPARAÇÃO — sem validade fiscal] ' : '';
-        await COM.enviarEmail(cfg, { para, assunto: `${prep}${d.tipo_nome} ${d.numero} — ${cfg.clinica_nome || ''}`,
+        const prep = d.ambiente === 'preparacao' ? '[PREPARAÇÃO, sem validade fiscal] ' : '';
+        await COM.enviarEmail(cfg, { para, assunto: `${prep}${d.tipo_nome} ${d.numero}: ${cfg.clinica_nome || ''}`,
           html: `<div style="font-family:Arial,sans-serif;font-size:13px">${escHtml(body.mensagem).replace(/\n/g, '<br>')}<p>O documento ${escHtml(d.numero)} segue em anexo: abra o ficheiro para o ver ou imprimir.</p></div>`,
           anexos: [{ nome: `${String(d.numero).replace(/[^A-Za-z0-9._-]+/g, '_')}.html`, tipo: 'text/html; charset=utf-8', conteudo: IMP.documentoHtml(id) }] });
         IMP.contar(id);
@@ -1690,7 +1699,7 @@ async function api(req, res, url) {
         if (!(body.canal === 'email' ? emailConfigurado(cfg) : smsConfigurado(cfg))) throw new HttpError(400, `Configure primeiro o envio de ${body.canal === 'email' ? 'e-mail (SMTP)' : 'SMS'}`);
         try {
           if (body.canal === 'email') await COM.emailDeTeste(cfg, body.para); // com o aspeto das mensagens a sério (logótipo, botões)
-          else await COM.enviarSMS(cfg, { para: body.para, texto: 'Teste de SMS — ' + (cfg.clinica_nome || 'Clínica') });
+          else await COM.enviarSMS(cfg, { para: body.para, texto: 'Teste de SMS: ' + (cfg.clinica_nome || 'Clínica') });
         } catch (e) { throw new HttpError(502, 'O envio falhou: ' + e.message); } // o admin precisa do motivo para corrigir a configuração
         return { ok: true };
       }
@@ -1846,7 +1855,7 @@ Object.assign(server, { headersTimeout: 20000, requestTimeout: 120000, keepAlive
 function verificarAoFechar() {
   try {
     const v = FISCAL.verificar({ completo: false });
-    console.log(`\n  Verificação de integridade ao fechar: ${v.ok ? `${v.verificados} documentos, sem problemas` : `${v.problemas.length} problema(s)${v.bloqueada ? ' — a emissão fica bloqueada' : ''}`}`);
+    console.log(`\n  Verificação de integridade ao fechar: ${v.ok ? `${v.verificados} documentos, sem problemas` : `${v.problemas.length} problema(s)${v.bloqueada ? ', a emissão fica bloqueada' : ''}`}`);
     return v;
   } catch (e) { console.error('verificação ao fechar:', e.message); return null; }
 }
@@ -1868,7 +1877,7 @@ if (require.main === module) {
   setInterval(() => copiaAutomatica(), 60 * 60 * 1000).unref();
   server.listen(PORT, '0.0.0.0', () => {
     const ips = Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
-    console.log(`\n  Clínica Dentária — servidor ativo`);
+    console.log(`\n  Clínica Dentária: servidor ativo`);
     const esq = HTTPS ? 'https' : 'http';
     console.log(`  Neste computador:   ${esq}://localhost:${PORT}`);
     for (const ip of ips) console.log(`  Noutros postos:     ${esq}://${ip}:${PORT}`);

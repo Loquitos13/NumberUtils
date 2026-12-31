@@ -33,7 +33,7 @@ const anxCampos = a => `<div class="grid g3">${fld('Categoria', sel('categoria',
   ${fld('Descrição', inp('descricao', a.descricao, 'maxlength="500"'))}`;
 
 function editarAnexo(a, done) {
-  modal({ title: `Editar dados — ${a.nome_original}`, body: anxCampos(a),
+  modal({ title: `Editar dados: ${a.nome_original}`, body: anxCampos(a),
     buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
       const f = readForm(c.body);
       for (const k of ['dente', 'data', 'descricao']) if (f[k] === '') f[k] = null; // vazio = sem valor (o servidor recusa '')
@@ -71,7 +71,7 @@ function carregarAnexo(p, done) {
 
 function verAnexo(a) {
   let z = 1;
-  const c = modal({ title: `${a.categoria}${a.dente ? ' · dente ' + a.dente : ''} — ${a.descricao || a.nome_original}`, size: 'lg',
+  const c = modal({ title: `${a.categoria}${a.dente ? ' · dente ' + a.dente : ''}: ${a.descricao || a.nome_original}`, size: 'lg',
     body: `<div class="row" style="margin-bottom:8px"><button data-z="-1" class="icon" aria-label="Reduzir">−</button><button data-z="0">Ajustar</button><button data-z="1" class="icon" aria-label="Ampliar">+</button>
       <span class="spacer"></span><a class="btn" href="${anxUrl(a)}" download="${esc(a.nome_original)}">Descarregar</a></div>
       <div class="anx-view"><img src="${anxUrl(a)}" alt="${esc(a.descricao || a.nome_original)}"></div>` });

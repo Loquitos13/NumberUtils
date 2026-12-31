@@ -19,7 +19,7 @@ const ESTADOS = { por_utilizar: 'Por utilizar', em_tratamento: 'Em tratamento', 
 const ATIVOS = ['por_utilizar', 'em_tratamento'];
 // Valores por omissão: os do Diário da República (ver docs). Tudo editável em Configuração › Cheque-dentista.
 const OMISSAO = { cheque_tipos: 'crianca_jovem', cheque_valor: '45', cheque_valor_inicial: '40', cheque_inicial_desde: '2027-01-01', cheque_alerta_dias: '30', cheque_idade_max: '18' };
-const ENTIDADE = 'SNS — cheque-dentista';
+const ENTIDADE = 'SNS: cheque-dentista';
 
 function cfg() {
   const c = D.getConfig(), v = k => c[k] ?? OMISSAO[k], n = (k, min) => { const x = Number(String(v(k)).replace(',', '.')); return Number.isFinite(x) && x >= min ? x : Number(OMISSAO[k]); };
@@ -225,7 +225,7 @@ function editar(id, b, user) {
     const ks = Object.keys(o).filter(k => o[k] !== c[k] && !(o[k] == null && c[k] == null));
     if (ks.length) {
       run(`UPDATE cheques_dentista SET ${ks.map(k => k + '=?').join(', ')}, alterado_por=?, alterado_em=substr(agora(),1,16) WHERE id=?`, ...ks.map(k => o[k]), user.id, id);
-      log(user, c, `alterado (${ks.map(k => `${k}: ${c[k] ?? '—'} → ${o[k] ?? '—'}`).join('; ')})`);
+      log(user, c, `alterado (${ks.map(k => `${k}: ${c[k] ?? '-'} → ${o[k] ?? '-'}`).join('; ')})`);
     }
     if (c.estado === 'caducado' && (o.validade ?? c.validade) >= hoje()) mudar({ ...c, numero: o.numero || c.numero }, 'por_utilizar', user);
     atualizar();
@@ -299,7 +299,7 @@ function faturar(id, b, user) {
     const meds = [...new Set(feitos.map(t => t.medico_id).filter(Boolean))], ultima = feitos.at(-1).data || hoje();
     const ft = FISCAL.emitir({ tipo: 'FT', faturar_entidade: true, entidade_id: ent.id, medico_id: c.medico_id || (meds.length === 1 ? meds[0] : null), linhas,
       data_prestacao: ultima <= hoje() ? ultima : hoje(),
-      notas: `Cheque-dentista n.º ${c.numero} (PNPSO) · processo n.º ${c.paciente_numero ?? '—'} · ${feitos.length} ato${feitos.length > 1 ? 's' : ''}`, confirmar_relogio: b?.confirmar_relogio }, user);
+      notas: `Cheque-dentista n.º ${c.numero} (PNPSO) · processo n.º ${c.paciente_numero ?? '-'} · ${feitos.length} ato${feitos.length > 1 ? 's' : ''}`, confirmar_relogio: b?.confirmar_relogio }, user);
     mudar(c, 'faturado', user, ', documento_id=?', Number(ft));
     return { cheque: vista(um(id), conf), documento: S.docComLinhas(ft) };
   });

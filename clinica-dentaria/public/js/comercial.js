@@ -32,7 +32,7 @@ async function comercialContador(n) {
   let b = $('.cm-n', a);
   if (!b) { b = document.createElement('span'); b.className = 'cm-n'; a.appendChild(b); }
   b.textContent = n > 99 ? '99+' : n; b.hidden = !n;
-  a.title = n ? `Comercial — ${n} por fazer` : 'Comercial';
+  a.title = n ? `Comercial: ${n} por fazer` : 'Comercial';
 }
 
 route('comercial', async (view, [sub = 'hoje', a = '', b = '']) => {
@@ -91,7 +91,7 @@ async function cmHoje(body) {
   $$('[data-mais]', body).forEach(b => b.onclick = () => cmAcao(item(b), b.dataset.mais));
 }
 
-const cmTitulo = i => `${i.nome} — ${i.motivo}`;
+const cmTitulo = i => `${i.nome}: ${i.motivo}`;
 const cmFeito = (i, extra = {}) => POST('comercial/seguimento', { chave: i.chave, estado: 'feito', titulo: cmTitulo(i), ...extra });
 async function cmAcao(i, acao) {
   const alvo = i.contacto_id && i.tipo.startsWith('contacto') ? { contacto_id: i.contacto_id } : { paciente_id: i.paciente_id };
@@ -100,7 +100,7 @@ async function cmAcao(i, acao) {
     if (acao === 'adiar') return cmAdiar(i);
     if (acao === 'feito') { await cmFeito(i); toast('Dado como resolvido'); return render(); }
     if (acao === 'perdido') {
-      const motivo = await promptDlg(`Dar como perdido — ${i.nome}`, 'Motivo (ex.: preço, foi a outra clínica, não atende)');
+      const motivo = await promptDlg(`Dar como perdido: ${i.nome}`, 'Motivo (ex.: preço, foi a outra clínica, não atende)');
       if (motivo === null) return;
       await POST('comercial/seguimento', { chave: i.chave, estado: 'perdido', nota: motivo, titulo: cmTitulo(i) });
       toast('Dado como perdido'); return render();
@@ -126,7 +126,7 @@ async function cmAcao(i, acao) {
 
 function cmAdiar(i) {
   const quando = [[1, 'Amanhã'], [3, '3 dias'], [7, '1 semana'], [30, '1 mês']];
-  modal({ title: `Adiar — ${i.nome}`, size: 'sm', semCtrlS: true, body: `<form><p class="muted">${esc(i.motivo)}. Volta a aparecer na lista no dia escolhido.</p>
+  modal({ title: `Adiar: ${i.nome}`, size: 'sm', semCtrlS: true, body: `<form><p class="muted">${esc(i.motivo)}. Volta a aparecer na lista no dia escolhido.</p>
     <div class="row" style="margin-bottom:8px">${quando.map(([n, l]) => `<button type="button" class="sm" data-d="${n}">${l}</button>`).join('')}</div>
     ${fld('Adiar para', inp('ate', addDays(isoDate(), 1), `type="date" min="${addDays(isoDate(), 1)}" required`))}${fld('Nota (opcional)', inp('nota', ''))}</form>`,
   onOpen: c => $$('[data-d]', c.body).forEach(b => b.onclick = () => { $('[name=ate]', c.body).value = addDays(isoDate(), Number(b.dataset.d)); }),
@@ -139,7 +139,7 @@ function cmAdiar(i) {
 
 // ---------- registar um contacto com a pessoa (chamada, SMS, e-mail, presencial, nota) ----------
 function cmRegistar({ contacto_id, paciente_id, nome, chave, titulo, tipo = 'chamada' }, onDone = cmRefresh) {
-  modal({ title: `${tipo === 'nota' ? 'Nota' : 'Registar contacto'} — ${nome}`, body: `<form class="form-grid">
+  modal({ title: `${tipo === 'nota' ? 'Nota' : 'Registar contacto'}: ${nome}`, body: `<form class="form-grid">
       ${fld('Tipo', sel('tipo', optsArr(Object.entries(CM_TIPOS), tipo)), 's2')}
       <div class="s2" data-so="contacto">${fld('Quem contactou', sel('direcao', optsArr([['saida', 'Nós'], ['entrada', 'A pessoa']], 'saida')))}</div>
       <div class="s4" data-so="chamada"><label class="f">Resultado</label><div class="cm-seg" role="radiogroup" aria-label="Resultado">${CM_RESULTADOS.map((x, n) => `<label><input type="radio" name="resultado" value="${x}" ${n ? '' : 'checked'}><span>${x}</span></label>`).join('')}</div></div>
@@ -224,7 +224,7 @@ async function cmContactos(body) {
     $$('[data-reg]', body).forEach(b => b.onclick = () => { const c = de(b.dataset.reg); cmRegistar({ contacto_id: c.id, nome: c.nome }); });
     const mudar = async (c, estado) => {
       const o = { estado };
-      if (estado === 'perdido') { o.perdido_motivo = await promptDlg(`Dar como perdido — ${c.nome}`, 'Motivo (ex.: preço, foi a outra clínica, não atende)'); if (o.perdido_motivo === null) return load(); }
+      if (estado === 'perdido') { o.perdido_motivo = await promptDlg(`Dar como perdido: ${c.nome}`, 'Motivo (ex.: preço, foi a outra clínica, não atende)'); if (o.perdido_motivo === null) return load(); }
       try { await PUT('comercial/contactos/' + c.id, o); toast(`${c.nome}: ${CM_ESTADOS[estado][0]}`); } catch (e) { toast(e.message, true); }
       load(); comercialContador();
     };
@@ -244,12 +244,12 @@ async function cmContacto(id, prefill = {}) {
   const body = `<form class="form-grid">
     ${fld('Nome *', inp('nome', c.nome, 'required autocomplete="off"'), 's2')}${fld('Telemóvel', inp('telemovel', c.telemovel, 'type="tel" autocomplete="off"'))}${fld('E-mail', inp('email', c.email, 'type="email" autocomplete="off"'))}
     ${fld('Interesse', inp('interesse', c.interesse, 'list="cm-dl-int" placeholder="ex.: implantes, aparelho, branqueamento"'), 's2')}
-    ${fld('Como chegou', sel('origem', `<option value="">—</option>${optsArr(origens, c.origem)}`))}
+    ${fld('Como chegou', sel('origem', `<option value="">Por escolher</option>${optsArr(origens, c.origem)}`))}
     <div data-recomendou>${pacField('recomendado_por', c.recomendado_por, c.recomendado_nome, 'Recomendado por')}</div>
     <datalist id="cm-dl-int">${ativos(L().especialidades).map(e => `<option value="${esc(e.nome)}">`).join('')}</datalist>
     ${fld('Notas', txt('notas', c.notas, 'rows="2"'), 's4')}
-    ${fld('Próximo passo — data', inp('proxima_data', c.proxima_data, 'type="date"'))}${fld('O que fazer', inp('proxima_acao', c.proxima_acao, 'placeholder="ex.: ligar com o orçamento"'), 's2')}
-    ${fld('Responsável', sel('responsavel_id', opts(L().utilizadores, c.responsavel_id, { empty: '—' })))}
+    ${fld('Data do próximo passo', inp('proxima_data', c.proxima_data, 'type="date"'))}${fld('O que fazer', inp('proxima_acao', c.proxima_acao, 'placeholder="ex.: ligar com o orçamento"'), 's2')}
+    ${fld('Responsável', sel('responsavel_id', opts(L().utilizadores, c.responsavel_id, { empty: 'Por escolher' })))}
     ${id ? `${fld('Estado', sel('estado', optsArr(Object.entries(CM_ESTADOS).map(([e, [l]]) => [e, l]), c.estado)))}<div class="s3" data-motivo>${fld('Motivo da perda *', inp('perdido_motivo', c.perdido_motivo, 'placeholder="ex.: preço, foi a outra clínica"'))}</div>` : ''}
     <div class="s4">${chk('consentimento', c.consent_data, 'Autoriza contacto por telefone, SMS e e-mail (RGPD)')}
       <span class="small muted">${c.consent_data ? `registado em ${fmtDate(c.consent_data)}` : c.cancelou_em ? `cancelou pela ligação da mensagem em ${fmtDate(c.cancelou_em)}: não entra em campanhas` : 'sem autorização, não entra em campanhas'}</span></div>
@@ -262,7 +262,7 @@ async function cmContacto(id, prefill = {}) {
     if (id) return PUT('comercial/contactos/' + id, f);
     try { return await POST('comercial/contactos', { ...f, forcar }); }
     catch (e) {
-      if (e.codigo !== 'duplicado' || !await confirmDlg(`${e.message}. Criar este contacto mesmo assim?`, 'Criar mesmo assim')) throw e.codigo === 'duplicado' ? new Error(e.message + ' — não foi criado') : e;
+      if (e.codigo !== 'duplicado' || !await confirmDlg(`${e.message}. Criar este contacto mesmo assim?`, 'Criar mesmo assim')) throw e.codigo === 'duplicado' ? new Error(e.message + ', não foi criado') : e;
       return POST('comercial/contactos', { ...f, forcar: true });
     }
   };
@@ -337,7 +337,7 @@ function cmSegTxt(s) {
   if (s.publico === 'contactos') return ['Contactos do funil', s.estado && CM_ESTADOS[s.estado]?.[0], s.origem].filter(Boolean).join(' · ');
   return [s.sem_consulta_meses && `sem consulta há ${s.sem_consulta_meses} meses`, s.aniversario_mes && `aniversário em ${MESES[s.aniversario_mes - 1]?.toLowerCase()}`, s.aniversario_de && `aniversário de ${fmtDate(s.aniversario_de).slice(0, 5)} a ${fmtDate(s.aniversario_ate || s.aniversario_de).slice(0, 5)}`, s.orcamento_aberto && 'com orçamento em aberto',
     s.faltou && 'faltaram e não remarcaram', s.servico_id && `fizeram ${byId(L().servicos, s.servico_id)?.nome || 'tratamento'}`, s.medico_id && byId(L().medicos, s.medico_id)?.nome,
-    (s.idade_min != null && s.idade_min !== '' || s.idade_max != null && s.idade_max !== '') && `idade ${s.idade_min || 0}–${s.idade_max || '…'}`].filter(Boolean).join(' · ') || 'Todos os pacientes ativos';
+    (s.idade_min != null && s.idade_min !== '' || s.idade_max != null && s.idade_max !== '') && `idade ${s.idade_min || 0}-${s.idade_max || '…'}`].filter(Boolean).join(' · ') || 'Todos os pacientes ativos';
 }
 const cmCanais = c => String(c || '').split(',').map(x => x === 'email' ? 'E-mail' : 'SMS').join(' + ');
 async function cmCampanhas(body) {
@@ -356,7 +356,7 @@ async function cmCampanhas(body) {
 }
 async function cmVerCampanha(id) {
   const k = await GET('comercial/campanhas/' + id);
-  modal({ title: k.nome, size: 'lg', semAlteracoes: true, body: `<p class="muted">${fmtDT(k.criado_em.replace(' ', 'T'))} · ${esc(cmSegTxt(k.segmento))} · ${cmCanais(k.canais)} · modelo «${esc(k.modelo_nome || '—')}»${k.user_nome ? ' · ' + esc(k.user_nome) : ''}</p>
+  modal({ title: k.nome, size: 'lg', semAlteracoes: true, body: `<p class="muted">${fmtDT(k.criado_em.replace(' ', 'T'))} · ${esc(cmSegTxt(k.segmento))} · ${cmCanais(k.canais)} · modelo «${esc(k.modelo_nome || '-')}»${k.user_nome ? ' · ' + esc(k.user_nome) : ''}</p>
     <div class="facts"><div class="fact"><div class="l">Enviadas</div><div class="v">${k.enviados}</div>${k.preparados ? `<div class="small">${k.preparados} preparadas, por enviar</div>` : ''}</div>
       <div class="fact"><div class="l">Falhadas</div><div class="v ${k.falhados ? 'danger' : ''}">${k.falhados}</div></div>
       <div class="fact"><div class="l">Ficaram de fora</div><div class="v">${k.excluidos || 0}</div><div class="small">sem consentimento ou contacto</div></div>
@@ -377,11 +377,11 @@ async function cmNovaCampanha(preset) {
         <label><input type="radio" name="publico" value="pacientes" ${s0.publico === 'contactos' ? '' : 'checked'}><span>Pacientes</span></label>
         <label><input type="radio" name="publico" value="contactos" ${s0.publico === 'contactos' ? 'checked' : ''}><span>Contactos do funil</span></label></div></div>
       <div class="s4 form-grid" data-pub="pacientes">
-        ${fld('Sem consulta há (meses)', inp('sem_consulta_meses', s0.sem_consulta_meses, 'type="number" min="1" max="120" placeholder="—"'))}
-        ${fld('Fizeram o tratamento', sel('servico_id', opts(lk.servicos, s0.servico_id, { empty: '—', only: x => x.ativo })))}
-        ${fld('Médico', sel('medico_id', opts(lk.medicos, s0.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
-        ${fld('Aniversário — de', inp('aniversario_de', s0.aniversario_de, 'type="date"'))}${fld('até', inp('aniversario_ate', s0.aniversario_ate, 'type="date" aria-label="Aniversário até"'))}
-        ${fld('Idade — de', inp('idade_min', '', 'type="number" min="0" max="120" placeholder="—"'))}${fld('até', inp('idade_max', '', 'type="number" min="0" max="120" placeholder="—" aria-label="Idade até"'))}
+        ${fld('Sem consulta há (meses)', inp('sem_consulta_meses', s0.sem_consulta_meses, 'type="number" min="1" max="120" '))}
+        ${fld('Fizeram o tratamento', sel('servico_id', opts(lk.servicos, s0.servico_id, { empty: 'Por escolher', only: x => x.ativo })))}
+        ${fld('Médico', sel('medico_id', opts(lk.medicos, s0.medico_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
+        ${fld('Aniversário de', inp('aniversario_de', s0.aniversario_de, 'type="date"'))}${fld('até', inp('aniversario_ate', s0.aniversario_ate, 'type="date" aria-label="Aniversário até"'))}
+        ${fld('Idade de', inp('idade_min', '', 'type="number" min="0" max="120" '))}${fld('até', inp('idade_max', '', 'type="number" min="0" max="120"  aria-label="Idade até"'))}
         <div class="s4">${chk('orcamento_aberto', s0.orcamento_aberto, 'Com orçamento em aberto')} ${chk('faltou', s0.faltou, 'Faltaram e não remarcaram')}</div>
       </div>
       <div class="s4 form-grid" data-pub="contactos">
@@ -392,8 +392,8 @@ async function cmNovaCampanha(preset) {
       ${fld('2. Mensagem (modelo)', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')} ${chk('c_email', 0, 'E-mail')}</div></div>
       <div class="s4 small" id="cm-sms-n" aria-live="polite"></div>
-      ${fld('3. Nome da campanha', inp('nome', `${p ? p[1] : 'Campanha'} — ${MESES[hoje.getMonth()].toLowerCase()} ${hoje.getFullYear()}`, 'required maxlength="120"'), 's4')}
-      <div class="s4 small muted">${est.sms ? 'SMS: envio ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas no histórico, não saem sozinhas.'} ${est.email ? 'E-mail: envio ativo.' : 'E-mail: não configurado.'}
+      ${fld('3. Nome da campanha', inp('nome', `${p ? p[1] : 'Campanha'}: ${MESES[hoje.getMonth()].toLowerCase()} ${hoje.getFullYear()}`, 'required maxlength="120"'), 's4')}
+      <div class="s4 small muted">${est.sms ? 'SMS: envio ativo.' : 'SMS: sem fornecedor configurado. As mensagens ficam preparadas no histórico, não saem sozinhas.'} ${est.email ? 'E-mail: envio ativo.' : 'E-mail: não configurado.'}
         Os modelos editam-se em Configuração.</div>
     </form>`,
   onOpen: ctx => {
@@ -419,7 +419,7 @@ async function cmNovaCampanha(preset) {
       el.innerHTML = `<div class="cm-prev-n" id="cm-prev-n"></div>
         ${r.total ? `<div class="tbl-wrap cm-prev-lista">${table(r.lista, [{ h: '', sr: 'Enviar', f: x => x.fora ? '' : `<input type="checkbox" data-fica="${x.tipo}${x.id}" ${fora.has(x.tipo + x.id) ? '' : 'checked'} aria-label="Enviar a ${esc(x.nome)}">` },
     { h: 'Pessoa', f: x => esc(x.nome) }, { h: 'Porquê', f: x => `<span class="small">${esc(x.info)}</span>` },
-    { h: 'Recebe em', f: x => x.fora ? `<span class="badge">${esc(x.fora)} — fica de fora</span>` : `<span class="num">${esc(x.destino)}</span>` }], { rowCls: x => x.fora ? 'off' : '' })}</div>` : '<div class="empty">Ninguém corresponde a estes filtros. Alargue as datas ou tire um filtro.</div>'}`;
+    { h: 'Recebe em', f: x => x.fora ? `<span class="badge">${esc(x.fora)}, fica de fora</span>` : `<span class="num">${esc(x.destino)}</span>` }], { rowCls: x => x.fora ? 'off' : '' })}</div>` : '<div class="empty">Ninguém corresponde a estes filtros. Alargue as datas ou tire um filtro.</div>'}`;
       contar();
     };
     // quantas pessoas recebem, depois de tirar as desmarcadas à mão
@@ -455,8 +455,8 @@ async function cmNovaCampanha(preset) {
 async function cmIndicadores(body) {
   const t = new Date(), ini = { mes: new Date(t.getFullYear(), t.getMonth(), 1), trimestre: new Date(t.getFullYear(), t.getMonth() - 2, 1), ano: new Date(t.getFullYear(), 0, 1) }[CM.periodo];
   const s = await GET(`comercial/indicadores?de=${isoDate(ini)}&ate=${isoDate()}`);
-  const pc = v => v == null ? '—' : num(v, 1) + '%';
-  const horas = h => h == null ? '—' : h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${num(h, 1)} h` : `${num(h / 24, 1)} dias`;
+  const pc = v => v == null ? '-' : num(v, 1) + '%';
+  const horas = h => h == null ? '-' : h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${num(h, 1)} h` : `${num(h / 24, 1)} dias`;
   const max = Math.max(...s.funil.map(f => f.n), 1);
   $('#cm-head-per').innerHTML = `<div class="row"><span class="muted small cm-nao-sm">${fmtDate(s.de)} a ${fmtDate(s.ate)}</span><div class="cm-seg" role="radiogroup" aria-label="Período">${[['mes', 'Este mês'], ['trimestre', '3 meses'], ['ano', 'Este ano']].map(([k, l]) =>
     `<label><input type="radio" name="cm-per" value="${k}" ${CM.periodo === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>`;

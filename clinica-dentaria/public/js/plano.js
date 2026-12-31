@@ -65,10 +65,10 @@ function planoAtoDlg(t, p, defs, onSaved, pre = {}) {
   const lk = L(), novo = !t; t = t || { medico_id: App.user.medico_id || p.medico_id, alternativa: pre.alternativa || '', fase: '' };
   const ent = byId(lk.entidades, p.entidade_id);
   modal({ title: novo ? 'Acrescentar ao plano' : 'Editar ato do plano', body: `<form class="form-grid">
-    ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
+    ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: 'Por escolher', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição *', inp('descricao', t.descricao, 'required maxlength="200"'), 's4')}
     ${fld('Dente(s)', inp('dente', t.dente, 'maxlength="20" placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}
-    ${fld('Médico', sel('medico_id', opts(lk.medicos, t.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
+    ${fld('Médico', sel('medico_id', opts(lk.medicos, t.medico_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
     ${fld('Preço (€)', inp('preco', t.preco ?? '', 'type="number" step="0.01" min="0"'))}${fld('Desconto %', inp('desconto_pct', t.desconto_pct ?? ent?.desconto_pct ?? 0, 'type="number" step="0.01" min="0" max="100"'))}
     ${fld('Fase', sel('fase', optsArr([['', 'Sem fase'], ...Array.from({ length: defs.fases_max }, (_, i) => [String(i + 1), 'Fase ' + (i + 1)])], t.fase ?? '')))}
     ${fld('Alternativa', sel('alternativa', optsArr([['', 'No plano'], ...defs.alternativas.map(a => [a, 'Alternativa ' + a])], t.estado === 'planeado' ? '' : t.alternativa ?? ''), t.documento_id ? 'disabled' : ''))}

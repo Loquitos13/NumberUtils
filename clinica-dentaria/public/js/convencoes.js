@@ -47,7 +47,7 @@ function convOrcamento(root, linhas, form) {
   const resumo = () => {
     const c = CV.pac[pid()];
     if (!c || !c.entidade) { nota.textContent = ''; return; }
-    if (!c.valida) { nota.innerHTML = `<span class="muted">${esc(c.entidade.nome)}: ${esc(c.motivo)} — preços da clínica.</span>`; return; }
+    if (!c.valida) { nota.innerHTML = `<span class="muted">${esc(c.entidade.nome)}: ${esc(c.motivo)} Aplicam-se os preços da clínica.</span>`; return; }
     let ent = 0, tot = 0, n = 0, aut = 0;
     for (const l of linhas) {
       const t = totLinha({ preco: Number(l.preco) || 0, qtd: Number(l.qtd) || 0, desconto_pct: Number(l.desconto_pct) || 0, iva: Number(l.iva) || 0 }), r = c.precos[l.servico_id];
@@ -147,7 +147,7 @@ function cvLinha(e, p, precos) {
   const novo = !p, usados = new Set(precos.map(x => x.servico_id)), livres = ativos(L().servicos).filter(s => !usados.has(s.id));
   if (novo && !livres.length) return toast('Todos os tratamentos da clínica já estão na tabela desta entidade');
   p = p || { modo: 'valor', parte_entidade: 0, preco: livres[0].preco, servico_id: livres[0].id };
-  const ctx = modal({ title: novo ? `Adicionar ato — ${e.nome}` : p.servico_nome, body: `<form class="form-grid">
+  const ctx = modal({ title: novo ? `Adicionar ato: ${e.nome}` : p.servico_nome, body: `<form class="form-grid">
     ${novo ? fld('Tratamento', sel('servico_id', opts(livres, p.servico_id, { label: s => `${s.codigo || ''} ${s.nome}`.trim() })), 's4') : ''}
     ${fld('Preço convencionado (€)', inp('preco', p.preco, 'type="number" step="0.01" min="0" required'), 's2')}<div class="s2 small muted" id="cvl-clin" style="align-self:center"></div>
     ${fld('A entidade paga', inp('parte_entidade', p.parte_entidade, 'type="number" step="0.01" min="0"'), 's2')}${fld('Em', sel('modo', optsArr([['valor', 'euros'], ['pct', 'percentagem do preço']], p.modo)), 's2')}
@@ -178,7 +178,7 @@ function cvLinha(e, p, precos) {
 // importar a tabela de um CSV: primeiro mostra-se o que vai entrar e o que fica de fora; só depois se grava
 function cvImportar(e) {
   let linhas = null;
-  modal({ title: `Importar tabela — ${e.nome}`, body: `<form><p class="muted" style="margin-top:0">Ficheiro CSV com as colunas <span class="cod">${CV_CSV.join('; ')}</span>. O tratamento é reconhecido pelo código da clínica ou, sem ele, pelo nome. «Descarregar modelo» dá um ficheiro de exemplo.</p>
+  modal({ title: `Importar tabela: ${e.nome}`, body: `<form><p class="muted" style="margin-top:0">Ficheiro CSV com as colunas <span class="cod">${CV_CSV.join('; ')}</span>. O tratamento é reconhecido pelo código da clínica ou, sem ele, pelo nome. «Descarregar modelo» dá um ficheiro de exemplo.</p>
     <div class="field"><label class="f" for="cvi-f">Ficheiro</label><input type="file" id="cvi-f" accept=".csv,text/csv"></div>
     <label class="check"><input type="checkbox" name="substituir"> Substituir a tabela atual (sem isto, só acrescenta e atualiza)</label>
     <div id="cvi-res" role="status" style="margin-top:10px"></div></form>`,
@@ -277,9 +277,9 @@ async function cvReceber(view) {
   body.innerHTML = `<p class="muted cv-intro">O que cabe a cada entidade nos atos já realizados, para submeter no portal dela. É uma lista de controlo marcada à mão: não emite faturas.</p>
     <div class="tbl-wrap fichas-sm fichas-linhas cv-l cv-res">${table(r.resumo, [{ h: 'Mês', cls: 'nowrap f-meta f-ini', f: x => `${MESES[Number(x.mes.slice(5)) - 1]} ${x.mes.slice(0, 4)}` }, { h: 'Entidade', cls: 'f-quem', f: x => esc(x.entidade_nome) },
     { h: 'Atos', cls: 'right num f-meta', f: x => `${x.atos}<span class="f-rot"> ${x.atos === 1 ? 'ato' : 'atos'}</span>` },
-    { h: 'Por faturar', cls: 'right nowrap f-meta', f: x => x.por_faturar ? `<span class="f-rot">por faturar </span><b class="danger">${eur(x.por_faturar)}</b>` : '<span class="muted cv-tr">—</span>' },
-    { h: 'Faturado', cls: 'right nowrap f-meta', f: x => x.faturado ? `<span class="f-rot">faturado </span>${eur(x.faturado)}` : '<span class="muted cv-tr">—</span>' },
-    { h: 'Recebido', cls: 'right nowrap f-meta', f: x => x.recebido ? `<span class="f-rot">recebido </span><span class="ok">${eur(x.recebido)}</span>` : '<span class="muted cv-tr">—</span>' }],
+    { h: 'Por faturar', cls: 'right nowrap f-meta', f: x => x.por_faturar ? `<span class="f-rot">por faturar </span><b class="danger">${eur(x.por_faturar)}</b>` : '<span class="muted cv-tr">-</span>' },
+    { h: 'Faturado', cls: 'right nowrap f-meta', f: x => x.faturado ? `<span class="f-rot">faturado </span>${eur(x.faturado)}` : '<span class="muted cv-tr">-</span>' },
+    { h: 'Recebido', cls: 'right nowrap f-meta', f: x => x.recebido ? `<span class="f-rot">recebido </span><span class="ok">${eur(x.recebido)}</span>` : '<span class="muted cv-tr">-</span>' }],
   { onClick: x => { CV.rec = { entidade_id: String(x.entidade_id), mes: x.mes, estado: '' }; render(); }, caption: 'Resumo por entidade e mês',
     empty: 'Ainda não há atos realizados ao abrigo de uma convenção. Aparecem aqui quando um paciente com entidade na ficha faz um ato que está na tabela dela.',
     foot: r.resumo.length > 1 ? `<td colspan="3">Total</td><td class="right">${eur(tot('por_faturar'))}</td><td class="right">${eur(tot('faturado'))}</td><td class="right">${eur(tot('recebido'))}</td>` : '' })}</div>

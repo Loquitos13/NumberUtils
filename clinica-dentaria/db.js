@@ -401,6 +401,7 @@ const MIGRACOES = [
   ...['aviso_em TEXT', 'confirmada_em TEXT', 'desmarcar_em TEXT', 'desmarcar_motivo TEXT'].map(c => 'ALTER TABLE marcacoes ADD COLUMN ' + c),
   ...['origem TEXT', 'contacto_id INTEGER'].map(c => 'ALTER TABLE sms_historico ADD COLUMN ' + c),
   'ALTER TABLE users ADD COLUMN trocar_pw INTEGER DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN aparencia TEXT', // opções de acessibilidade desta pessoa (JSON: texto, fundo, negrito, espaco, contraste, parado)
   // faturação certificada (docs/spec-faturacao-certificada.md §2)
   ...["serie_id INTEGER", "seq INTEGER", "hash TEXT", "hash_control TEXT", "system_entry_date TEXT", "atcud TEXT", "qr TEXT", "ambiente TEXT", "legado INTEGER DEFAULT 0", "cliente_nome TEXT", "cliente_nif TEXT", "cliente_morada TEXT", "cliente_cp TEXT", "cliente_localidade TEXT", "cliente_pais TEXT", "data_prestacao TEXT", "origem TEXT", "estado_em TEXT", "estado_por INTEGER", "estado_motivo TEXT", "impressoes INTEGER DEFAULT 0", "formacao INTEGER DEFAULT 0"].map(c => 'ALTER TABLE documentos ADD COLUMN ' + c),
   ...["produto_codigo TEXT", "unidade TEXT DEFAULT 'UN'", "iva_codigo TEXT", "desconto_valor DOUBLE PRECISION DEFAULT 0", "oferta_motivo TEXT", "ref_documento TEXT", "ref_motivo TEXT"].map(c => 'ALTER TABLE documento_linhas ADD COLUMN ' + c),
@@ -526,7 +527,7 @@ const ESTADOS_BASE = [
 // passa para o novo (com a ligação para o paciente responder); um que a clínica já alterou fica como está.
 const LINHA_LINK = 'Para confirmar ou avisar que não pode vir: {link}';
 const MODELOS_BASE = [
-  ['Confirmação de marcação', 'Marcação confirmada — {clinica}',
+  ['Confirmação de marcação', 'Marcação confirmada: {clinica}',
     `Olá {primeiro_nome}, a sua consulta na {clinica} ficou marcada para {dia_semana}, {data} às {hora}, com {medico}.\n${LINHA_LINK}\nQualquer dúvida: {telefone_clinica}.`,
     ['Olá {primeiro_nome}, a sua consulta na {clinica} ficou marcada para {dia_semana}, {data} às {hora}, com {medico}. Se precisar de alterar, contacte {telefone_clinica}.']],
   ['Lembrete de consulta', 'Lembrete: consulta {data} às {hora}',
@@ -674,7 +675,7 @@ function seed() {
   if (get('SELECT COUNT(*) c FROM users').c > 0) return;
   tx(() => {
     const cfg = {
-      clinica_nome: 'OralSaúde — Clínica de Saúde Oral',
+      clinica_nome: 'OralSaúde, Clínica de Saúde Oral',
       clinica_morada: 'Rua Exemplo, 100',
       clinica_cp: '4400-000 Vila Nova de Gaia',
       clinica_nif: '500000000',
@@ -711,7 +712,7 @@ function seed() {
     if (!process.env.ADMIN_PASSWORD) {
       const txt = `Primeiro acesso à aplicação\n\nUtilizador: admin\nPalavra-passe: ${pw}\n\nVai ser pedida uma nova palavra-passe no primeiro login. Depois disso, apague este ficheiro.\n`;
       if (!remoto) fs.writeFileSync(path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt'), txt);
-      console.log(`\n  PRIMEIRO ACESSO — utilizador: admin   palavra-passe: ${pw}\n${remoto ? '' : `  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`}`);
+      console.log(`\n  PRIMEIRO ACESSO: utilizador: admin   palavra-passe: ${pw}\n${remoto ? '' : `  (também guardada em ${path.join(DATA_DIR, 'PRIMEIRO-ACESSO.txt')})\n`}`);
     }
 
     // cores pela regra da clínica: cinzento = por acontecer, azul = em curso/feito, vermelho = alerta
@@ -1003,7 +1004,7 @@ function seedDemoComercial() {
   inter(c, -5, 'chamada', 'Ligou a perguntar pelo branqueamento. Quer saber o preço antes de marcar.', 'Atendeu', { entrada: true });
   c = contacto('Diamantino Girão', { origem: 'Telefone', interesse: 'Higiene oral (há 3 anos sem ir ao dentista)', estado: 'contactado', criado: -3, prox: 0, acao: 'Confirmar se pode à quinta de manhã' });
   inter(c, -3, 'chamada', 'Pediu para ligar esta semana para marcar.', 'Atendeu', { entrada: true });
-  c = contacto('Eufémia Lobato-Reis', { origem: 'Google', interesse: 'Prótese removível', estado: 'contactado', criado: -6, prox: 3, acao: 'Volta de férias — ligar para marcar avaliação', consent: true });
+  c = contacto('Eufémia Lobato-Reis', { origem: 'Google', interesse: 'Prótese removível', estado: 'contactado', criado: -6, prox: 3, acao: 'Volta de férias, ligar para marcar avaliação', consent: true });
   inter(c, -6, 'email', 'Pedido de informação pelo formulário do site.', null, { entrada: true });
   inter(c, -5, 'chamada', 'Explicado o processo. Está fora até ao fim da semana.', 'Atendeu');
   c = contacto('Zulmira Façanha', { origem: 'Telefone', interesse: 'Aparelho para a filha (12 anos)', estado: 'contactado', criado: -16 });
@@ -1148,6 +1149,12 @@ if (versaoBD() !== VERSAO) tx(() => {
     run("UPDATE servicos SET atalho=1 WHERE codigo IN ('C001','H001','R001','R002','E001','X001','D002','P001')");
     run("INSERT INTO config VALUES ('atalhos_iniciais','1')");
   }
+
+  // textos de origem que tinham travessão: só mudam os que ninguém alterou (nada em documentos emitidos nem assinados, que guardam a sua cópia)
+  run("UPDATE config SET valor='OralSaúde, Clínica de Saúde Oral' WHERE chave='clinica_nome' AND valor='OralSaúde \u2014 Clínica de Saúde Oral'");
+  run("UPDATE entidades SET nome='SNS: cheque-dentista' WHERE nome='SNS \u2014 cheque-dentista'");
+  run("UPDATE sms_modelos SET assunto='Marcação confirmada: {clinica}' WHERE assunto='Marcação confirmada \u2014 {clinica}'");
+  run("UPDATE consent_modelos SET titulo=replace(titulo, ' \u2014 ', ': ') WHERE base IS NOT NULL AND titulo LIKE 'Consentimento informado \u2014 %'");
 
   // contas cuja palavra-passe é o próprio login (dados antigos, cópias repostas, importações) têm de a mudar. Só aqui, e não em cada arranque:
   // é um scrypt por utilizador (dezenas de ms cada), e a aplicação já não deixa criar nem escolher uma palavra-passe assim.

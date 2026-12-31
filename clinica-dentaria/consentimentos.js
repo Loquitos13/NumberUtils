@@ -71,31 +71,31 @@ ${o.cuidados}
 ${DECLARACOES}`;
 // [chave, título, tipo, assina também o profissional, texto, tratamentos a que se associa de início (pelo nome)]
 const MODELOS_BASE = [
-  ['cirurgia', 'Consentimento informado — ato cirúrgico', 'consentimento', 1, consentimento({
+  ['cirurgia', 'Consentimento informado: ato cirúrgico', 'consentimento', 1, consentimento({
     que: 'Vai ser realizado um ato de cirurgia oral, sob anestesia local, descrito acima em «Tratamento proposto». O médico dentista explicou em que consiste, quanto tempo demora e o que é normal sentir durante e depois.',
     beneficios: 'Tratar ou prevenir a doença, aliviar a dor ou a infeção e criar condições para os tratamentos seguintes.',
     riscos: 'Como em qualquer cirurgia, podem ocorrer: dor, inchaço e nódoas negras nos dias seguintes; hemorragia; infeção; dificuldade em abrir a boca; reação à anestesia ou a medicamentos; lesão de dentes ou restaurações vizinhos; alteração temporária (raramente permanente) da sensibilidade do lábio, do queixo ou da língua; comunicação com o seio maxilar; necessidade de nova intervenção. O risco aumenta com o tabaco, a diabetes mal controlada, alguns medicamentos (anticoagulantes, bifosfonatos) e a falta de higiene oral.',
     alternativas: 'Foram-me explicadas as alternativas a este ato, incluindo não fazer nada, e as consequências previsíveis de cada uma.',
     cuidados: 'Seguir as indicações escritas que me foram entregues, tomar a medicação receitada e contactar a clínica em caso de hemorragia que não pára, febre, dor que aumenta ou outro sinal que me preocupe.' }), []],
-  ['exodontia', 'Consentimento informado — extração dentária (exodontia)', 'consentimento', 1, consentimento({
+  ['exodontia', 'Consentimento informado: extração dentária (exodontia)', 'consentimento', 1, consentimento({
     que: 'A extração é a remoção de um dente, sob anestesia local. Em dentes inclusos ou com raízes difíceis pode ser preciso abrir a gengiva, remover algum osso e dar pontos.',
     beneficios: 'Eliminar a dor e a infeção, e evitar que o problema se agrave ou afete os dentes vizinhos.',
     riscos: 'Dor, inchaço e nódoas negras; hemorragia; infeção do alvéolo (alveolite); dificuldade em abrir a boca; fratura do dente ou de uma raiz, que pode ficar no osso se a sua remoção trouxer mais risco do que benefício; lesão de dentes ou restaurações vizinhos; comunicação com o seio maxilar nos dentes de cima; alteração temporária (raramente permanente) da sensibilidade do lábio, do queixo ou da língua nos dentes de baixo; reação à anestesia.',
     alternativas: 'Conforme o caso: tratamento endodôntico (desvitalização), restauração ou coroa, tratamento periodontal, ou manter o dente em vigilância. Foram-me explicadas as consequências de não extrair e as formas de substituir o dente em falta.',
     cuidados: 'Morder a compressa durante 30 a 60 minutos, não bochechar nem cuspir nas primeiras 24 horas, não fumar, alimentação mole e fria no primeiro dia, e tomar a medicação receitada.' }), ['xodontia', 'xtra']],
-  ['implante', 'Consentimento informado — implante dentário', 'consentimento', 1, consentimento({
+  ['implante', 'Consentimento informado: implante dentário', 'consentimento', 1, consentimento({
     que: 'Colocação cirúrgica de um ou mais implantes (raízes artificiais em titânio) no osso, sob anestesia local, para suportar um dente, uma ponte ou uma prótese. Pode incluir enxerto de osso ou de gengiva. A prótese sobre o implante só é colocada depois do período de cicatrização.',
     beneficios: 'Substituir dentes em falta sem desgastar os dentes vizinhos, recuperar a mastigação e a estética e travar a perda de osso.',
     riscos: 'Os de qualquer cirurgia oral (dor, inchaço, hemorragia, infeção) e ainda: o implante não se integrar no osso e ter de ser retirado; lesão de dentes vizinhos; perfuração do seio maxilar; alteração temporária (raramente permanente) da sensibilidade do lábio, do queixo ou da língua; exposição ou perda do enxerto; inflamação à volta do implante ao longo dos anos (peri-implantite); fratura de componentes. Não há garantia de duração: depende da higiene, das consultas de manutenção, do tabaco e da saúde geral.',
     alternativas: 'Ponte fixa sobre os dentes vizinhos, prótese removível, ou não substituir o dente. Foram-me explicadas as vantagens e os inconvenientes de cada uma.',
     cuidados: 'Seguir as indicações pós-operatórias, não fumar, manter uma higiene oral rigorosa e vir às consultas de controlo e de manutenção.' }), ['mplante']],
-  ['endodontia', 'Consentimento informado — tratamento endodôntico (desvitalização)', 'consentimento', 1, consentimento({
+  ['endodontia', 'Consentimento informado: tratamento endodôntico (desvitalização)', 'consentimento', 1, consentimento({
     que: 'Remoção do nervo (polpa) inflamado ou infetado do interior do dente, limpeza e desinfeção dos canais e o seu preenchimento, sob anestesia local. Pode precisar de mais do que uma consulta e de radiografias. No fim, o dente precisa de uma restauração definitiva, por vezes com coroa.',
     beneficios: 'Eliminar a dor e a infeção e conservar o dente na boca.',
     riscos: 'Dor ou sensibilidade nos dias seguintes; inchaço ou abcesso; fratura de um instrumento dentro do canal; perfuração da raiz; canais que não é possível tratar em toda a extensão; saída de material para além da raiz; escurecimento do dente; fratura do dente, sobretudo sem restauração definitiva; o tratamento não resultar e ser preciso repeti-lo, fazer uma pequena cirurgia ou extrair o dente.',
     alternativas: 'Extração do dente, com ou sem substituição, ou não tratar (com risco de dor, abcesso e perda do dente).',
     cuidados: 'Evitar mastigar com o dente até à restauração definitiva e marcá-la no prazo indicado.' }), ['ndodon', 'esvitaliza']],
-  ['branqueamento', 'Consentimento informado — branqueamento dentário', 'consentimento', 1, consentimento({
+  ['branqueamento', 'Consentimento informado: branqueamento dentário', 'consentimento', 1, consentimento({
     que: 'Aplicação de um gel branqueador (peróxido de hidrogénio ou de carbamida) sobre os dentes, na clínica ou em casa com moldeiras, sob indicação e vigilância do médico dentista.',
     beneficios: 'Clarear a cor dos dentes naturais.',
     riscos: 'Sensibilidade dentária e irritação da gengiva, em regra passageiras; resultado diferente do esperado ou desigual entre dentes; as restaurações, coroas e facetas não mudam de cor e podem ter de ser substituídas; a cor volta a escurecer com o tempo, sobretudo com tabaco, café, chá e vinho tinto. Não está indicado na gravidez, na amamentação nem em menores de 18 anos.',
@@ -217,8 +217,8 @@ function lerAnamnese(r) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) throw erro(400, 'Faltam as respostas do questionário.');
   const f = r.fixos && typeof r.fixos === 'object' ? r.fixos : {}, e = r.extra && typeof r.extra === 'object' ? r.extra : {};
   const fixos = {}, extra = {}, linhas = ['# Questionário de saúde'];
-  for (const [k, t] of AN_TEXTO) { fixos[k] = limpo(f[k], 1000) || null; linhas.push(`${t}: ${fixos[k] || '—'}`); }
-  fixos.fumador = FUMADOR.includes(f.fumador) ? f.fumador : null; linhas.push(`Fumador: ${fixos.fumador || '—'}`);
+  for (const [k, t] of AN_TEXTO) { fixos[k] = limpo(f[k], 1000) || null; linhas.push(`${t}: ${fixos[k] || '-'}`); }
+  fixos.fumador = FUMADOR.includes(f.fumador) ? f.fumador : null; linhas.push(`Fumador: ${fixos.fumador || '-'}`);
   for (const [k, t] of AN_SN) {
     if (f[k] !== true && f[k] !== false) throw erro(400, `Responda sim ou não: ${t}.`);
     fixos[k] = f[k] ? 1 : 0; linhas.push(`${t}: ${f[k] ? 'Sim' : 'Não'}`);
@@ -228,7 +228,7 @@ function lerAnamnese(r) {
     if (v && p.tipo === 'sn' && !['sim', 'não'].includes(v)) throw erro(400, `"${p.texto}": responda sim ou não.`);
     if (v && p.tipo === 'escolha' && !opcoesDe(p).includes(v)) throw erro(400, `"${p.texto}": opção inválida.`);
     if (v) extra[p.id] = v;
-    linhas.push(`${p.texto}: ${v ? v.charAt(0).toUpperCase() + v.slice(1) : '—'}`);
+    linhas.push(`${p.texto}: ${v ? v.charAt(0).toUpperCase() + v.slice(1) : '-'}`);
   }
   linhas.push('', '# Declaração', 'Declaro que as informações que dei são verdadeiras e completas, e que informarei a clínica de qualquer alteração do meu estado de saúde ou da medicação que tomo.');
   return { dados: { fixos, extra }, texto: linhas.join('\n') };

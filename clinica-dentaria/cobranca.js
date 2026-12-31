@@ -495,7 +495,7 @@ function faturarEntidade(eid, b, user) {
     const linhas = atos.map(a => {
       const doServico = a.servico_id && !a.iva_id && !(a.iva > 0), iva = Number(doServico ? a.sv_iva : a.iva) || 0;
       // o valor registado tem o IVA incluído: a linha leva a base (com IVA pode diferir 1 cêntimo; os atos de saúde são isentos)
-      return { ...S.linhaFiscal({ descricao: `${a.descricao} · processo n.º ${a.paciente_numero ?? '—'} · ${a.data.split('-').reverse().join('/')}`.slice(0, 200), servico_id: a.servico_id, qtd: 1,
+      return { ...S.linhaFiscal({ descricao: `${a.descricao} · processo n.º ${a.paciente_numero ?? '-'} · ${a.data.split('-').reverse().join('/')}`.slice(0, 200), servico_id: a.servico_id, qtd: 1,
         preco: r2(a.valor / (1 + iva / 100)), iva, iva_id: doServico ? a.sv_iva_id : a.iva_id }), tratamento_id: a.tratamento_id };
     });
     const ft = FISCAL.emitir({ tipo: 'FT', faturar_entidade: true, entidade_id: eid, linhas, data_prestacao: atos.at(-1).data <= hoje() ? atos.at(-1).data : hoje(),

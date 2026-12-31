@@ -15,7 +15,7 @@ async function anamneseExtra(el, pid) {
   if (!ps.length) return async () => {};
   const campo = p => {
     const n = 'aq_' + p.id, v = resp[p.id];
-    if (p.tipo === 'sn') return sel(n, optsArr([['', '—'], ['sim', 'Sim'], ['não', 'Não']], v));
+    if (p.tipo === 'sn') return sel(n, optsArr([['', 'Por escolher'], ['sim', 'Sim'], ['não', 'Não']], v));
     if (p.tipo === 'escolha') {
       const ops = String(p.opcoes || '').split(';').map(s => s.trim()).filter(Boolean); // como opcoes() em anamnese.js (servidor)
       // resposta guardada que já não está nas opções: mantém-se (e grava-se igual) em vez de se perder

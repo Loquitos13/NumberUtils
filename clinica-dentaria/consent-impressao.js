@@ -45,7 +45,7 @@ footer { margin-top: 8mm; border-top: 1px solid #bbb; padding-top: 2mm; font-siz
 ${corpo(d.texto)}
 ${d.assinatura ? `<div class="assinaturas">${caixa(d.encarregado_nome ? 'O representante legal' : 'O utente', d.assinatura, quem, `<small>${esc(dataHora(d.assinado_em))}${d.via === 'portal' ? ' · na Área do paciente' : ' · na clínica'}</small>`)}
 ${d.pede_profissional ? caixa('O profissional de saúde', d.assinatura_prof, d.prof_nome) : ''}</div>` : ''}
-<footer>${d.assinatura ? `${esc(d.nota_assinatura || '')} Registado em ${esc(dataHora(d.assinado_em))}${d.assinado_por_nome ? ` na sessão de ${esc(d.assinado_por_nome)}` : d.via === 'portal' ? ' pela conta do paciente na Área do paciente' : ''}.<br>Resumo SHA-256 do documento: ${esc(d.hash || '')}${d.integro === false ? ' — ATENÇÃO: o conteúdo não corresponde ao resumo guardado.' : ''}` : 'Documento ainda não assinado.'}
+<footer>${d.assinatura ? `${esc(d.nota_assinatura || '')} Registado em ${esc(dataHora(d.assinado_em))}${d.assinado_por_nome ? ` na sessão de ${esc(d.assinado_por_nome)}` : d.via === 'portal' ? ' pela conta do paciente na Área do paciente' : ''}.<br>Resumo SHA-256 do documento: ${esc(d.hash || '')}${d.integro === false ? '. ATENÇÃO: o conteúdo não corresponde ao resumo guardado.' : ''}` : 'Documento ainda não assinado.'}
 <br>Documento n.º ${esc(d.id)} · ${esc(c.clinica_nome || '')}</footer>
 </body></html>`;
 }

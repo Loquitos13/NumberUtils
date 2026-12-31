@@ -262,7 +262,7 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
     cobResultado(r, p, onDone);
     return false;
   };
-  ({ el } = modal({ title: `Cobrar — ${p.nome}`, size: 'lg', semCtrlS: true, body,
+  ({ el } = modal({ title: `Cobrar: ${p.nome}`, size: 'lg', semCtrlS: true, body,
     buttons: [...(c.n_atos || !mid ? [] : [{ label: 'Sem cobrança…', left: true, onClick: semCobranca }]), { label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: emitir }],
     onOpen: ctx => {
       el = ctx.el; form = $('#cb', el);
@@ -294,7 +294,7 @@ async function cobrarConsulta(alvo, { onDone = refreshCurrent } = {}) {
         $$('[data-aj-d]', el).forEach(i => i.oninput = () => doDesc(i.dataset.ajD));
         $$('[data-aj-u]', el).forEach(i => i.onchange = () => { const k = i.dataset.ajU; linha(k)._u = i.value; if ($(`[data-aj-d="${k}"]`, el).value) doDesc(k); });
         $$('[data-aj-m]', el).forEach(i => i.oninput = () => { linha(i.dataset.ajM)._m = i.value; });
-        $$('[data-aj-conv]', el).forEach(b => b.onclick = () => { const k = b.dataset.ajConv, l = linha(k), m = $(`[data-aj-m="${k}"]`, el); ajV(k, l.conv.paciente, ''); m.value = l._m = `Parte do paciente — ${l.conv.nome || 'entidade'}`; mudouTotal(); });
+        $$('[data-aj-conv]', el).forEach(b => b.onclick = () => { const k = b.dataset.ajConv, l = linha(k), m = $(`[data-aj-m="${k}"]`, el); ajV(k, l.conv.paciente, ''); m.value = l._m = `Parte do paciente: ${l.conv.nome || 'entidade'}`; mudouTotal(); });
         $$('[data-tirar]', el).forEach(b => b.onclick = () => { const l = linha(b.dataset.tirar); if (l.nova) st.novos.splice(st.novos.indexOf(l), 1); else l._in = false; desenhaLinhas(l.nova ? null : l._k); });
         $$('[data-juntar]', el).forEach(b => b.onclick = () => { linha(b.dataset.juntar)._in = true; desenhaLinhas(b.dataset.juntar); });
         const jt = $('#cb-juntar-todos', el); if (jt) jt.onclick = () => { for (const l of todas()) l._in = true; desenhaLinhas(); };
@@ -355,7 +355,7 @@ function receberAdiantamento({ paciente, onDone = refreshCurrent } = {}) {
       <div class="s4">${pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
       ${fld('Valor recebido (€) *', inp('valor', '', `required type="number" step="0.01" min="0.01" ${paciente ? 'autofocus' : ''}`), 's2')}
       ${fld('Meio de pagamento', sel('metodo', optsArr(cobMeios().flat())), 's2')}
-      ${fld('Tratamento previsto', sel('servico_id', opts(L().servicos, null, { empty: '— (ato de saúde isento de IVA)', only: x => x.ativo })), 's4')}
+      ${fld('Tratamento previsto', sel('servico_id', opts(L().servicos, null, { empty: 'Nenhum (ato de saúde isento de IVA)', only: x => x.ativo })), 's4')}
       <div class="s4 small muted">Sai uma fatura-recibo de adiantamento; a cobrança seguinte abate-a automaticamente.</div></form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Emitir e imprimir', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));

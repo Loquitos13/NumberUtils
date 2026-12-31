@@ -119,7 +119,7 @@ function smtpSessao(sock) {
       const p = ler();
       sock.write(linha + '\r\n');
       const r = await p;
-      if (esperado && !esperado.includes(r.code)) throw Object.assign(new Error(`SMTP: ${nome} recusado — ${r.text}`), { smtp: r.code });
+      if (esperado && !esperado.includes(r.code)) throw Object.assign(new Error(`SMTP: ${nome} recusado: ${r.text}`), { smtp: r.code });
       return r;
     },
     desligar() { sock.removeListener('data', onData); sock.removeListener('error', onErro); sock.removeListener('close', onFecho); },
@@ -379,7 +379,7 @@ function logoEmail() {
 function emailDeTeste(cfg, para) {
   const base = baseUrl(), texto = 'Se recebeu esta mensagem, o envio de e-mail da clínica está a funcionar.\n\nÉ este o aspeto das mensagens que os pacientes recebem.' + (base ? ' Os botões abaixo são um exemplo e não alteram nenhuma consulta.' : '');
   const logo = logoEmail();
-  return module.exports.enviarEmail(cfg, { para, assunto: 'Teste de e-mail — ' + (cfg.clinica_nome || 'Clínica'), texto,
+  return module.exports.enviarEmail(cfg, { para, assunto: 'Teste de e-mail: ' + (cfg.clinica_nome || 'Clínica'), texto,
     html: emailHtml(cfg, { texto, logo, botoes: base ? [{ texto: 'Confirmo a consulta', url: base }, { texto: 'Não posso ir', url: base }] : [] }), inline: logo ? [{ cid: 'logo', tipo: 'image/png', conteudo: logo }] : [] });
 }
 
@@ -704,7 +704,7 @@ async function automaticosDoDia({ agora = new Date(), diario = false, base, praz
   const ativos = AUTOMATISMOS.filter(k => k !== 'confirmacao').map(k => [k, ligado(cfg, k)]).filter(([, a]) => a);
   if (!ativos.length || aCorrer) return res;
   const min = agora.getHours() * 60 + agora.getMinutes();
-  if (min < minutos(cfg.envio_de || '08:00') || min >= minutos(cfg.envio_ate || '21:00')) return { ...res, aviso: `Fora do horário de envio (${cfg.envio_de || '08:00'}–${cfg.envio_ate || '21:00'}): nada foi enviado.` };
+  if (min < minutos(cfg.envio_de || '08:00') || min >= minutos(cfg.envio_ate || '21:00')) return { ...res, aviso: `Fora do horário de envio (${cfg.envio_de || '08:00'}-${cfg.envio_ate || '21:00'}): nada foi enviado.` };
   aCorrer = true;
   try {
     const txt = dataHora(agora), fila = [];
@@ -766,7 +766,7 @@ form{margin:0 0 12px}label{display:block;font-size:14px;color:#374151;margin:14p
 .ok{border-left:4px solid #1c44a0;padding:10px 12px;background:#e7ecf8;border-radius:4px}.al{border-left:4px solid #dc2626;padding:10px 12px;background:#fef2f2;border-radius:4px}
 .sep{border-top:1px solid #e5e7eb;margin:20px 0 6px}footer{font-size:13px;color:#6b7280;padding:14px 6px 0}a{color:#1c44a0}
 </style></head><body><main><div class="c"><img src="/c/logo" alt="${nome}">${corpo}</div>
-${portalLigado(cfg) && status < 400 ? '<p style="margin:14px 6px 0;font-size:14px"><a href="/portal">Abrir a minha área</a> — consultas, faturas e dados pessoais (entra com o seu e-mail e palavra-passe).</p>' : ''}
+${portalLigado(cfg) && status < 400 ? '<p style="margin:14px 6px 0;font-size:14px"><a href="/portal">Abrir a minha área</a>: consultas, faturas e dados pessoais (entra com o seu e-mail e palavra-passe).</p>' : ''}
 <footer>${[nome, escHtml([cfg.clinica_morada, cfg.clinica_cp].filter(Boolean).join(', ')), cfg.clinica_telefone && `<a href="tel:${escHtml(String(cfg.clinica_telefone).replace(/[^\d+]/g, ''))}">${escHtml(cfg.clinica_telefone)}</a>`].filter(Boolean).join(' · ')}</footer></main></body></html>`;
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',

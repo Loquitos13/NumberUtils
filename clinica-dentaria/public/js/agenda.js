@@ -3,7 +3,9 @@
 const AG = { date: isoDate(), mode: 'dia', medicos: null, medicoSemana: null, calMonth: null, feriados: {}, remarcar: null };
 const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento: só não se lembra */ } };
-let SLOT_H = lsGet('agenda.compacto') === '1' ? 14 : 22; // px por intervalo (compacto mostra o dia inteiro a 1366×768)
+let SLOT_BASE = lsGet('agenda.compacto') === '1' ? 14 : 22; // px por intervalo (compacto mostra o dia inteiro a 1366×768)
+const slotH = () => Math.round(SLOT_BASE * Aparencia.fator); // as linhas crescem com o tamanho do texto (acessibilidade)
+document.addEventListener('aparencia-texto', () => { if (location.hash.startsWith('#/agenda') && $('#ag-modes')) drawAgenda(); });
 
 function toMin(hhmm) { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; }
 function minToHHMM(m) { return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; }
@@ -45,7 +47,7 @@ route('agenda', async (view, params) => {
         <h1 id="ag-title"></h1>
         <span id="ag-hol" class="badge danger hidden"></span>
         <div class="spacer"></div>
-        <button id="ag-compacto" aria-pressed="${SLOT_H < 22}" title="Linhas mais baixas para ver o dia inteiro">Compacto</button>
+        <button id="ag-compacto" aria-pressed="${SLOT_BASE < 22}" title="Linhas mais baixas para ver o dia inteiro">Compacto</button>
         <button id="ag-vagas">Procurar vaga</button>
         <button id="ag-sms">Lembretes</button>
         <details class="mais"><summary class="btn" aria-label="Mais ações">Mais ⋯</summary><div class="mais-menu" role="menu">
@@ -64,8 +66,8 @@ route('agenda', async (view, params) => {
   $('#ag-next', view).onclick = () => { AG.date = addDays(AG.date, step); drawAgenda(); };
   $('#ag-today', view).onclick = () => { AG.date = isoDate(); drawAgenda(); };
   const bComp = $('#ag-compacto', view);
-  const pintaComp = () => { const on = SLOT_H < 22; bComp.setAttribute('aria-pressed', on); bComp.style.background = on ? 'var(--blue-wash)' : ''; bComp.style.color = on ? 'var(--blue-ink)' : ''; };
-  bComp.onclick = () => { SLOT_H = SLOT_H < 22 ? 22 : 14; lsSet('agenda.compacto', SLOT_H < 22 ? '1' : '0'); pintaComp(); drawAgenda(); };
+  const pintaComp = () => { const on = SLOT_BASE < 22; bComp.setAttribute('aria-pressed', on); bComp.style.background = on ? 'var(--blue-wash)' : ''; bComp.style.color = on ? 'var(--blue-ink)' : ''; };
+  bComp.onclick = () => { SLOT_BASE = SLOT_BASE < 22 ? 22 : 14; lsSet('agenda.compacto', SLOT_BASE < 22 ? '1' : '0'); pintaComp(); drawAgenda(); };
   pintaComp();
   $('#ag-vagas', view).onclick = () => procurarVaga();
   $('#ag-bloq', view).onclick = () => editBloqueio(null, { date: AG.date, medico_id: AG.mode === 'semana' ? AG.medicoSemana : null });
@@ -139,9 +141,9 @@ async function drawAgenda() {
   if (AG.mode === 'semana') {
     de = weekStart(AG.date); ate = addDays(de, 6);
     const dm = d => fmtDate(d).slice(0, 5);
-    $('#ag-title').textContent = `${de.slice(5, 7) === ate.slice(5, 7) ? de.slice(8) : dm(de)}–${dm(ate)} · ${byId(meds, AG.medicoSemana)?.nome || ''}`;
+    $('#ag-title').textContent = `${de.slice(5, 7) === ate.slice(5, 7) ? de.slice(8) : dm(de)}-${dm(ate)} · ${byId(meds, AG.medicoSemana)?.nome || ''}`;
     $('#ag-title').title = `Semana de ${fmtDate(de)} a ${fmtDate(ate)}`;
-    $('#ag-title').dataset.curto = `${dm(de)}–${dm(ate)}`;
+    $('#ag-title').dataset.curto = `${dm(de)}-${dm(ate)}`;
     for (let i = 0; i < 7; i++) {
       const iso = addDays(de, i); const dow = new Date(iso + 'T12:00:00').getDay();
       if (!diasAbertos.includes(dow) && i >= 5) continue;
@@ -166,7 +168,7 @@ async function drawAgenda() {
   if (AG.mode === 'lista') {
     const rows = marc.filter(m => AG.medicos.has(m.medico_id));
     body.innerHTML = `<div class="card fichas-sm">${table(rows, [
-      { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>–${fmtTime(m.fim)}` },
+      { h: 'Hora', cls: 'nowrap f-hora', f: m => `<b>${fmtTime(m.inicio)}</b>-${fmtTime(m.fim)}` },
       { h: 'Paciente', cls: 'f-quem', f: m => `<b>${esc(m.paciente_nome)}</b><div class="small muted num">n.º ${esc(m.paciente_numero)}${m.paciente_telemovel ? ' · ' + esc(m.paciente_telemovel) : ''}</div>` },
       { h: 'Médico', cls: 'f-sub', f: m => `<span class="ag-med"><span class="dot" style="background:${esc(m.medico_cor)}"></span>${esc(m.medico_nome)}</span>${m.gabinete_nome ? `<div class="small muted">${esc(m.gabinete_nome)}</div>` : ''}` },
       { h: 'Serviço', cls: 'f-sub', f: m => esc(m.servico_nome) },
@@ -181,6 +183,7 @@ async function drawAgenda() {
   if (!cols.length) { body.innerHTML = '<div class="empty card">Selecione pelo menos um médico.</div>'; return; }
 
   const nSlots = Math.ceil((t1 - t0) / step);
+  const SLOT_H = slotH();
   const H = nSlots * SLOT_H;
   const pxMin = SLOT_H / step;
   // eventos com sobreposição lado a lado: cada faixa tem ≥110px (a coluna alarga e a grelha rola na horizontal)
@@ -195,9 +198,9 @@ async function drawAgenda() {
     c.nLanes = lanes.length;
   }
   const rm = AG.remarcar;
-  let h = (rm ? `<div class="alert info row between" role="status" style="margin-bottom:8px"><span>A remarcar <b>${esc(rm.paciente_nome)}</b> (${fmtDT(rm.inicio)}) — clique numa hora livre, ou escolha-a com as setas e Enter. Esc cancela.</span><button class="sm" data-rm-x>Cancelar remarcação</button></div>` : '') +
+  let h = (rm ? `<div class="alert info row between" role="status" style="margin-bottom:8px"><span>A remarcar <b>${esc(rm.paciente_nome)}</b> (${fmtDT(rm.inicio)}). Clique numa hora livre, ou escolha-a com as setas e Enter. Esc cancela.</span><button class="sm" data-rm-x>Cancelar remarcação</button></div>` : '') +
     `<div class="cal" style="grid-template-columns:56px ${cols.map(c => `minmax(${Math.max(AG.mode === 'semana' ? 110 : 150, c.nLanes * 110)}px,1fr)`).join(' ')}">
-    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh${c.date === isoDate() && AG.mode === 'semana' ? ' hoje' : ''}" title="${esc(c.hol ? `${c.title} — feriado: ${c.hol}` : c.title)}"${c.color ? ` style="--md:${esc(c.color)}"` : ''}>${esc(t)}</div>`; }).join('')}
+    <div class="colh corner"></div>${cols.map(c => { const t = c.title + (c.hol && AG.mode === 'semana' ? ' · ' + c.hol : ''); return `<div class="colh${c.date === isoDate() && AG.mode === 'semana' ? ' hoje' : ''}" title="${esc(c.hol ? `${c.title}, feriado: ${c.hol}` : c.title)}"${c.color ? ` style="--md:${esc(c.color)}"` : ''}>${esc(t)}</div>`; }).join('')}
     <div class="times" style="height:${H}px">`;
   for (let i = 0; i < nSlots; i++) {
     const t = t0 + i * step;
@@ -234,7 +237,7 @@ async function drawAgenda() {
         <div class="h"><span class="dot"></span>${estreito ? '' : `<span class="num">${fmtTime(e.inicio)}</span> `}${esc(e.paciente_nome)} </div><div class="small">${estreito ? `<span class="num">${fmtTime(e.inicio)}</span> ` : ''}${!inact && respostaTxt(e) ? (e.desmarcar_em ? '<b class="danger">Pediu desmarcação</b> · ' : `<span class="${respostaCls(e)}" aria-hidden="true">${e.confirmada_em ? '✓' : '✉'}</span> `) : ''}${esc(e.estado_nome)}${rcEv(e)}${cobrancaTxt(e) ? ` · <b class="${e.cobranca.estado === 'por_cobrar' || e.cobranca.estado === 'parcial' ? 'danger' : ''}">${cobrancaTxt(e)}</b>` : ''}${sub ? ' · ' + esc(sub) : ''}${e.notas ? ' · notas' : ''}${e.primeira ? ' · 1.ª consulta' : ''}${e.portal ? ' · pelo paciente' : ''}</div></div>`;
     }
     for (const { b, s0, e0 } of blks) {
-      h += `<div class="blk" data-bl="${b.id}" style="top:${(s0 - t0) * pxMin}px;height:${(e0 - s0) * pxMin}px" title="${esc(b.tipo_nome + (b.motivo ? ': ' + b.motivo : ''))}"><span>${esc(b.tipo_nome)}${b.motivo ? ' — ' + esc(b.motivo) : ''}</span></div>`;
+      h += `<div class="blk" data-bl="${b.id}" style="top:${(s0 - t0) * pxMin}px;height:${(e0 - s0) * pxMin}px" title="${esc(b.tipo_nome + (b.motivo ? ': ' + b.motivo : ''))}"><span>${esc(b.tipo_nome)}${b.motivo ? ': ' + esc(b.motivo) : ''}</span></div>`;
     }
     if (c.date === isoDate() && nowMin >= t0 && nowMin <= t1) h += `<div class="now-line" style="top:${(nowMin - t0) * pxMin}px"></div>`;
     h += '</div>';
@@ -298,7 +301,7 @@ async function drawAgenda() {
     const ss = $$('.slot', slot.closest('.col')), i = ss.indexOf(slot);
     d.marcados = ss.slice(i, i + Math.max(1, Math.ceil(d.dur / step)));
     for (const s of d.marcados) s.style.background = 'var(--blue-wash)';
-    slot.innerHTML = `<span class="num" style="display:block;padding-left:4px;font-size:.8rem;line-height:${Math.max(SLOT_H, 14)}px;font-weight:600;color:var(--blue-ink);pointer-events:none;white-space:nowrap">${slot.dataset.t}–${minToHHMM(toMin(slot.dataset.t) + d.dur)}</span>`;
+    slot.innerHTML = `<span class="num" style="display:block;padding-left:4px;font-size:.8rem;line-height:${Math.max(slotH(), 14)}px;font-weight:600;color:var(--blue-ink);pointer-events:none;white-space:nowrap">${slot.dataset.t}-${minToHHMM(toMin(slot.dataset.t) + d.dur)}</span>`;
   };
   const alvoEm = (x, y) => {
     const s = document.elementsFromPoint(x, y).find(el => el.classList.contains('slot') && cal.contains(el)); if (!s) return null;
@@ -459,8 +462,8 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     <div class="field"><label class="f">&nbsp;</label><button type="button" id="mk-newpac" style="width:100%">Novo paciente</button></div>`}
     <div class="s4" id="mk-alert" hidden></div>
     ${fld('Médico *', sel('medico_id', opts(lk.medicos, medId, { only: x => x.ativo }), 'required'), 's2')}
-    ${fld('Gabinete', sel('gabinete_id', opts(lk.gabinetes, m?.gabinete_id ?? gabinete_id, { empty: '—', only: x => x.ativo })), 's2')}
-    ${fld('Serviço / motivo', sel('servico_id', opts(lk.servicos, m?.servico_id ?? servico_id, { empty: '—', only: x => x.ativo, label: s => `${s.codigo ? s.codigo + ' · ' : ''}${s.nome} (${s.duracao_min} min)` })), 's4')}
+    ${fld('Gabinete', sel('gabinete_id', opts(lk.gabinetes, m?.gabinete_id ?? gabinete_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
+    ${fld('Serviço / motivo', sel('servico_id', opts(lk.servicos, m?.servico_id ?? servico_id, { empty: 'Por escolher', only: x => x.ativo, label: s => `${s.codigo ? s.codigo + ' · ' : ''}${s.nome} (${s.duracao_min} min)` })), 's4')}
     ${fld('Data *', inp('data', ini.slice(0, 10), 'type="date" required'))}
     ${fld('Hora *', inp('hora', fmtTime(ini), `required type="time" step="${(Number(cfg.agenda_intervalo) || 15) * 60}"`))}
     ${fld('Duração (min)', inp('duracao', dur, 'type="number" min="5" step="5"'))}
@@ -502,7 +505,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     if (onSaved) await onSaved(gravada); else refreshCurrent();
     vagaAoDesmarcar(m, gravada);
   } });
-  modal({ title: m ? `Marcação — ${m.paciente_nome}` : 'Nova marcação', size: 'lg', body, buttons, onOpen: c => {
+  modal({ title: m ? `Marcação: ${m.paciente_nome}` : 'Nova marcação', size: 'lg', body, buttons, onOpen: c => {
     const form = $('form', c.body);
     const info = async pid => {
       const alEl = $('#mk-alert', c.body);
@@ -518,7 +521,7 @@ async function openMarcacao({ id, date, hora, medico_id, gabinete_id, paciente, 
     form.servico_id.onchange = () => { const s = byId(lk.servicos, form.servico_id.value); if (s) form.duracao.value = s.duracao_min; };
     if (!m) { $('#mk-newpac', c.body).onclick = () => editPaciente(null, p => { form.paciente_id.value = p.id; $('[data-pac]', form).value = p.nome; info(p.id); form.servico_id.focus(); }); return; }
     // marcação existente: nome do paciente no título leva à ficha; o foco vai para o Estado
-    $('header h2', c.el).innerHTML = `Marcação — <a href="#/paciente/${m.paciente_id}" title="Abrir a ficha do paciente">${esc(m.paciente_nome)}</a>`;
+    $('header h2', c.el).innerHTML = `Marcação: <a href="#/paciente/${m.paciente_id}" title="Abrir a ficha do paciente">${esc(m.paciente_nome)}</a>`;
     form.estado_id.focus();
     // Presente/Faltou: grava só o estado; com outras alterações por guardar, grava tudo (Guardar)
     $$('[data-est]', c.body).forEach(b => b.onclick = async () => {
@@ -538,7 +541,7 @@ function procurarVaga(preset = {}) {
   const diasAb = (cfg.agenda_dias || '1,2,3,4,5').split(',');
   modal({ title: 'Pesquisa de vagas', size: 'lg', semAlteracoes: true, body: `<form class="form-grid">
       ${fld('Médico', sel('medico_id', opts(meds, preset.medico_id || (AG.medicos && [...AG.medicos][0]))), 's2')}
-      ${fld('2.º médico (opcional — ambos livres)', sel('medico2_id', opts(meds, null, { empty: '—' })), 's2')}
+      ${fld('2.º médico (opcional, ambos livres)', sel('medico2_id', opts(meds, null, { empty: 'Por escolher' })), 's2')}
       ${fld('Duração (min)', inp('duracao', preset.duracao || 30, 'type="number" step="5" min="5"'))}${fld('A partir de', inp('de', isoDate(), 'type="date"'))}
       ${fld('Hora mínima', inp('hora_min', cfg.agenda_inicio || '09:00', 'type="time"'))}${fld('Hora máxima', inp('hora_max', cfg.agenda_fim || '19:30', 'type="time"'))}
       <div class="s4">${chk('manha', 1, 'Manhã')}${chk('tarde', 1, 'Tarde')}${chk('noite', 0, 'Noite (após 20h)')}${chk('feriados', 0, 'Incluir feriados')}</div>
@@ -552,7 +555,7 @@ function procurarVaga(preset = {}) {
       manha: f.manha, tarde: f.tarde, noite: f.noite, feriados: f.feriados, dias, limite: 30 });
     const r = await GET('pesquisa-vagas?' + qs);
     $('#vg-res', c.body).innerHTML = r.length ? `<p class="muted small">Clique numa vaga para marcar.</p>${table(r, [
-      { h: 'Dia', f: v => `${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}` }, { h: 'Hora', f: v => `<b>${fmtTime(v.inicio)}</b> – ${fmtTime(v.fim)}` },
+      { h: 'Dia', f: v => `${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}` }, { h: 'Hora', f: v => `<b>${fmtTime(v.inicio)}</b> a ${fmtTime(v.fim)}` },
       { h: 'Médico(s)', f: v => v.medicos.map(id => esc(byId(lk.medicos, id)?.nome)).join(' + ') }], { onClick: v => {
         c.close(); openMarcacao({ id: preset.id, date: v.inicio.slice(0, 10), hora: fmtTime(v.inicio), medico_id: Number(f.medico_id), duracao: Number(f.duracao),
           paciente: preset.paciente, servico_id: preset.servico_id, notas: preset.notas });
@@ -630,7 +633,7 @@ function editEspera(r, paciente) {
   modal({ title: isNew ? 'Adicionar à lista de espera' : 'Lista de espera', body: `<form class="form-grid">
     <div class="s4">${pacField('paciente_id', r.paciente_id, r.paciente_nome, 'Paciente', true)}</div>
     ${fld('Médico', sel('medico_id', opts(lk.medicos, r.medico_id, { empty: 'Qualquer', only: x => x.ativo })), 's2')}
-    ${fld('Serviço', sel('servico_id', opts(lk.servicos, r.servico_id, { empty: '—', only: x => x.ativo })), 's2')}
+    ${fld('Serviço', sel('servico_id', opts(lk.servicos, r.servico_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
     ${fld('Preferência de horário', inp('preferencia', r.preferencia, 'placeholder="ex.: manhãs, 2.ª e 4.ª"'), 's4')}${fld('Notas', txt('notas', r.notas), 's4')}</form>`,
   buttons, onOpen: c => bindPacField($('form', c.body), 'paciente_id') });
 }
@@ -652,7 +655,7 @@ async function enviarAviso(alvo, titulo = 'Enviar mensagem', modeloNome) {
   modal({ title: titulo, size: 'lg', semAlteracoes: true, semCtrlS: true, body: `<form class="form-grid">
       ${fld('Modelo', sel('modelo_id', opts(modelos, mdef?.id)), 's2')}
       <div class="s2"><label class="f">Enviar por</label><div style="padding-top:5px">${chk('c_sms', 1, 'SMS')}${chk('c_email', 0, 'E-mail')}</div></div>
-      <div class="s4 small muted">${est.sms ? 'SMS: envio automático ativo.' : 'SMS: sem fornecedor configurado — as mensagens ficam preparadas para copiar ou abrir no telemóvel.'}
+      <div class="s4 small muted">${est.sms ? 'SMS: envio automático ativo.' : 'SMS: sem fornecedor configurado. As mensagens ficam preparadas para copiar ou abrir no telemóvel.'}
         ${est.email ? ' E-mail: envio ativo.' : ' E-mail: não configurado (Configuração → E-mail e SMS).'}</div>
     </form><div id="sms-res"></div>`,
   buttons: [{ label: 'Fechar' }, { label: 'Pré-visualizar', onClick: c => go_(c, false) }, { label: 'Enviar', cls: 'primary', onClick: c => go_(c, true) }] });

@@ -91,7 +91,7 @@
   function moldura() {
     var est = E.estado, s = est.sessao, c = est.clinica;
     document.getElementById('clinica').textContent = c.nome;
-    document.title = 'Área do paciente — ' + c.nome;
+    document.title = 'Área do paciente | ' + c.nome;
     var rod = document.getElementById('rodape'); rod.textContent = '';
     rod.appendChild(document.createTextNode([c.nome, c.morada].filter(Boolean).join(' · ')));
     if (c.telefone) { rod.appendChild(document.createTextNode(' · ')); rod.appendChild(h('a', { href: 'tel:' + c.telefone.replace(/[^\d+]/g, '') }, c.telefone)); }

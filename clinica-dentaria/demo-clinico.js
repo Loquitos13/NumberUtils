@@ -111,7 +111,7 @@ module.exports = function semearDemoClinico({ run, all }) {
   const comImplante = all("SELECT t.dente FROM tratamentos t JOIN servicos s ON s.id=t.servico_id WHERE t.paciente_id=? AND s.categoria_clinica='implante'", pid).map(t => t.dente);
   const ausentes = [18, 28, 38, 48, [36, 46].find(d => !comImplante.includes(String(d))) || 26];
   for (const [fase, dias, notas] of [[1, -190, 'Periodontite generalizada, estádio II. Instruções de higiene; destartarização e alisamento radicular por quadrantes.'],
-    [2, -8, 'Reavaliação após tratamento não cirúrgico: melhoria generalizada. Mantém bolsa de 6 mm no 37 distolingual — vigiar.']]) {
+    [2, -8, 'Reavaliação após tratamento não cirúrgico: melhoria generalizada. Mantém bolsa de 6 mm no 37 distolingual, vigiar.']]) {
     run('INSERT INTO perio_exames (paciente_id, data, medico_id, dados, notas, criado_por) VALUES (?,?,?,?,?,?)', pid, iso(dias), medico, JSON.stringify(exame(fase, ausentes)), notas, admin);
   }
 

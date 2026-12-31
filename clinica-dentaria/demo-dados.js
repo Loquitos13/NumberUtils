@@ -353,7 +353,7 @@ module.exports = function semearDemoAlargado({ run, all }) {
   ], false);
   inserir('lista_espera', ['paciente_id', 'medico_id', 'servico_id', 'preferencia', 'notas', 'criado_em'], [
     [A(6), 2, SV.I001.id, 'Tardes, depois das 17h', 'Quer antecipar a cirurgia', `${data(-6)} 15:10:00`], [A(12), 5, SV.H001.id, 'Sábados', null, `${data(-3)} 10:40:00`],
-    [A(20), 4, SV.E002.id, 'Qualquer hora', 'Com dores — ligar logo que haja vaga', `${data(-1)} 09:20:00`]], false);
+    [A(20), 4, SV.E002.id, 'Qualquer hora', 'Com dores, ligar logo que haja vaga', `${data(-1)} 09:20:00`]], false);
 
   // ---------- stocks: mais produtos e três meses de movimentos (os três alertas da demonstração continuam a ser os mesmos) ----------
   const PROD = [['BROC', 'Brocas diamantadas sortidas (cx 10)', 'Rotatórios', 'cx', 2, 5, 14.5, 9], ['ANE-LID', 'Lidocaína 2% 1:80.000 (cx 50)', 'Anestésicos', 'cx', 2, 4, 29, 6],

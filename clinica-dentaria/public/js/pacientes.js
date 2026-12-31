@@ -18,7 +18,7 @@ route('pacientes', async (view) => {
     const q = $('#pl-q').value.trim();
     $('#pl-res').innerHTML = !rows.length ? `<div class="empty">${q ? `Nenhum paciente com «${esc(q)}».` : 'Ainda não há pacientes.'}<div style="margin-top:8px"><button type="button" id="pl-novo">${q ? `Criar paciente «${esc(q)}»` : 'Novo paciente'}</button></div></div>`
       : `<div class="tbl-wrap fichas-sm">${table(rows, cols, { onClick: p => go('#/paciente/' + p.id), rowCls: p => p.ativo ? '' : 'off', caption: 'Pacientes' })}</div>
-      <div class="row muted small" style="margin-top:6px">${pl(rows.length, 'paciente')}${rows.length >= lim ? (lim < 1000 ? ` (mostrando os primeiros ${lim}) <button class="sm" id="pl-mais">Mostrar mais</button>` : ' (máximo de 1000 — use a pesquisa para encontrar os restantes)') : ''}</div>`;
+      <div class="row muted small" style="margin-top:6px">${pl(rows.length, 'paciente')}${rows.length >= lim ? (lim < 1000 ? ` (mostrando os primeiros ${lim}) <button class="sm" id="pl-mais">Mostrar mais</button>` : ' (máximo de 1000; use a pesquisa para encontrar os restantes)') : ''}</div>`;
     const mais = $('#pl-mais'); if (mais) mais.onclick = () => { lim = Math.min(lim + 500, 1000); load(); };
     const novo = $('#pl-novo'); if (novo) novo.onclick = () => editPaciente(null, p => go('#/paciente/' + p.id), /\d/.test(q) ? {} : { nome: q });
   };
@@ -40,19 +40,19 @@ async function editPaciente(id, onSaved, prefill = {}) {
     ${fld('Nome completo *', inp('nome', p.nome, 'required'), 's3')}${fld('Data de nascimento *', inp('data_nasc', p.data_nasc, `type="date" max="${isoDate()}" ${id ? '' : 'required'}`) + (id && !p.data_nasc ? '<div class="small" style="color:var(--red)">Em falta: preencha-a.</div>' : ''))}
     ${fld('Telemóvel', inp('telemovel', p.telemovel, 'type="tel"'))}${fld('E-mail', inp('email', p.email, 'type="email"'), 's2')}${fld('NIF', inp('nif', p.nif, 'maxlength="9" inputmode="numeric"'))}
     <div class="s4">${chk('rgpd_consent', p.rgpd_consent, 'Consentimento RGPD assinado')} ${chk('sms_ok', p.sms_ok, 'Aceita SMS')} ${chk('email_ok', p.email_ok, 'Aceita e-mail')} ${id ? chk('ativo', p.ativo, 'Ativo') : ''}</div>
-    <details class="s4 mais-dados" ${id ? 'open' : ''}><summary>Mais dados <span class="muted">— morada, documentos, seguro, agregado, médico</span></summary><div class="form-grid">
-    ${fld('Título', sel('titulo', optsArr(['', 'Sr.', 'Sra.', 'Dr.', 'Dra.', 'Eng.', 'Prof.', 'Criança'], p.titulo)))}${fld('Género', sel('genero', optsArr([['', '—'], ['F', 'Feminino'], ['M', 'Masculino'], ['O', 'Outro']], p.genero)))}
+    <details class="s4 mais-dados" ${id ? 'open' : ''}><summary>Mais dados <span class="muted">morada, documentos, seguro, agregado, médico</span></summary><div class="form-grid">
+    ${fld('Título', sel('titulo', optsArr(['', 'Sr.', 'Sra.', 'Dr.', 'Dra.', 'Eng.', 'Prof.', 'Criança'], p.titulo)))}${fld('Género', sel('genero', optsArr([['', 'Por escolher'], ['F', 'Feminino'], ['M', 'Masculino'], ['O', 'Outro']], p.genero)))}
     ${fld('N.º processo', inp('numero', p.numero, 'type="number" placeholder="automático"'))}${fld('ID externo', inp('id_externo', p.id_externo, 'placeholder="ex.: n.º no sistema antigo"'))}
     ${fld('Telefone', inp('telefone', p.telefone, 'type="tel"'))}${fld('N.º Utente SNS', inp('sns', p.sns))}${fld('Cartão de Cidadão', inp('cc', p.cc))}${fld('Profissão', inp('profissao', p.profissao))}
     ${fld('Morada', inp('morada', p.morada), 's2')}${fld('Código postal', inp('cod_postal', p.cod_postal, 'placeholder="0000-000"'))}${fld('Localidade', inp('localidade', p.localidade))}
-    ${fld('Nacionalidade', inp('nacionalidade', p.nacionalidade ?? (id ? '' : 'Portuguesa'), 'list="dl-nac"'))}${fld('Idioma', sel('idioma', optsArr([['', '—'], ['PT', 'Português'], ['EN', 'Inglês'], ['FR', 'Francês'], ['ES', 'Espanhol'], ['DE', 'Alemão'], ['IT', 'Italiano']], p.idioma)))}
+    ${fld('Nacionalidade', inp('nacionalidade', p.nacionalidade ?? (id ? '' : 'Portuguesa'), 'list="dl-nac"'))}${fld('Idioma', sel('idioma', optsArr([['', 'Por escolher'], ['PT', 'Português'], ['EN', 'Inglês'], ['FR', 'Francês'], ['ES', 'Espanhol'], ['DE', 'Alemão'], ['IT', 'Italiano']], p.idioma)))}
     ${fld('Contacto de emergência (nome)', inp('contacto_emergencia', p.contacto_emergencia))}${fld('Telefone de emergência', inp('telefone_emergencia', p.telefone_emergencia, 'type="tel"'))}
-    <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar — titular (deixe vazio se for o titular)')}</div>
-    ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor) — na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
+    <div class="s2">${pacField('agregado_id', p.agregado_id, '', 'Agregado familiar: titular (deixe vazio se for o titular)')}</div>
+    ${gereEnc ? `<div class="s2">${pacField('responsavel_id', p.responsavel_id, '', 'Encarregado (pai, mãe ou tutor): na Área do paciente, vê e marca por esta ficha')}</div>` : ''}
     <datalist id="dl-nac">${['Portuguesa', 'Brasileira', 'Angolana', 'Cabo-verdiana', 'Espanhola', 'Francesa', 'Inglesa', 'Ucraniana', 'Romena'].map(n => `<option value="${n}">`).join('')}</datalist>
-    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: '—', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}${fld('Validade do seguro', inp('seguro_validade', p.seguro_validade, 'type="date"'))}
-    ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}
-    ${fld('Razão da 1.ª visita', sel('razao_visita_id', opts(lk.razoes, p.razao_visita_id, { empty: '—', label: 'descricao', only: x => x.ativo })), 's2')}
+    ${fld('Entidade / seguro', sel('entidade_id', opts(lk.entidades, p.entidade_id, { empty: 'Por escolher', only: x => x.ativo })))}${fld('N.º beneficiário', inp('num_beneficiario', p.num_beneficiario))}${fld('Validade do seguro', inp('seguro_validade', p.seguro_validade, 'type="date"'))}
+    ${fld('Médico assistente', sel('medico_id', opts(lk.medicos, p.medico_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
+    ${fld('Razão da 1.ª visita', sel('razao_visita_id', opts(lk.razoes, p.razao_visita_id, { empty: 'Por escolher', label: 'descricao', only: x => x.ativo })), 's2')}
     ${fld('Observações', txt('notas', p.notas), 's4')}
     </div></details>
   </form>`;
@@ -156,11 +156,11 @@ route('paciente', async (view, [id, tab = 'resumo']) => {
 // médicos atribuídos ao paciente (só receção e admin): o perfil médico só vê os pacientes que lhe estão atribuídos
 function atribuirMedicos(p) {
   let mudou = false;
-  const lista = c => { $('#am-lista', c.body).innerHTML = p.medicos.length ? p.medicos.map(a => `<li class="row between"><span><b>${esc(a.nome)}</b>${a.motivo ? ` <span class="muted">— ${esc(a.motivo)}</span>` : ''}</span>
+  const lista = c => { $('#am-lista', c.body).innerHTML = p.medicos.length ? p.medicos.map(a => `<li class="row between"><span><b>${esc(a.nome)}</b>${a.motivo ? ` <span class="muted">${esc(a.motivo)}</span>` : ''}</span>
       <button type="button" class="ghost sm" data-ret="${a.medico_id}" aria-label="Retirar ${esc(a.nome)}">Retirar</button></li>`).join('') : '<li class="muted">Nenhum médico atribuído</li>'; };
   modal({ title: 'Médicos do paciente', size: 'sm', semAlteracoes: true, semCtrlS: true, onClose: () => { if (mudou && location.hash.startsWith('#/paciente/' + p.id)) render(); }, // já saiu da ficha: não redesenhar
     body: `<ul id="am-lista" class="plain" style="list-style:none;padding:0;margin:0 0 12px"></ul>
-      <form class="form-grid">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      <form class="form-grid">${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
       ${fld('Motivo (opcional)', inp('motivo', '', 'maxlength="100" placeholder="ex.: Ortodontia, Implante 36"'), 's2')}</form>`,
     buttons: [{ label: 'Fechar' }, { label: 'Atribuir', cls: 'primary', onClick: async c => {
       const f = readForm($('form', c.body));
@@ -192,7 +192,7 @@ async function tabResumo(el, p) {
         ${p.contacto_emergencia || p.telefone_emergencia ? kv('<span class="danger">Emergência</span>', `${esc(p.contacto_emergencia || '')} <span class="num">${esc(p.telefone_emergencia || '')}</span>`) : ''}
         ${kv('SNS', esc(p.sns || ''), 'num')}${kv('Cartão de Cidadão', esc(p.cc || ''), 'num')}${kv('Profissão', esc(p.profissao || ''))}${kv('Nacionalidade', esc(p.nacionalidade || ''))}${kv('Idioma', esc(p.idioma || ''))}
         ${kv('Médico assistente', esc(p.medico_nome || ''))}${kv('1.ª visita', esc(p.razao_nome || ''))}${kv('Chegou por', esc(p.origem || ''))}
-        ${kv('Ficha criada', fmtDate(p.criado_em))}${p.alterado_em ? kv('Alterada', `${fmtDT(p.alterado_em)} <span class="muted">por ${esc(p.alterado_por_nome || '—')}</span>`) : ''}</dl>
+        ${kv('Ficha criada', fmtDate(p.criado_em))}${p.alterado_em ? kv('Alterada', `${fmtDT(p.alterado_em)} <span class="muted">por ${esc(p.alterado_por_nome || '-')}</span>`) : ''}</dl>
       ${!p.telemovel && !p.telefone && !p.email ? '<div class="muted">Sem contactos. <button type="button" class="ghost sm" id="pf-edit2">Preencher</button></div>' : ''}
       ${p.agregado.length || p.titular_nome ? `<h2 class="h-card">Agregado familiar</h2>${p.titular_nome ? '' : '<div class="muted small">Titular do agregado</div>'}
         ${p.agregado.map(m => `<div><a href="#/paciente/${m.id}">${esc(m.nome)}</a> <span class="muted small">${m.id === p.agregado_id ? '(titular)' : ''}${m.data_nasc ? ' ' + idade(m.data_nasc) + ' anos' : ''}</span></div>`).join('')}` : ''}
@@ -242,7 +242,7 @@ async function tabAnamnese(el, p) {
 async function tabNotas(el, p) {
   const notas = await GET(`pacientes/${p.id}/notas`);
   el.innerHTML = `<div class="card"><h2 class="h-card">Nova nota</h2><textarea id="nt-txt" placeholder="Descrição clínica, observações, procedimentos efetuados…" style="min-height:90px"></textarea>
-    <div class="row end" style="margin-top:8px">${fld('Médico', sel('nt-med', opts(ativos(L().medicos), App.user.medico_id || p.medico_id, { empty: '—' }), 'id="nt-med"'))}<button class="primary" id="nt-add" data-save>Guardar nota</button></div></div>
+    <div class="row end" style="margin-top:8px">${fld('Médico', sel('nt-med', opts(ativos(L().medicos), App.user.medico_id || p.medico_id, { empty: 'Por escolher' }), 'id="nt-med"'))}<button class="primary" id="nt-add" data-save>Guardar nota</button></div></div>
     <div class="card">${notas.map(n => `<div style="padding:10px 0;border-bottom:1px solid var(--line2)"><div class="row between"><span class="muted small">${fmtDT(n.data)} · ${esc(n.medico_nome || '')} ${n.user_nome ? '(registado por ' + esc(n.user_nome) + ')' : ''}</span>
       <button class="ghost sm icon" data-del="${n.id}" aria-label="Eliminar" title="Eliminar"><i data-ic="trash"></i></button></div>${esc(n.texto).replace(/\n/g, '<br>')}</div>`).join('') || '<div class="empty">Sem notas clínicas</div>'}</div>`;
   notaModeloLigar($('#nt-txt'));
@@ -381,7 +381,7 @@ function editTratamento(t, p, onSaved) {
   const chqs = t.documento_id || t.oferta_motivo ? [] : (p.cheques?.ativos || []).map(c => [String(c.id), `Cheque-dentista n.º ${c.numero}`]);
   if (t.cheque_id && !chqs.some(c => c[0] === String(t.cheque_id))) chqs.push([String(t.cheque_id), `Cheque-dentista n.º ${t.cheque_numero}`]);
   modal({ title: t.id ? 'Editar tratamento' : 'Novo tratamento', body: `<form class="form-grid">
-    ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: '—', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
+    ${fld('Tratamento', sel('servico_id', opts(lk.servicos, t.servico_id, { empty: 'Por escolher', only: x => x.ativo, label: x => `${x.codigo || ''} ${x.nome}` })), 's4')}
     ${fld('Descrição', inp('descricao', t.descricao), 's4')}
     ${fld('Dente(s)', inp('dente', t.dente, 'maxlength="20" placeholder="ex.: 16 ou 11,21"'))}${fld('Faces', inp('faces', t.faces, 'placeholder="O M D V L"'))}
     ${fld('Estado', sel('estado', optsArr([['planeado', 'Por fazer'], ['realizado', 'Feito']], t.estado)))}${fld('Data', inp('data', t.data, 'type="date"'))}

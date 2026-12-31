@@ -57,7 +57,7 @@ after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 
 test('a entidade pagadora nasce sem NIF e os valores por omissão são os do Diário da República', async () => {
   const r = await ok('GET', 'cheques');
-  assert.equal(r.entidade.nome, 'SNS — cheque-dentista'); assert.equal(r.entidade.nif, ''); assert.equal(r.entidade.configurada, false);
+  assert.equal(r.entidade.nome, 'SNS: cheque-dentista'); assert.equal(r.entidade.nif, ''); assert.equal(r.entidade.configurada, false);
   assert.deepEqual(r.config.tipos, [['crianca_jovem', 'Crianças e jovens']]);
   assert.equal(r.config.valor, 45); assert.equal(r.config.alerta_dias, 30);
   // cheque inicial a 40 € só a partir de 2027-01-01 (Portaria 123/2026/1); os outros, e os de antes, 45 €
@@ -86,7 +86,7 @@ test('ciclo completo: registar → ligar atos → cobrar com cheque → faturado
 
   const r = await ok('POST', `consultas/${mid}/cobrar`, { cheque_id: c.id }, 'rec');
   assert.equal(r.estado, 'cheque');
-  assert.deepEqual(r.documentos.map(d => [d.tipo, d.total, d.cliente_nome, d.cliente_nif, d.paciente_id]), [['FT', 45, 'SNS — cheque-dentista', NIF_ULS, null]]);
+  assert.deepEqual(r.documentos.map(d => [d.tipo, d.total, d.cliente_nome, d.cliente_nif, d.paciente_id]), [['FT', 45, 'SNS: cheque-dentista', NIF_ULS, null]]);
   // fatura-se o valor do cheque (45 €), não o da tabela (90 €): uma linha por ato, isenta pelo art. 9.º
   assert.deepEqual(r.documentos[0].linhas.map(l => [l.tratamento_id, l.total, l.isencao_cod]), [[ts[0], 30, 'M07'], [ts[1], 15, 'M07']]);
   assert.match(r.documentos[0].notas, new RegExp(`Cheque-dentista n.º ${c.numero}`));

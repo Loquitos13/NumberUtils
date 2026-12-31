@@ -95,7 +95,7 @@ function listagemHTML(r, print = false) {
   let body = '';
   if (r.grupo) {
     const groups = new Map();
-    for (const x of r.rows) { const g = x[r.grupo] ?? '—'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); }
+    for (const x of r.rows) { const g = x[r.grupo] ?? '-'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); }
     for (const [g, rows] of groups) {
       body += `<tr><td colspan="${r.cols.length}" style="background:var(--brand-soft);font-weight:700;padding-top:10px">${esc(g)} <span class="muted small">(${rows.length})</span></td></tr>`;
       body += rows.map(row).join('') + totRow(rows, 'Subtotal');

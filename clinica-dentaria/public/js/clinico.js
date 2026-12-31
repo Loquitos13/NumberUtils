@@ -46,7 +46,7 @@ function modeloForm(modelo, onChange) {
     const campos = ps.filter(p => p.texto == null);
     const vals = campos.map(() => valor(k++));
     if (campos.length && vals.every(v => !v)) return null;
-    let j = 0; return ps.map(p => p.texto != null ? p.texto : (vals[j++] || '—')).join('').trim();
+    let j = 0; return ps.map(p => p.texto != null ? p.texto : (vals[j++] || '-')).join('').trim();
   }).filter(l => l !== null).join('\n'); };
   return { el, texto };
 }
@@ -85,7 +85,7 @@ const clinDados = t => { try { return t.dados_clinicos ? JSON.parse(t.dados_clin
 function clinCampos(def, dados, pre = '') {
   return def.campos.map(c => {
     const v = dados[c.k] ?? '', nome = pre + c.k, dl = 'dl-' + nome.replace(/\W/g, '') + '-' + (++fldSeq);
-    const attrs = c.t === 'int' ? `inputmode="numeric" placeholder="${c.min}–${c.max}"` : c.t === 'num' ? 'inputmode="decimal" placeholder="ex.: 4,1"' : c.t === 'data' ? 'type="date"'
+    const attrs = c.t === 'int' ? `inputmode="numeric" placeholder="${c.min}-${c.max}"` : c.t === 'num' ? 'inputmode="decimal" placeholder="ex.: 4,1"' : c.t === 'data' ? 'type="date"'
       : `maxlength="${c.max}"${c.ajuda ? ` placeholder="${esc(c.ajuda)}"` : ''}${c.opcoes ? ` list="${dl}"` : ''}`;
     return fld(c.l, inp(nome, c.t === 'num' ? String(v).replace('.', ',') : v, attrs) + (c.opcoes ? `<datalist id="${dl}">${c.opcoes.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : ''),
       ['texto', 'opcao'].includes(c.t) && c.max > 40 ? 's2' : '');
@@ -102,7 +102,7 @@ async function clinicoAtoDlg(atos, p, { marcacao = null, comNota = true, onDone 
   const def = defs.categorias[sv.categoria_clinica];
   const modelo = comNota ? byId(ativos(await clinModelos()), sv.modelo_nota_id) : null;
   const blocos = def ? atos.map((t, i) => `<div class="clin-bloco">${atos.length > 1 ? `<h3 class="h-card">${esc(atoRotulo(t))}</h3>` : ''}<div class="form-grid" data-ato="${t.id}">${clinCampos(def, clinDados(t), `a${i}_`)}</div></div>`).join('') : '';
-  modal({ title: atos.length > 1 ? `Registo clínico — ${sv.nome || atos[0].descricao}` : `Registo clínico — ${atoRotulo(atos[0])}`, size: def && def.campos.length > 4 ? 'lg' : '',
+  modal({ title: atos.length > 1 ? `Registo clínico: ${sv.nome || atos[0].descricao}` : `Registo clínico: ${atoRotulo(atos[0])}`, size: def && def.campos.length > 4 ? 'lg' : '',
     body: `${def ? `<h3 class="h-card clin-h">Dados de ${esc(def.nome.toLowerCase())}</h3>${blocos}` : ''}
       ${comNota ? `<h3 class="h-card clin-h">Nota clínica</h3><textarea id="clin-nota" placeholder="O que foi feito, observações, indicações ao paciente…" style="min-height:${modelo ? 150 : 80}px"></textarea>` : ''}`,
     onOpen: c => { if (comNota) notaModeloLigar($('#clin-nota', c.body), { sugerido: modelo?.id, antes: atos.map(atoRotulo).join('; ') }); },
@@ -151,7 +151,7 @@ async function fichaImplantes(el, p) {
   const s = document.createElement('section'); s.className = 'ficha-implantes'; s.id = 'pf-implantes';
   const medidas = d => d.diametro && d.comprimento ? `${num(d.diametro)} × ${num(d.comprimento)} mm` : '';
   s.innerHTML = `<h2 class="h-card">Implantes e dispositivos</h2><div class="tbl-wrap fichas-sm">${table(lista, [
-    { h: 'Dente', cls: 'f-hora num', f: i => `<b>${esc(i.dente || '—')}</b>` },
+    { h: 'Dente', cls: 'f-hora num', f: i => `<b>${esc(i.dente || '-')}</b>` },
     { h: 'Implante', cls: 'f-quem', f: i => [i.dados.marca, i.dados.modelo].filter(Boolean).map(esc).join(' ') || esc(i.descricao) },
     { h: 'Medidas', cls: 'f-meta nowrap num', f: i => medidas(i.dados) },
     { h: 'Lote', cls: 'f-meta', f: i => i.dados.lote ? `<span class="f-rot">lote </span><span class="cod">${esc(i.dados.lote)}</span>` : '<span class="danger">lote por registar</span>' },
@@ -204,7 +204,7 @@ async function clinicoConfig(body, admin) {
 }
 function clinModeloDlg(m, done) {
   const novo = !m; m = m || { ativo: 1, ordem: 0, texto: '' };
-  modal({ title: novo ? 'Novo modelo de nota' : `Modelo — ${m.nome}`, size: 'lg', body: `<form class="form-grid">
+  modal({ title: novo ? 'Novo modelo de nota' : `Modelo: ${m.nome}`, size: 'lg', body: `<form class="form-grid">
       ${fld('Nome *', inp('nome', m.nome, 'required maxlength="80"'), 's2')}${fld('Ordem na lista', inp('ordem', m.ordem, 'type="number" min="0" max="9999"'))}<div style="padding-top:22px">${chk('ativo', m.ativo, 'Ativo')}</div>
       ${fld('Texto *', txt('texto', m.texto, 'required maxlength="4000" style="min-height:190px" spellcheck="true"'), 's4')}
       <div class="s4 muted small">Entre parênteses retos, as escolhas separadas por uma barra: <span class="cod">Anestesia: [articaína|lidocaína|sem]</span>. Para um campo de escrita livre: <span class="cod">[…]</span>. As linhas sem resposta não entram na nota.</div>

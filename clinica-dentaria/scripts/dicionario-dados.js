@@ -189,6 +189,7 @@ const T = {
     perfil: 'Perfil de acesso: `admin`, `rececao`, `assistente` ou `medico`.',
     medico_id: 'Médico a que o utilizador corresponde (→ medicos.id), no perfil médico.',
     ativo: '1 = pode entrar.',
+    aparencia: 'Opções de acessibilidade desta pessoa, em JSON: `texto` (100, 115, 130 ou 150 %), `fundo`, `negrito`, `espaco`, `contraste` e `parado`. NULL = as de origem.',
     trocar_pw: '1 = tem de escolher palavra-passe nova no próximo acesso (primeiro acesso ou reposição pelo administrador).',
   }],
   sessions: ['Sessões abertas (expiram ao fim de 12 horas).', {

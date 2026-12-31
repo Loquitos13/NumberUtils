@@ -3,7 +3,7 @@
    testes (inclui o registo da prática de radiologia). Nada se apaga: anula-se com motivo e fica riscado na lista.
    Vermelho = vencido ou a vencer / não conforme; azul = conforme. */
 const QL = { de: '', ate: '', eq: '' };
-const QL_IND = { conforme: 'conforme', nao_conforme: 'não conforme', na: '—' };
+const QL_IND = { conforme: 'conforme', nao_conforme: 'não conforme', na: '-' };
 const QL_CICLOS = ['B 134 °C', 'B 121 °C', 'Priões 134 °C', 'Teste Bowie-Dick', 'Teste Helix', 'Teste de vácuo'];
 const qlPrazo = p => p.falta ? 'por preencher' : p.dias < 0 ? `venceu há ${pl(-p.dias, 'dia')}` : p.dias === 0 ? 'vence hoje' : `faltam ${pl(p.dias, 'dia')}`;
 const qlAlertas = al => al.length ? `<ul class="ql-avisos" aria-label="Datas a vencer">${al.map(a => `<li><span class="grow"><b>${esc(a.equipamento)}</b> · ${esc(a.que)}: <span class="danger">${qlPrazo(a)}</span>${a.data ? ` <span class="muted num">(${fmtDate(a.data)})</span>` : ''}</span>
@@ -14,7 +14,7 @@ function entidadesPainel(p) {
   const q = p.qualidade, c = p.convencoes, out = [];
   const lin = (ok, titulo, texto, href, acao) => out.push({ ok, titulo, texto, href, acao });
   if (q && q.equipamentos) lin(!(q.vencidos || q.a_vencer), 'Equipamentos: manutenções, calibrações e testes',
-    q.alertas.length ? q.alertas.map(a => `${esc(a.equipamento)} — ${esc(a.que.toLowerCase())}: ${qlPrazo(a)}`).join('; ') + '.' : 'Nenhuma data a vencer nos próximos 30 dias.', '#/qualidade/equipamentos', 'Abrir');
+    q.alertas.length ? q.alertas.map(a => `${esc(a.equipamento)}: ${esc(a.que.toLowerCase())}: ${qlPrazo(a)}`).join('; ') + '.' : 'Nenhuma data a vencer nos próximos 30 dias.', '#/qualidade/equipamentos', 'Abrir');
   if (q && q.nao_conformes_30d) lin(null, 'Ciclos de esterilização não conformes', `${q.nao_conformes_30d} nos últimos 30 dias.`, '#/qualidade', 'Ver');
   if (c && c.autorizacoes) lin(false, 'Autorizações de entidades pendentes', `${pl(c.autorizacoes, 'pedido')} por fazer ou à espera de resposta.`, '#/convencoes/autorizacoes', 'Abrir');
   return out;
@@ -121,7 +121,7 @@ async function qlEquipamento(view, id) {
     <div class="tbl-wrap fichas-sm fichas-linhas cv-l">${table(r.registos, cols, { rowCls: x => x.anulado_em ? 'off' : '', empty: 'Ainda não há manutenções, calibrações nem testes registados para este equipamento. Registe a última e a data da próxima: o aviso aparece 30 dias antes.' })}</div>`;
   if (adm) $('#ql-ed').onclick = () => qlEquipForm(e, g.tipos_equipamento);
   $$('[data-anular]', body).forEach(b => b.onclick = () => qlAnular(`qualidade/registos/${b.dataset.anular}/anular`, 'Anular o registo'));
-  $('#ql-reg').onclick = () => modal({ title: `Registar intervenção — ${e.nome}`, body: `<form class="form-grid">
+  $('#ql-reg').onclick = () => modal({ title: `Registar intervenção: ${e.nome}`, body: `<form class="form-grid">
     ${fld('Tipo', sel('tipo', optsArr(g.tipos_registo, 'manutencao')), 's2')}${fld('Data', inp('data', isoDate(), `type="date" max="${isoDate()}" required`))}${fld('Próxima em', inp('proxima', '', `type="date" min="${addDays(isoDate(), 1)}"`))}
     ${fld('O que foi feito', inp('descricao', ''), 's4')}${fld('Resultado', inp('resultado', '', 'placeholder="ex.: Conforme"'), 's2')}${fld('Quem fez (empresa ou pessoa)', inp('executante', ''), 's2')}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Registar', cls: 'primary', onClick: async c => { await POST(`qualidade/equipamentos/${id}/registos`, readForm($('form', c.body))); toast('Intervenção registada'); render(); } }] });

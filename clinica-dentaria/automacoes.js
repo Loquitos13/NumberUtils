@@ -381,7 +381,7 @@ async function vagaPendente(id, user, base) {
     else run('DELETE FROM vaga_convites WHERE id=?', id); // atribuída sem aviso nem pedido: a pessoa volta só à lista de espera
     const reabertos = run("UPDATE vaga_convites SET pedido_estado='pendente', decidido_por=NULL, decidido_em=NULL, decisao_avisada=NULL, reaberto_por=?, reaberto_em=? WHERE aviso_id=? AND pedido_estado='fechado'", user.id, agoraT, k.aviso_id).changes;
     if (k.espera_id) run("UPDATE lista_espera SET estado='aguarda' WHERE id=? AND estado='marcado'", k.espera_id);
-    D.log(user.id, 'lista de espera: vaga voltou a pendente', `paciente=${k.paciente_id} ${k.inicio} estava=${k.direto ? 'atribuída' : 'aceite'} marcação=${m?.id || '—'} reabertos=${reabertos}`);
+    D.log(user.id, 'lista de espera: vaga voltou a pendente', `paciente=${k.paciente_id} ${k.inicio} estava=${k.direto ? 'atribuída' : 'aceite'} marcação=${m?.id || '-'} reabertos=${reabertos}`);
     return { k, reabertos, desfeita: true };
   });
   let avisado = false;
@@ -568,7 +568,7 @@ function paginaAvaliacao(req, res, cfg, a, aqui, f) {
   }
   const ola = escHtml(String(a.paciente_nome || '').split(' ')[0]);
   if (a.nota == null) return pagina(res, 200, cfg, `${ESTILO_NOTA}<h1>${ola}, como correu a sua consulta?</h1><p>Escolha de 1 a 5.</p>
-    <form method="post" action="${aqui}"><div class="n">${[1, 2, 3, 4, 5].map(n => `<button name="nota" value="${n}" aria-label="${n} — ${NOTAS[n]}">${n}</button>`).join('')}</div><div class="e"><span>Muito mal</span><span>Muito bem</span></div></form>`);
+    <form method="post" action="${aqui}"><div class="n">${[1, 2, 3, 4, 5].map(n => `<button name="nota" value="${n}" aria-label="${n}: ${NOTAS[n]}">${n}</button>`).join('')}</div><div class="e"><span>Muito mal</span><span>Muito bem</span></div></form>`);
   // a ligação do Google aparece a TODOS os que respondem, seja qual for a nota (as regras do Google não deixam escolher a quem se pede opinião)
   const noGoogle = frase => google ? `<p>${frase}</p><a class="b" href="${escHtml(google)}" rel="noopener noreferrer">Deixar a minha opinião no Google</a>` : '';
   if (a.nota >= 4) return pagina(res, 200, cfg, `${ESTILO_NOTA}<h1>Obrigado, ${ola}!</h1><p class="ok">Ficamos contentes por ter corrido ${a.nota === 5 ? 'muito bem' : 'bem'}.</p>${noGoogle('Se tiver um minuto, a sua opinião no Google ajuda outras pessoas a encontrar a clínica.')}`);

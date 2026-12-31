@@ -408,7 +408,7 @@ test('encarregado: só a receção e o administrador ligam; sem cadeias nem cicl
   D.run('INSERT INTO pacientes_medicos (paciente_id, medico_id) VALUES (?,?) ON CONFLICT DO NOTHING', estranho, MED);
   assert.equal((await api('PUT', 't/pacientes/' + estranho, { responsavel_id: mae }, 'medp')).status, 403, 'o médico não liga dependentes');
   assert.equal((await api('PUT', 't/pacientes/' + estranho, { notas: 'x', responsavel_id: null }, 'medp')).status, 200, 'gravar a ficha sem mexer na ligação não é recusado');
-  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='encarregado do paciente' AND detalhe=?", `paciente=${filho}: — → ${mae}`));
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='encarregado do paciente' AND detalhe=?", `paciente=${filho}: - → ${mae}`));
   // a ficha interna: o encarregado vê os dependentes; o dependente diz de quem é; a conta é do encarregado
   const fm = await ok('GET', `pacientes/${mae}/portal`);
   assert.deepEqual(fm.dependentes.map(d => [d.id, d.nome]), [[filha, 'Filha Dois'], [filho, 'Filho Um']]);

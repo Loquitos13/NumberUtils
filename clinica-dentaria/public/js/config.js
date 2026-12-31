@@ -34,9 +34,9 @@ const CRUD_DEFS = {
     { k: 'comparticipacao_pct', h: 'Comparticipação % (paga pela entidade)', t: 'num' }, { k: 'morada', h: 'Morada', span: 2 }, { k: 'cod_postal', h: 'Código postal' }, { k: 'localidade', h: 'Localidade' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   laboratorios: { table: 'laboratorios', title: 'Laboratório', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 2 }, { k: 'contacto', h: 'Contacto' }, { k: 'telefone', h: 'Telefone' }, { k: 'email', h: 'E-mail', span: 2 }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   ivas: { table: 'ivas', title: 'Taxa de IVA', cols: [{ k: 'taxa', h: 'Taxa %', t: 'num', req: 0 }, { k: 'descricao', h: 'Descrição', span: 3 },
-    { k: 'regiao', h: 'Região', t: 'opt', opts: [['PT', 'PT — Portugal continental'], ['PT-AC', 'PT-AC — Açores'], ['PT-MA', 'PT-MA — Madeira']] },
-    { k: 'codigo', h: 'Código', t: 'opt', opts: [['ISE', 'ISE — Isenta'], ['RED', 'RED — Reduzida'], ['INT', 'INT — Intermédia'], ['NOR', 'NOR — Normal'], ['OUT', 'OUT — Outros']] },
-    { k: 'isencao_cod', h: 'Cód. isenção', t: 'opt', opts: () => [['', '—'], ...L().isencoes.map(([c, m]) => [c, `${c} — ${m}`])] },
+    { k: 'regiao', h: 'Região', t: 'opt', opts: [['PT', 'PT: Portugal continental'], ['PT-AC', 'PT-AC: Açores'], ['PT-MA', 'PT-MA: Madeira']] },
+    { k: 'codigo', h: 'Código', t: 'opt', opts: [['ISE', 'ISE: Isenta'], ['RED', 'RED: Reduzida'], ['INT', 'INT: Intermédia'], ['NOR', 'NOR: Normal'], ['OUT', 'OUT: Outros']] },
+    { k: 'isencao_cod', h: 'Cód. isenção', t: 'opt', opts: () => [['', 'Por escolher'], ...L().isencoes.map(([c, m]) => [c, `${c}: ${m}`])] },
     { k: 'isencao_motivo', h: 'Artigo / motivo de isenção', span: 3, help: 'Obrigatório nas taxas de 0%. Aparece impresso nos documentos.' }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   armazens: { table: 'armazens', title: 'Armazém', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'ativo', h: 'Ativo', t: 'bool' }] },
   sms: { table: 'sms_modelos', title: 'Modelo de mensagem', cols: [{ k: 'nome', h: 'Nome', req: 1, span: 3 }, { k: 'ativo', h: 'Ativo', t: 'bool' },
@@ -50,10 +50,10 @@ const CRUD_DEFS = {
 
 function cellView(c, r) {
   const v = r[c.k];
-  if (c.t === 'bool') return v ? 'Sim' : '<span class="muted">—</span>';
+  if (c.t === 'bool') return v ? 'Sim' : '<span class="muted">-</span>';
   if (c.t === 'color') return `<span class="dot" style="background:${esc(v)}"></span>`;
   if (c.t === 'sel') { const o = byId(c.list(), v); return esc(o ? (c.lab ? c.lab(o) : o.nome) : ''); }
-  if (c.t === 'opt') { const os = typeof c.opts === 'function' ? c.opts() : c.opts; return esc(((os.find(o => o[0] === v) || [])[1] || v || '').split(' — ')[0]); }
+  if (c.t === 'opt') { const os = typeof c.opts === 'function' ? c.opts() : c.opts; return esc(((os.find(o => o[0] === v) || [])[1] || v || '').split(': ')[0]); }
   if (c.k === 'preco') return eur(v);
   if (c.t === 'area') return `<span class="small">${esc(v)}</span>`;
   return esc(v);
@@ -62,7 +62,7 @@ function cellInput(c, v) {
   if (c.t === 'bool') return `<div style="padding-top:6px">${chk(c.k, v, c.h)}</div>`;
   if (c.t === 'color') return inp(c.k, v || '#2563eb', 'type="color"');
   if (c.t === 'num') return inp(c.k, v ?? 0, 'type="number" step="any"');
-  if (c.t === 'sel') return sel(c.k, opts(c.list(), v, { empty: '—', label: c.lab || 'nome' }));
+  if (c.t === 'sel') return sel(c.k, opts(c.list(), v, { empty: 'Por escolher', label: c.lab || 'nome' }));
   if (c.t === 'opt') return sel(c.k, optsArr(typeof c.opts === 'function' ? c.opts() : c.opts, v));
   if (c.t === 'area') return txt(c.k, v);
   return inp(c.k, v);
@@ -133,7 +133,7 @@ route('config', async (view, [sec = 'clinica']) => {
       ${fld('Taxa de IVA por omissão (%)', inp('iva_default', c.iva_default, 'type="number"'))}
       ${fld('Validade dos orçamentos (dias)', inp('validade_orcamento_dias', c.validade_orcamento_dias, 'type="number"'))}
       ${fld('Rodapé / notas dos documentos', txt('doc_rodape', c.doc_rodape), 's4')}
-      <details class="s4 mais-dados" ${['clinica_capital', 'clinica_crc', 'clinica_ers', 'clinica_iban', 'representante_nome', 'representante_nif'].some(k => c[k]) ? 'open' : ''}><summary>Registo comercial, banco e representante <span class="muted">— capital social, conservatória, ERS, IBAN</span></summary><div class="form-grid">
+      <details class="s4 mais-dados" ${['clinica_capital', 'clinica_crc', 'clinica_ers', 'clinica_iban', 'representante_nome', 'representante_nif'].some(k => c[k]) ? 'open' : ''}><summary>Registo comercial, banco e representante <span class="muted">capital social, conservatória, ERS, IBAN</span></summary><div class="form-grid">
         ${fld('Capital social', inp('clinica_capital', c.clinica_capital, 'placeholder="ex.: 5.000,00 €"'))}${fld('Conservatória (local CRC)', inp('clinica_crc', c.clinica_crc))}
         ${fld('N.º registo ERS', inp('clinica_ers', c.clinica_ers))}${fld('IBAN', inp('clinica_iban', c.clinica_iban))}
         ${fld('Representante legal (temas fiscais)', inp('representante_nome', c.representante_nome), 's2')}${fld('NIF do representante', inp('representante_nif', c.representante_nif, 'maxlength="9"'))}
@@ -189,7 +189,7 @@ route('config', async (view, [sec = 'clinica']) => {
         ${chk('feriado_corpo_deus', c.feriado_corpo_deus === '1', 'Corpo de Deus')}${chk('feriado_carnaval', c.feriado_carnaval === '1', 'Carnaval')}</div>
       <div class="s4 row end"><button class="primary" id="cf-save">Guardar</button></div></form>
       <h2 class="h-card" style="margin-top:16px">Feriados</h2><div id="cf-fer"></div>
-      <details class="mais-dados" style="margin-top:12px"><summary>Em que dias calham em ${ano} <span class="muted">— ${calc.length} feriados, com os móveis calculados</span></summary>
+      <details class="mais-dados" style="margin-top:12px"><summary>Em que dias calham em ${ano} <span class="muted">${calc.length} feriados, com os móveis calculados</span></summary>
         <div style="margin-top:8px;max-width:520px">${table(calc, [{ h: 'Data', cls: 'nowrap', f: f => `${fmtDate(f.data)} <span class="muted small">${DIAS_C[new Date(f.data + 'T12:00').getDay()]}</span>` }, { h: 'Feriado', f: f => esc(f.nome) }], { empty: 'Sem feriados neste ano' })}</div></details>`;
     $('#cf-save').onclick = async () => {
       const f = readForm($('#cf-ag'));
@@ -211,7 +211,7 @@ route('config', async (view, [sec = 'clinica']) => {
       ['revisao', 'Revisão', `Aos ${num('revisao_meses', 12, 1)} meses sem consulta e sem marcação`], ['posconsulta', 'Pós-consulta', 'No dia seguinte a uma consulta realizada']];
     // valores publicados por cada fornecedor; o que conta é o resultado de "Testar e-mail" nesta instalação
     const SMTP = {
-      brevo: ['Brevo', 'smtp-relay.brevo.com', 587, 'starttls', 'Utilizador: o login SMTP que o Brevo mostra em «SMTP e API» (não é o e-mail da conta). Palavra-passe: uma chave SMTP criada nessa página — não serve a palavra-passe da conta nem uma chave de API. O e-mail do remetente tem de ser um endereço ou domínio validado no Brevo.'],
+      brevo: ['Brevo', 'smtp-relay.brevo.com', 587, 'starttls', 'Utilizador: o login SMTP que o Brevo mostra em «SMTP e API» (não é o e-mail da conta). Palavra-passe: uma chave SMTP criada nessa página, não serve a palavra-passe da conta nem uma chave de API. O e-mail do remetente tem de ser um endereço ou domínio validado no Brevo.'],
       google: ['Google Workspace / Gmail', 'smtp.gmail.com', 587, 'starttls', 'Utilizador: o endereço completo. Palavra-passe: uma palavra-passe de aplicação (exige a verificação em dois passos ligada na conta); a palavra-passe normal é recusada.'],
       m365: ['Microsoft 365', 'smtp.office365.com', 587, 'starttls', 'Utilizador: o endereço completo. O administrador do Microsoft 365 tem de permitir «SMTP autenticado» nessa caixa de correio; com verificação em dois passos é precisa uma palavra-passe de aplicação. A Microsoft está a retirar este modo de acesso: se o teste falhar, use um serviço de envio como o Brevo.'],
       dominio: ['Alojamento do domínio', '', 465, 'ssl', 'Servidor: o que o alojamento indica (costuma ser mail.oseudominio.pt). Porta 465 com SSL/TLS ou 587 com STARTTLS. Utilizador: o endereço completo; palavra-passe: a da caixa de correio.'],
@@ -221,7 +221,7 @@ route('config', async (view, [sec = 'clinica']) => {
     const marca = (ok, sim, nao, neutro) => `<span class="badge ${ok ? 'info' : neutro ? '' : 'danger'}">${ok ? sim : nao}</span>`;
     body.innerHTML = `<form class="form-grid" id="cf-msg">
       <div class="s4"><h2 class="h-card">E-mail ${marca(emailOk, 'Configurado', 'Por configurar')}</h2></div>
-      <details class="s4 mais-dados cf-dobra" ${emailOk ? '' : 'open'}><summary>Conta de envio <span class="muted">— ${emailOk ? esc(c.smtp_de) + ' · ' + esc(c.smtp_host) : 'servidor, utilizador e remetente'}</span></summary><div class="form-grid">
+      <details class="s4 mais-dados cf-dobra" ${emailOk ? '' : 'open'}><summary>Conta de envio <span class="muted">${emailOk ? esc(c.smtp_de) + ' · ' + esc(c.smtp_host) : 'servidor, utilizador e remetente'}</span></summary><div class="form-grid">
       ${fld('Fornecedor (preenche o servidor)', `<select id="smtp-forn">${optsArr([['', 'Outro / já preenchido'], ...Object.entries(SMTP).map(([k, v]) => [k, v[0]])], fornecedorAtual)}</select>`, 's2')}
       <div class="s2 small muted" id="smtp-nota" style="align-self:center"></div>
       ${fld('Servidor SMTP', inp('smtp_host', c.smtp_host, 'placeholder="smtp.exemplo.pt"'), 's2')}${fld('Porta', inp('smtp_porta', c.smtp_porta, 'type="number"'))}
@@ -289,7 +289,7 @@ route('config', async (view, [sec = 'clinica']) => {
       const isNew = !u; u = u || { perfil: 'rececao', ativo: 1 };
       modal({ title: isNew ? 'Novo utilizador' : 'Editar utilizador', body: `<form class="form-grid">
         ${fld('Nome *', inp('nome', u.nome, 'required'), 's2')}${fld('Login *', inp('login', u.login, 'autocomplete="off" required'), 's2')}
-        ${fld('Perfil', sel('perfil', optsArr(PERFIS, u.perfil)), 's2')}${fld('Médico associado', sel('medico_id', opts(L().medicos, u.medico_id, { empty: '—' })), 's2')}
+        ${fld('Perfil', sel('perfil', optsArr(PERFIS, u.perfil)), 's2')}${fld('Médico associado', sel('medico_id', opts(L().medicos, u.medico_id, { empty: 'Por escolher' })), 's2')}
         ${fld(isNew ? 'Palavra-passe provisória (mín. 8) *' : 'Nova palavra-passe provisória (vazio = manter)', inp('password', '', `type="password" autocomplete="new-password" minlength="8"${isNew ? ' required' : ''}`), 's2')}
         <div class="s2" style="padding-top:22px">${chk('ativo', u.ativo, 'Ativo')}</div></form>`,
       buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
@@ -304,7 +304,7 @@ route('config', async (view, [sec = 'clinica']) => {
   if (sec === 'registos') {
     if (!admin) { body.innerHTML = '<div class="empty">Sem permissão</div>'; return; }
     const logs = await GET('logs');
-    body.innerHTML = `<div class="tbl-wrap">${table(logs, [{ h: 'Data', f: l => esc(l.data) }, { h: 'Utilizador', f: l => esc(l.user_nome || '—') }, { h: 'Ação', f: l => esc(l.acao) }, { h: 'Detalhe', f: l => esc(l.detalhe) }])}</div>`;
+    body.innerHTML = `<div class="tbl-wrap">${table(logs, [{ h: 'Data', f: l => esc(l.data) }, { h: 'Utilizador', f: l => esc(l.user_nome || '-') }, { h: 'Ação', f: l => esc(l.acao) }, { h: 'Detalhe', f: l => esc(l.detalhe) }])}</div>`;
     return;
   }
   if (sec === 'backup') {
@@ -313,7 +313,7 @@ route('config', async (view, [sec = 'clinica']) => {
       Guarde-a fora deste computador pelo menos uma vez por semana.</p>
       ${e ? `<p id="bk-estado"><b class="${dias > 7 ? 'danger' : nunca ? '' : 'ok'}">${nunca ? 'Ainda não descarregou nenhuma cópia.' : `Última cópia descarregada: ${fmtDT(e.descarregada_em)}${dias > 0 ? ` (há ${dias} dia${dias === 1 ? '' : 's'})` : ' (hoje)'}.`}</b><br>
         <span class="muted">${e.remoto ? esc(e.nota) + '</span></p>' : ''}${e.remoto ? '' : `Cópia automática diária neste computador: ${e.automatica_em ? `última em ${fmtDate(e.automatica_em)}, ${e.automaticas} guardada${e.automaticas === 1 ? '' : 's'}` : 'ainda nenhuma (a primeira faz-se poucos minutos depois de ligar o servidor)'}; ficam as últimas ${e.max}, em <code>${esc(e.pasta)}</code>.
-        Estão no mesmo disco: não protegem de uma avaria, roubo ou incêndio — para isso é a cópia descarregada.</span></p>`}` : ''}
+        Estão no mesmo disco: não protegem de uma avaria, roubo ou incêndio; para isso é a cópia descarregada.</span></p>`}` : ''}
       <div class="alert"><strong>A cópia inclui a chave de assinatura das faturas.</strong> Quem tiver este ficheiro pode assinar documentos em nome da clínica: guarde-o num local seguro (disco externo fechado à chave ou armazenamento cifrado) e não o envie por e-mail.</div>
       ${e?.partes ? `<p>Neste alojamento só se descarregam cerca de 4 MB de cada vez: a cópia vem em ${e.partes.length} partes. Descarregue-as todas e guarde-as juntas.</p>
         <p id="bk-partes">${e.partes.map((x, i) => `<a class="btn ${i ? '' : 'primary'}" ${i ? '' : 'id="bk-descarregar"'} href="${esc(x.url)}">${esc(x.nome)}</a>`).join(' ')}</p>`
@@ -404,7 +404,7 @@ async function painelAdmin(body) {
     <div class="grid g2" style="margin-top:12px">
       <div><h2>Quem está ligado</h2>${table(u.sessoes, [{ h: 'Utilizador', f: r => esc(r.nome) }, { h: 'Perfil', f: r => esc({ admin: 'Administrador', medico: 'Médico', rececao: 'Receção', assistente: 'Assistente' }[r.perfil] || r.perfil) }, { h: 'Entrou', cls: 'nowrap', f: r => fmtDT(r.desde) }], { empty: 'Ninguém' })}
         <div class="small muted" style="margin-top:6px">${pl(u.ativos, 'utilizador ativo', 'utilizadores ativos')}. <a href="#/config/utilizadores">Gerir utilizadores</a></div></div>
-      <div><h2>Atividade recente</h2>${table(p.atividade, [{ h: 'Quando', cls: 'nowrap', f: r => fmtDT(r.data) }, { h: 'Quem', f: r => esc(r.user_nome || '—') }, { h: 'O quê', f: r => `${esc(r.acao)}${r.detalhe ? ` <span class="muted small">${esc(String(r.detalhe).slice(0, 60))}</span>` : ''}` }], { empty: 'Sem registos' })}
+      <div><h2>Atividade recente</h2>${table(p.atividade, [{ h: 'Quando', cls: 'nowrap', f: r => fmtDT(r.data) }, { h: 'Quem', f: r => esc(r.user_nome || '-') }, { h: 'O quê', f: r => `${esc(r.acao)}${r.detalhe ? ` <span class="muted small">${esc(String(r.detalhe).slice(0, 60))}</span>` : ''}` }], { empty: 'Sem registos' })}
         <div class="small muted" style="margin-top:6px"><a href="#/config/registos">Ver todos os registos</a></div></div>
     </div>
     <div class="small muted" style="margin-top:12px">Versão ${esc(p.versao)} · ${p.alojamento === 'remoto' ? 'alojada na Internet, com base de dados externa' : 'instalada neste computador'}</div>`;

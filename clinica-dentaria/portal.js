@@ -156,7 +156,7 @@ async function enviarLigacao(c, conta, finalidade, semLimites = false) {
     run('INSERT INTO portal_codigos (destino, canal, finalidade, codigo_hash, paciente_id, t) VALUES (?,?,?,?,?,?)', conta.email, 'email', finalidade, sha(token), conta.id, agora);
   });
   const url = `${COM.portalBase(c)}/portal#definir=${token}`, prazo = finalidade === 'convite' ? '24 horas' : '1 hora';
-  await COM.enviarEmail(c, { para: conta.email, assunto: `${finalidade === 'convite' ? 'A sua Área do paciente' : 'Definir a palavra-passe'} — ${clinica}`, auto: true,
+  await COM.enviarEmail(c, { para: conta.email, assunto: `${finalidade === 'convite' ? 'A sua Área do paciente' : 'Definir a palavra-passe'}: ${clinica}`, auto: true,
     texto: `${finalidade === 'convite' ? `A ${clinica} convida-o a usar a Área do paciente: consultas, faturas, marcações e os seus dados.` : `Recebemos um pedido para definir a palavra-passe da sua Área do paciente (${clinica}).`}\n\n`
       + `Abra esta ligação para escolher a palavra-passe (vale ${prazo} e só serve uma vez):\n${url}\n\nSe não pediu nada, ignore esta mensagem: a sua conta fica como estava.` });
   D.log(null, 'portal: ligação de acesso enviada', `paciente=${conta.id} ${finalidade} ${mascara(conta.email)}`);
@@ -417,7 +417,7 @@ function ics(pid, id, res) {
   const m = consultaMinha(pid, id), c = cfg();
   const linhas = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Clinica Dentaria//Area do paciente//PT', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
     `UID:consulta-${m.id}@${sha(cfg().clinica_nome || 'clinica').slice(0, 12)}.portal`, `DTSTAMP:${icsData(new Date())}`, `DTSTART:${icsData(m.inicio)}`, `DTEND:${icsData(m.fim)}`,
-    `SUMMARY:${icsTexto(`${m.servico || 'Consulta'} — ${c.clinica_nome || 'Clínica'}`)}`, `LOCATION:${icsTexto([c.clinica_nome, c.clinica_morada, c.clinica_cp].filter(Boolean).join(', '))}`,
+    `SUMMARY:${icsTexto(`${m.servico || 'Consulta'}: ${c.clinica_nome || 'Clínica'}`)}`, `LOCATION:${icsTexto([c.clinica_nome, c.clinica_morada, c.clinica_cp].filter(Boolean).join(', '))}`,
     `DESCRIPTION:${icsTexto([m.medico && 'Com ' + m.medico, c.clinica_telefone && 'Telefone da clínica: ' + c.clinica_telefone].filter(Boolean).join('\n'))}`, 'END:VEVENT', 'END:VCALENDAR'];
   res.writeHead(200, { ...CAB, 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="consulta-${m.inicio.slice(0, 10)}.ics"` });
   res.end(linhas.join('\r\n') + '\r\n');
@@ -643,7 +643,7 @@ async function enviarCodigo(c, { canal, destino }, codigo, para) {
   const clinica = c.clinica_nome || 'Clínica';
   const frase = `${codigo} é o seu código para ${para} (${clinica}). Vale 10 minutos. Não o partilhe com ninguém.`;
   if (canal === 'sms') return COM.enviarSMS(c, { para: destino, texto: frase });
-  return COM.enviarEmail(c, { para: destino, assunto: `Código de confirmação — ${clinica}`, auto: true, texto: `${frase}\n\nSe não pediu este código, ignore esta mensagem.` });
+  return COM.enviarEmail(c, { para: destino, assunto: `Código de confirmação: ${clinica}`, auto: true, texto: `${frase}\n\nSe não pediu este código, ignore esta mensagem.` });
 }
 // o e-mail é a conta: um e-mail que já está noutra ficha ativa fora das desta conta não se aceita (podia tirar a conta a outra pessoa, ou
 // passar esta para outra ficha); a mensagem não diz que existe
@@ -694,7 +694,7 @@ async function confirmarMudanca(req, s, pid, body) {
     const aviso = `O ${campo === 'email' ? 'e-mail' : 'telemóvel'} da sua ficha na ${c.clinica_nome || 'clínica'} foi alterado na Área do paciente. Se não foi você, ligue já para a clínica${c.clinica_telefone ? ': ' + c.clinica_telefone : ''}.`;
     try {
       if (velho.canal === 'sms') { if (COM.smsConfigurado(c)) await COM.enviarSMS(c, { para: velho.destino, texto: aviso }); }
-      else if (COM.emailConfigurado(c)) await COM.enviarEmail(c, { para: velho.destino, assunto: `Os seus dados de contacto foram alterados — ${c.clinica_nome || 'Clínica'}`, texto: aviso, auto: true });
+      else if (COM.emailConfigurado(c)) await COM.enviarEmail(c, { para: velho.destino, assunto: `Os seus dados de contacto foram alterados: ${c.clinica_nome || 'Clínica'}`, texto: aviso, auto: true });
     } catch (e) { console.error('portal: aviso ao contacto antigo:', e.message); }
   }
   return perfil(pid);
@@ -892,7 +892,7 @@ function validarResponsavel(id, o, user) {
     if (r.responsavel_id) throw erro(409, 'O encarregado escolhido é, ele próprio, dependente de outra pessoa');
     if (id && get('SELECT 1 FROM pacientes WHERE responsavel_id=?', id)) throw erro(409, 'Este paciente é encarregado de outros: não pode passar a dependente');
   }
-  D.log(user.id, 'encarregado do paciente', `paciente=${id ?? 'novo'}: ${atual ?? '—'} → ${novo ?? '—'}`);
+  D.log(user.id, 'encarregado do paciente', `paciente=${id ?? 'novo'}: ${atual ?? '-'} → ${novo ?? '-'}`);
 }
 // As mesmas regras de estrutura, conferidas DENTRO da transação que grava a ficha (as transações de escrita correm uma de cada vez, em
 // todas as instâncias: db.js tx): dois pedidos ao mesmo tempo — A passa a dependente de B e B de A — já não deixam uma cadeia nem um ciclo.

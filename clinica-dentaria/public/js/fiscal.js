@@ -3,7 +3,7 @@
 const FC_TIPOS = [['FT', 'Fatura'], ['FR', 'Fatura-recibo'], ['FS', 'Fatura simplificada'], ['NC', 'Nota de crédito'], ['ND', 'Nota de débito'], ['RG', 'Recibo'], ['OR', 'Orçamento'], ['PF', 'Pró-forma']];
 // código SAF-T de cada meio de pagamento, só para mostrar (a lista dos meios é meiosPagamento(); o do MB WAY configura-se)
 const FC_COD = { 'Numerário': 'NU', 'Multibanco': 'CD', 'Cartão de crédito': 'CC', 'Transferência': 'TB', 'Cheque': 'CH', 'Referência MB': 'MB' };
-const FC_MBWAY = [['OU', 'OU — Outros meios'], ['MB', 'MB — Referência Multibanco'], ['TB', 'TB — Transferência bancária'], ['CD', 'CD — Cartão de débito']];
+const FC_MBWAY = [['OU', 'OU: Outros meios'], ['MB', 'MB: Referência Multibanco'], ['TB', 'TB: Transferência bancária'], ['CD', 'CD: Cartão de débito']];
 
 // prazo de envio do SAF-T de um mês: dia 5 do mês seguinte. dias < 0 = já passou
 function saftPrazo(ano, mes, hoje = new Date()) {
@@ -87,12 +87,12 @@ async function fiscalSection(body) {
     const i = est.integridade || {}, probs = i.problemas || [];
     const falta = est.checklist.filter(x => !x.ok).length;
     $('#fc-topo').innerHTML = `<section aria-labelledby="fc-h-estado"><h2 class="h-card" id="fc-h-estado">Estado</h2>
-      ${emProd() ? `<div class="alert info"><strong>Em produção</strong> — certificado n.º ${esc(est.cert_numero)}</div>`
-        : '<div class="alert"><strong>Em preparação</strong> — os documentos não têm validade fiscal</div>'}
+      ${emProd() ? `<div class="alert info"><strong>Em produção</strong>: certificado n.º ${esc(est.cert_numero)}</div>`
+        : '<div class="alert"><strong>Em preparação</strong>: os documentos não têm validade fiscal</div>'}
       <div class="row"><span>${i.ok === false ? `<b class="danger">${probs.length} problema${probs.length === 1 ? '' : 's'} nos documentos</b>` : '<b class="ok">Sem problemas nos documentos</b>'}
-        <span class="muted">— ${esc(i.verificados ?? 0)} verificados${i.quando ? ' em ' + fmtDT(i.quando) : ''}${est.reposicoes ? ` · ${est.reposicoes} reposiç${est.reposicoes === 1 ? 'ão' : 'ões'} de cópia de segurança` : ''}</span></span>
+        <span class="muted">${esc(i.verificados ?? 0)} verificados${i.quando ? ' em ' + fmtDT(i.quando) : ''}${est.reposicoes ? ` · ${est.reposicoes} reposiç${est.reposicoes === 1 ? 'ão' : 'ões'} de cópia de segurança` : ''}</span></span>
         <button class="sm" id="fc-verificar">Verificar agora</button></div>
-      ${probs.length ? `<ul class="fc-probs">${probs.slice(0, 5).map(p => `<li>${esc([p.serie, p.numero, p.problema].filter(Boolean).join(' — '))}</li>`).join('')}${probs.length > 5 ? `<li class="muted">e mais ${probs.length - 5}</li>` : ''}</ul>` : ''}
+      ${probs.length ? `<ul class="fc-probs">${probs.slice(0, 5).map(p => `<li>${esc([p.serie, p.numero, p.problema].filter(Boolean).join(': '))}</li>`).join('')}${probs.length > 5 ? `<li class="muted">e mais ${probs.length - 5}</li>` : ''}</ul>` : ''}
       ${est.bloqueada ? `<div class="alert danger" style="margin-top:8px"><strong>A emissão de documentos está bloqueada.</strong> A verificação encontrou documentos alterados ou em falta. Para voltar a emitir, descreva o que aconteceu e o que foi feito; fica no registo fiscal.
         <div class="field" style="margin-top:6px"><label class="f" for="fc-relato">O que aconteceu e o que foi feito</label><textarea id="fc-relato" rows="2" minlength="20" required></textarea></div>
         <button class="primary" id="fc-relatar">Registar e desbloquear</button></div>` : ''}
@@ -139,7 +139,7 @@ async function fiscalSection(body) {
     { h: 'Ambiente', f: s => (s.ambiente === 'producao' ? 'Produção' : 'Preparação') + (s.tipo_serie === 'F' ? ' · formação' : '') },
     { h: 'Código de validação AT', f: s => s.estado === 'A' && semDocs(s)
       ? `<div><input class="fc-cod" data-cod="${s.id}" id="fc-cod-${s.id}" value="${esc(s.codigo_validacao || '')}" aria-label="Código de validação AT da série ${esc(nomeSerie(s))}" placeholder="${s.ambiente === 'producao' ? 'colar o código' : 'opcional'}" autocomplete="off" spellcheck="false"></div>`
-      : s.codigo_validacao ? `<code>${esc(s.codigo_validacao)}</code>` : '<span class="muted">—</span>' },
+      : s.codigo_validacao ? `<code>${esc(s.codigo_validacao)}</code>` : '<span class="muted">-</span>' },
     { h: 'Último n.º', cls: 'right', f: s => esc(s.ultimo) },
     { h: 'Estado', f: estadoSerie },
   ];
@@ -250,7 +250,7 @@ if (typeof route === 'function') route('saft', async view => {
     const p = saftPrazo(Number($('#sf-ano').value), Number($('#sf-mes').value)), ate = `Enviar à AT até dia ${p.dia} de ${MESES[p.mes - 1]}${p.ano !== h.getFullYear() ? ' de ' + p.ano : ''}`;
     const env = enviados[chaveMes()];
     // vermelho só enquanto o mês estiver por enviar; depois de marcado fica azul (feito) e pode desfazer-se
-    $('#sf-prazo').innerHTML = env ? `<b class="ok">Enviado à AT</b> <span class="muted">— marcado em ${fmtDT(env.em)}${env.por ? ' por ' + esc(env.por) : ''}.</span> <button class="sm" id="sf-marcar" data-enviado="0">Desfazer</button>`
+    $('#sf-prazo').innerHTML = env ? `<b class="ok">Enviado à AT</b> <span class="muted">marcado em ${fmtDT(env.em)}${env.por ? ' por ' + esc(env.por) : ''}.</span> <button class="sm" id="sf-marcar" data-enviado="0">Desfazer</button>`
       : !p.fechado ? `<span class="muted">${ate}. Este mês ainda não acabou: exporte depois do último dia.</span>`
       : `${p.dias < 0 ? `<b class="danger">${ate}: o prazo terminou há ${fcDias(-p.dias)}.</b>` : `<b>${ate}</b>; ${p.dias ? `faltam ${fcDias(p.dias)}` : 'termina hoje'}.`} <button class="sm" id="sf-marcar" data-enviado="1" title="Depois de entregar o ficheiro no Portal das Finanças">Marcar como enviado à AT</button>`;
     const b = $('#sf-marcar'); if (b) b.onclick = () => marcar(b.dataset.enviado === '1');

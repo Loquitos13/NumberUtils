@@ -39,9 +39,9 @@ async function tabDocumentos(el, p) {
   const r = await docsDe(p), a = r.avisos, an = a.anamnese;
   // o que ainda nem foi pedido: RGPD, consentimentos de atos e anamnese em falta ou antiga
   const falta = [
-    a.rgpd_falta && !r.docs.some(d => d.tipo === 'rgpd' && d.estado === 'pendente') && { txt: '<b>Consentimento RGPD</b> — tratamento de dados pessoais', pre: { tipo: 'rgpd' } },
-    ...a.em_falta.filter(f => !f.pedido).map(f => ({ txt: `<b>${esc(f.titulo)}</b> — ${f.realizado ? 'ato já registado' : 'ato planeado'}: ${esc(f.servico)}`, pre: { modelo_id: f.modelo_id, tratamento: f.servico, medico_id: f.medico_id } })),
-    an.estado !== 'ok' && !an.pedida && !an.por_validar && { txt: `<b>Anamnese</b> — ${an.estado === 'antiga' ? `preenchida há mais de ${an.meses} meses (${fmtDate(an.atualizado_em)})` : 'por preencher'}`, pre: { anamnese: true }, rot: 'Pedir ao paciente' },
+    a.rgpd_falta && !r.docs.some(d => d.tipo === 'rgpd' && d.estado === 'pendente') && { txt: '<b>Consentimento RGPD</b>: tratamento de dados pessoais', pre: { tipo: 'rgpd' } },
+    ...a.em_falta.filter(f => !f.pedido).map(f => ({ txt: `<b>${esc(f.titulo)}</b>: ${f.realizado ? 'ato já registado' : 'ato planeado'}: ${esc(f.servico)}`, pre: { modelo_id: f.modelo_id, tratamento: f.servico, medico_id: f.medico_id } })),
+    an.estado !== 'ok' && !an.pedida && !an.por_validar && { txt: `<b>Anamnese</b>: ${an.estado === 'antiga' ? `preenchida há mais de ${an.meses} meses (${fmtDate(an.atualizado_em)})` : 'por preencher'}`, pre: { anamnese: true }, rot: 'Pedir ao paciente' },
   ].filter(Boolean);
   el.innerHTML = `<div class="docs-topo"><p class="muted small">Consentimentos, RGPD, autorização de imagem, anamnese e orçamentos assinados pelo paciente. Depois de assinado, um documento não se altera nem se apaga.</p>
       <button class="primary" id="dc-novo">Pedir assinatura</button></div>
@@ -70,7 +70,7 @@ async function pedirAssinatura(p, pre = {}, ficha) {
   const opt = (v, l) => `<option value="${esc(v)}" ${v === escolhido ? 'selected' : ''}>${esc(l)}</option>`;
   const lista = Object.entries(tipos).map(([t, nome]) => { const ms = ativos.filter(m => m.tipo === t); return ms.length ? `<optgroup label="${esc(nome)}">${ms.map(m => opt('m' + m.id, m.titulo)).join('')}</optgroup>` : ''; }).join('')
     + `<optgroup label="Anamnese">${opt('anamnese', 'Questionário de saúde, preenchido pelo paciente')}</optgroup>`
-    + (abertos.length ? `<optgroup label="Orçamentos por aceitar">${abertos.map(o => opt('o' + o.id, `Orçamento ${o.numero} — ${eur(o.total)}`)).join('')}</optgroup>` : '');
+    + (abertos.length ? `<optgroup label="Orçamentos por aceitar">${abertos.map(o => opt('o' + o.id, `Orçamento ${o.numero}: ${eur(o.total)}`)).join('')}</optgroup>` : '');
   const portal = ficha.portal, semPortal = !portal.ligado ? 'A Área do paciente está desligada: o documento assina-se na clínica.' : !portal.conta ? 'Este paciente não tem conta na Área do paciente (falta o e-mail na ficha).' : '';
   const lerPedido = c => {
     const f = readForm($('form', c.body)), v = f.doc || '';
@@ -83,7 +83,7 @@ async function pedirAssinatura(p, pre = {}, ficha) {
   modal({ title: 'Pedir assinatura', semCtrlS: true, semAlteracoes: true, body: `<form class="form-grid">
       ${fld('Documento', sel('doc', lista), 's4')}
       <div class="s4 form-grid" id="pa-ato" style="padding:0">${fld('Tratamento a que se refere', inp('tratamento', pre.tratamento, 'maxlength="300" placeholder="ex.: Extração do dente 38"'), 's2')}
-        ${fld('Médico dentista', sel('medico_id', opts(L().medicos, pre.medico_id || App.user.medico_id || p.medico_id, { empty: '—', only: x => x.ativo })), 's2')}</div>
+        ${fld('Médico dentista', sel('medico_id', opts(L().medicos, pre.medico_id || App.user.medico_id || p.medico_id, { empty: 'Por escolher', only: x => x.ativo })), 's2')}</div>
       <p class="s4 small muted" id="pa-nota" style="margin:0"></p></form>`,
   buttons: [{ label: 'Cancelar' },
     ...(portal.ligado ? [{ label: 'Enviar ao paciente', onClick: async c => {
@@ -279,7 +279,7 @@ async function docsSection(body, admin) {
   body.innerHTML = `<div class="row between" style="margin-bottom:8px"><h2 class="h-card" style="margin:0">Modelos de documentos</h2>${admin ? '<button class="primary" id="dm-novo">Novo modelo</button>' : ''}</div>
     <div class="alert">Os modelos que vêm com a aplicação são textos genéricos: têm de ser revistos pela direção clínica antes de serem usados. A assinatura recolhida é manuscrita e digitalizada, não é uma assinatura eletrónica qualificada.</div>
     ${table(modelos, [{ h: 'Modelo', f: m => esc(m.titulo) + (m.rever ? '<div class="small dm-rever">Modelo genérico: a rever pela clínica</div>' : '') }, { h: 'Tipo', f: m => esc(tipos[m.tipo] || m.tipo) }, { h: 'Assina', f: m => m.assina_profissional ? 'Paciente e profissional' : 'Paciente' },
-      { h: 'Tratamentos que o pedem', f: m => { const s = dos(m); return s.length ? esc(s.slice(0, 3).map(x => x.nome).join(', ')) + (s.length > 3 ? ` e mais ${s.length - 3}` : '') : '<span class="muted">—</span>'; } },
+      { h: 'Tratamentos que o pedem', f: m => { const s = dos(m); return s.length ? esc(s.slice(0, 3).map(x => x.nome).join(', ')) + (s.length > 3 ? ` e mais ${s.length - 3}` : '') : '<span class="muted">-</span>'; } },
       { h: 'Estado', f: m => m.ativo ? '<span class="st st-real">Em uso</span>' : '<span class="st st-cin">Desativado</span>' }], { onClick: m => editar(m), empty: 'Sem modelos', caption: 'Modelos de documentos para assinar' })}
     <form class="form-grid" id="dm-cfg" style="margin-top:18px"><div class="s4"><h2 class="h-card">Anamnese preenchida pelo paciente</h2>
       <p class="small muted" style="margin:0">O paciente responde ao questionário no tablet da clínica ou na Área do paciente e assina. As respostas ficam por validar; a ficha só muda quando alguém da clínica as aceita.</p></div>

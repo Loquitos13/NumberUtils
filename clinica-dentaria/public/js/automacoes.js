@@ -92,7 +92,7 @@ async function autoConfig(el, c) {
     if (!partes) return;
     modal({ title: 'Pré-visualização', semAlteracoes: true, body: partes.map(p => `<div class="au-previa"><div class="f">${p.rot}${p.assunto ? ` · assunto: <b>${esc(p.assunto)}</b>` : ''}</div>
       <div class="au-msg">${esc(p.rot === 'SMS' ? p.sms.texto : p.texto).replace(/\n/g, '<br>')}</div>
-      ${p.sms ? `<div class="small muted">Em SMS: ${p.sms.caracteres} caracteres, ${pl(p.sms.partes, 'mensagem', 'mensagens')}${p.sms.sufixo ? ' (com o fim «Sair: …» para deixar de receber)' : ''}${p.sms.unicode ? ' — os acentos encurtam cada SMS para 70 caracteres' : ''}.</div>` : ''}</div>`).join('')
+      ${p.sms ? `<div class="small muted">Em SMS: ${p.sms.caracteres} caracteres, ${pl(p.sms.partes, 'mensagem', 'mensagens')}${p.sms.sufixo ? ' (com o fim «Sair: …» para deixar de receber)' : ''}${p.sms.unicode ? ': os acentos encurtam cada SMS para 70 caracteres' : ''}.</div>` : ''}</div>`).join('')
       + '<p class="small muted" style="margin:10px 0 0">Com os dados de exemplo «Maria Exemplo». As ligações verdadeiras são diferentes para cada pessoa.</p>', buttons: [{ label: 'Fechar' }] });
   });
 }
@@ -103,13 +103,13 @@ const auQs = v => `medico_id=${v.medico_id}&inicio=${encodeURIComponent(v.inicio
 async function avisarVaga(v) {
   const p = await act(() => GET('automacoes/vaga?' + auQs(v)));
   if (!p) return;
-  const quando = `${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}–${fmtTime(v.fim)}, com ${esc(p.medico)}`;
+  const quando = `${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}-${fmtTime(v.fim)}, com ${esc(p.medico)}`;
   const n = p.impedimento ? 0 : p.avisar.length;
   modal({ title: 'Avisar lista de espera', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>Vaga:</b> ${quando}.</p>
     ${p.impedimento ? `<p class="alert danger">${esc(p.impedimento)}</p>` : ''}
     ${p.avisar.length ? `<h3 class="au-h">Recebem o aviso (${p.avisar.length})</h3><ul class="au-quem">${p.avisar.map(x => `<li><b>${esc(x.nome)}</b> <span class="muted">por ${auLista(x.canais.map(c => AU_CANAIS[c]))}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}</span></li>`).join('')}</ul>`
       : `<p class="empty" style="padding:4px 0 10px">Ninguém na lista de espera serve para esta vaga${p.fora.length ? '' : ': a lista está vazia para este médico'}.</p>`}
-    ${p.fora.length ? `<h3 class="au-h">Ficam de fora (${p.fora.length})</h3><ul class="au-quem">${p.fora.map(x => `<li>${esc(x.nome)} <span class="muted">— ${esc(x.motivo)}</span></li>`).join('')}</ul>` : ''}
+    ${p.fora.length ? `<h3 class="au-h">Ficam de fora (${p.fora.length})</h3><ul class="au-quem">${p.fora.map(x => `<li>${esc(x.nome)} <span class="muted">${esc(x.motivo)}</span></li>`).join('')}</ul>` : ''}
     <p class="small muted" style="margin:10px 0 0">A mensagem leva a ligação «Quero esta vaga». Quem a quiser faz o pedido; a marcação só fica feita depois de a receção ou o administrador o aceitarem (Início › Vagas por validar).</p>`,
   buttons: [{ label: 'Cancelar' }, ...(n ? [{ label: `Avisar ${pl(n, 'pessoa')}`, cls: 'primary', onClick: async () => {
     const r = await POST('automacoes/vaga', v);
@@ -151,7 +151,7 @@ async function vagasPintar(corpo, cols, de, ate, t0, pxMin) {
     el.style.top = `${(toMin(fmtTime(a.inicio)) - t0) * pxMin}px`;
     el.textContent = a.pedidos ? `${pl(a.pedidos, 'pedido')} por validar` : `Aviso enviado a ${a.n}`;
     el.classList.toggle('tem-pedidos', !!a.pedidos);
-    el.title = a.pedidos ? `${pl(a.pedidos, 'pessoa pediu', 'pessoas pediram')} esta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): aceite ou recuse.` : `Lista de espera avisada desta vaga (${fmtTime(a.inicio)}–${fmtTime(a.fim)}): ${a.nomes || ''}. Ainda ninguém a pediu.`;
+    el.title = a.pedidos ? `${pl(a.pedidos, 'pessoa pediu', 'pessoas pediram')} esta vaga (${fmtTime(a.inicio)}-${fmtTime(a.fim)}): aceite ou recuse.` : `Lista de espera avisada desta vaga (${fmtTime(a.inicio)}-${fmtTime(a.fim)}): ${a.nomes || ''}. Ainda ninguém a pediu.`;
     el.addEventListener('click', e => { e.stopPropagation(); vagaValidar(a.id); }); // a fila da vaga: pedidos, lista de espera do médico e «Avisar mais pessoas»
     col.appendChild(el);
   }
@@ -202,7 +202,7 @@ async function vagaValidar(avisoId) {
     return depois(c, !r.desfeita ? `O pedido de ${x.nome} voltou à fila` : r.ligar ? `Consulta de ${x.nome} desfeita. Ligue ao paciente: não foi avisado por mensagem.` : `Consulta de ${x.nome} desfeita · paciente avisado de que a clínica volta a contactar`, !!r.ligar);
   };
   const pedidoLi = x => { const e = AU_PEDIDO[x.estado] || [x.estado, 'st-cin'], seg = x === primeiro;
-    return `<li class="${seg ? 'au-seg' : ''}${x.estado === 'pendente' ? '' : ' au-dec'}" data-pedido="${x.id}"><span class="grow"><b class="num">${x.direto ? '—' : x.posicao + '.º'}</b> <a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
+    return `<li class="${seg ? 'au-seg' : ''}${x.estado === 'pendente' ? '' : ' au-dec'}" data-pedido="${x.id}"><span class="grow"><b class="num">${x.direto ? '-' : x.posicao + '.º'}</b> <a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
         <span class="st ${e[1]}">${x.direto ? 'Dada pela receção' : e[0]}</span>${seg && pend.length > 1 ? ' <span class="badge">seguinte</span>' : ''}
         <br><span class="muted small">${x.direto ? 'não pediu: estava na lista de espera' : `pediu ${fmtDT(x.pedido_em)}`}${x.preferencia ? ` · prefere ${esc(x.preferencia)}` : ''}${x.decidido_em ? ` · ${e[0].toLowerCase()} ${x.decidido_por ? `por ${esc(x.decidido_por)}, ` : ''}${fmtDT(x.decidido_em)}` : ''}${x.recusa_motivo ? ` · motivo: ${esc(x.recusa_motivo)}` : ''}</span></span>
       <span class="au-ac">${x.estado === 'pendente' ? `${livre && !seg ? `<button type="button" class="sm" data-aceitar="${x.id}" aria-label="Aceitar o pedido de ${esc(x.nome)}">Aceitar</button>` : ''}<button type="button" class="sm" data-recusar="${x.id}" aria-expanded="false" aria-label="Recusar o pedido de ${esc(x.nome)}">Recusar</button>`
@@ -212,7 +212,7 @@ async function vagaValidar(avisoId) {
   const esperaLi = x => `<li class="${x.serve ? '' : 'au-dec'}"><span class="grow"><a href="#/paciente/${x.paciente_id}">${esc(x.nome)}</a> <span class="num muted">${esc(x.telemovel || '')}</span>
       <br><span class="muted small">à espera desde ${fmtDate(x.desde)}${x.servico_nome ? ` · ${esc(x.servico_nome)}` : ''}${x.preferencia && !/^prefere/.test(x.motivo || '') ? ` · prefere ${esc(x.preferencia)}` : ''}${x.qualquer_medico ? ' · qualquer médico' : ''} · ${x.avisado ? 'avisado, não pediu' : 'não foi avisado desta vaga'}${x.motivo ? ` · <span class="danger">${esc(x.motivo)}</span>` : ''}</span></span>
       <span class="au-ac">${livre && !/consulta a essa hora|inativa/.test(x.motivo || '') ? `<button type="button" class="sm" data-atribuir="${x.espera_id}" aria-label="Dar a vaga a ${esc(x.nome)}">Dar a vaga</button>` : ''}</span></li>`;
-  modal({ title: pend.length ? 'Validar vaga' : 'Vaga da lista de espera', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}–${fmtTime(v.fim)}</b> · ${esc(v.medico_nome || '')} <span class="muted small">· aviso enviado a ${v.avisados}</span></p>
+  modal({ title: pend.length ? 'Validar vaga' : 'Vaga da lista de espera', semAlteracoes: true, body: `<p style="margin:0 0 10px"><b>${DIAS[new Date(v.inicio).getDay()]}, ${fmtDate(v.inicio)}, ${fmtTime(v.inicio)}-${fmtTime(v.fim)}</b> · ${esc(v.medico_nome || '')} <span class="muted small">· aviso enviado a ${v.avisados}</span></p>
     ${v.ocupada ? `<p class="au-estado"><span class="st st-real">Vaga dada a ${esc(v.ocupada.nome || '')}</span> <span class="muted small">consulta marcada e confirmada</span></p>`
       : v.passou ? '<p class="au-estado"><span class="st st-cin">A hora desta vaga já passou</span></p>'
       : v.impedimento ? `<p class="alert danger">${esc(v.impedimento)} Já não é possível aceitar${pend.length ? `: recuse ${pend.length > 1 ? 'os pedidos' : 'o pedido'} para avisar ${pend.length > 1 ? 'os pacientes' : 'o paciente'}` : ''}.</p>` : ''}
@@ -248,7 +248,7 @@ function avaliacaoRegistar() {
       <div class="s4">${pacField('paciente_id', null, '', 'Paciente', true)}</div>
       ${fld('Nota *', sel('nota', optsArr([5, 4, 3, 2, 1].map(n => [n, `${n} · ${AU_NOTAS[n]}`]), 5)), 's2')}
       ${fld('Como chegou *', sel('origem', optsArr([['telefone', 'Telefone'], ['presencial', 'Presencial'], ['google', 'Google'], ['outro', 'Outro']], 'telefone')), 's2')}
-      ${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: '—', only: x => x.ativo })), 's2')}
+      ${fld('Médico', sel('medico_id', opts(L().medicos, null, { empty: 'Por escolher', only: x => x.ativo })), 's2')}
       ${fld('Data', inp('data', isoDate(), `type="date" max="${isoDate()}"`), 's2')}
       ${fld('Comentário', txt('comentario', '', 'rows="3" maxlength="1000"'), 's4')}
       <div class="s4 small muted">Fica marcada como registada por si e entra já como aceite.</div></form>`,
@@ -286,7 +286,7 @@ route('avaliacoes', async view => {
       <div class="fichas-sm fichas-linhas">${table(a.linhas, [
         { h: 'Data', cls: 'nowrap f-meta', f: l => `<span class="num">${fmtDate(l.respondeu_em || l.pedido_em)}</span>` },
         { h: 'Paciente', cls: 'f-quem', f: l => `<a href="#/paciente/${l.paciente_id}">${esc(l.paciente_nome)}</a>` },
-        { h: 'Consulta', cls: 'f-linha f-meta', f: l => `${l.consulta ? `<span class="num">${fmtDate(l.consulta)}</span> · ` : ''}${esc(l.medico_nome || '')}${l.origem ? `<div class="small muted">Registada por ${esc(l.registado_por || '—')} · ${esc((a.origens[l.origem] || l.origem).toLowerCase())}</div>` : ''}` },
+        { h: 'Consulta', cls: 'f-linha f-meta', f: l => `${l.consulta ? `<span class="num">${fmtDate(l.consulta)}</span> · ` : ''}${esc(l.medico_nome || '')}${l.origem ? `<div class="small muted">Registada por ${esc(l.registado_por || '-')} · ${esc((a.origens[l.origem] || l.origem).toLowerCase())}</div>` : ''}` },
         { h: 'Nota', cls: 'nowrap f-est', f: nota },
         { h: 'Comentário (só para a clínica)', cls: 'f-linha au-com', f: l => esc(l.comentario || '') },
         { h: 'Estado', cls: 'f-meta', f: estado },

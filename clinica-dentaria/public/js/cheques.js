@@ -2,7 +2,7 @@
 /* Cheque-dentista (PNPSO): lista em Faturação › Cheques-dentista, separador na ficha do paciente e as janelas de registar, ligar atos e receber.
    Cores: vermelho = por fazer (por utilizar, a caducar, por faturar); cinzento = à espera do SNS; azul = pago. */
 const CHQ_COR = { por_utilizar: 'danger', em_tratamento: 'danger', utilizado: 'danger', faturado: '', pago: 'ok', caducado: '', anulado: '' };
-const CHQ_ORDEM = [['', '—'], ['1', '1.º cheque'], ['2', '2.º cheque'], ['3', '3.º cheque'], ['4', '4.º cheque']];
+const CHQ_ORDEM = [['', 'Por escolher'], ['1', '1.º cheque'], ['2', '2.º cheque'], ['3', '3.º cheque'], ['4', '4.º cheque']];
 const chqGere = () => ['admin', 'rececao'].includes(App.user?.perfil);
 const chqPrazo = c => !c.ativo ? '' : c.dias < 0 ? 'validade ultrapassada' : c.dias === 0 ? 'caduca hoje' : c.alerta ? `caduca em ${c.dias} dia${c.dias > 1 ? 's' : ''}` : '';
 function chequeChip(c) {
@@ -70,7 +70,7 @@ async function chequeFaturar(c, redo, extra = {}) {
   verDocumento(r.documento.id);
 }
 function chequePago(c, redo) {
-  modal({ title: `Recebido do SNS — cheque n.º ${c.numero}`, size: 'sm', semCtrlS: true, body: `<form class="form-grid">
+  modal({ title: `Recebido do SNS: cheque n.º ${c.numero}`, size: 'sm', semCtrlS: true, body: `<form class="form-grid">
       <div class="s4 small muted">${esc(c.documento_numero || '')} · ${eur(c.valor)} · ${esc(c.paciente_nome || '')}</div>
       ${fld('Data do pagamento', inp('data', isoDate(), `type="date" max="${isoDate()}" required autofocus`), 's2')}${fld('Meio', sel('metodo', optsArr(meiosPagamento(), 'Transferência')), 's2')}
       <div class="s4 small muted">É emitido o recibo da fatura, em nome da entidade pagadora e com esta data. A fatura fica saldada.</div></form>`,
@@ -99,7 +99,7 @@ async function chequeForm(c, p, onSaved) {
       ${cfg.tipos.length > 1 ? fld('Tipo', sel('tipo', optsArr(cfg.tipos, c.tipo)), 's2') : ''}
       ${fld('Ordem', sel('ordem', optsArr(CHQ_ORDEM, String(c.ordem ?? ''))), cfg.tipos.length > 1 ? 's2' : '')}${fld('Valor (€)', inp('valor', c.valor ?? '', `type="number" step="0.01" min="0.01" placeholder="${num(omissao(c.ordem))}"`))}
       ${fld('Data de emissão', inp('data_emissao', c.data_emissao, `type="date" max="${isoDate()}"`), cfg.tipos.length > 1 ? 's2' : 's2')}
-      ${fld('Médico', sel('medico_id', opts(L().medicos, c.medico_id, { empty: '—', only: x => x.ativo || x.id === c.medico_id })), 's2')}${fld('Notas', inp('notas', c.notas, 'maxlength="300"'), 's2')}
+      ${fld('Médico', sel('medico_id', opts(L().medicos, c.medico_id, { empty: 'Por escolher', only: x => x.ativo || x.id === c.medico_id })), 's2')}${fld('Notas', inp('notas', c.notas, 'maxlength="300"'), 's2')}
     </form>`, buttons: [{ label: 'Cancelar' }, { label: novo ? 'Registar' : 'Guardar', cls: 'primary', onClick: async x => {
     const f = readForm($('form', x.body));
     const pid = p?.id || Number(f.paciente_id);

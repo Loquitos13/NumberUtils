@@ -15,7 +15,7 @@ const perioLocais = (d, face) => {
 };
 const perioVazio = () => ({ ps: Array(6).fill(null), rec: Array(6).fill(null), hem: Array(6).fill(0), pla: Array(6).fill(0), mob: 0, furca: 0, ausente: 0 });
 const perioCor = ps => ps >= 6 ? 'p6' : ps >= 4 ? 'p4' : '';
-const perioEstreito = () => matchMedia('(max-width: 700px)').matches;
+const perioEstreito = () => Aparencia.media('(max-width: 700px)').matches;
 // as mesmas contas do servidor (perio.js), para os índices acompanharem o que se escreve
 function perioIndices(dados) {
   let locais = 0, placa = 0, hem = 0, soma = 0, n = 0, fundos = 0;
@@ -60,7 +60,7 @@ function perioPecas({ dados, ant, ro }) {
     dif(d, i) { const a = ant?.[d]?.ps?.[i], v = x(d).ps[i]; if (a == null || v == null || a === v || x(d).ausente) return `<span data-dif="${d}-${i}"></span>`;
       return `<span data-dif="${d}-${i}" class="${v > a ? 'pior' : 'melhor'}">${v > a ? '+' : '−'}${Math.abs(v - a)}</span>`; },
     grau(d, k) { return ro ? `<span>${x(d)[k] || ''}</span>` : `<input class="perio-num" data-d="${d}" data-k="${k}" value="${x(d)[k] || ''}" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="${d} ${PERIO_NOME[k]} (0 a 3)" ${off(d)}>`; },
-    dente(d) { return ro ? `<span class="${x(d).ausente ? 'aus' : ''}">${d}</span>` : `<button type="button" class="perio-dente${x(d).ausente ? ' aus' : ''}" data-aus="${d}" aria-pressed="${!!x(d).ausente}" aria-label="Dente ${d}${x(d).ausente ? ', ausente' : ''}: marcar como ${x(d).ausente ? 'presente' : 'ausente'}" title="${x(d).ausente ? 'Ausente — clique para o repor' : 'Clique se o dente estiver ausente'}">${d}</button>`; },
+    dente(d) { return ro ? `<span class="${x(d).ausente ? 'aus' : ''}">${d}</span>` : `<button type="button" class="perio-dente${x(d).ausente ? ' aus' : ''}" data-aus="${d}" aria-pressed="${!!x(d).ausente}" aria-label="Dente ${d}${x(d).ausente ? ', ausente' : ''}: marcar como ${x(d).ausente ? 'presente' : 'ausente'}" title="${x(d).ausente ? 'Ausente. Clique para o repor' : 'Clique se o dente estiver ausente'}">${d}</button>`; },
     aus: d => !!x(d).ausente,
   };
 }
@@ -158,7 +158,7 @@ async function tabPerio(el, p, st = {}) {
       ${fld('Exame', sel('pe-sel', `<option value="novo" ${cur ? '' : 'selected'}>Novo exame</option>${opts(exames, cur?.id, { label: rotulo })}`, 'id="pe-sel"'))}
       ${outros.length ? fld('Comparar com', sel('pe-comp', opts(outros, comp?.id, { label: rotulo, empty: 'Sem comparação' }), 'id="pe-comp"')) : ''}
       ${fld('Data', inp('pe-data', cur ? cur.data : isoDate(), 'type="date" id="pe-data"'))}
-      ${fld('Médico', sel('pe-med', opts(ativos(L().medicos), cur ? cur.medico_id : App.user.medico_id || p.medico_id, { empty: '—' }), 'id="pe-med"'))}
+      ${fld('Médico', sel('pe-med', opts(ativos(L().medicos), cur ? cur.medico_id : App.user.medico_id || p.medico_id, { empty: 'Por escolher' }), 'id="pe-med"'))}
       <div class="spacer"></div>
       ${cur ? `${App.user.perfil === 'admin' ? '<button id="pe-del" class="icon" title="Eliminar exame" aria-label="Eliminar exame"><i data-ic="trash"></i></button>' : ''}<button id="pe-print" class="icon" title="Imprimir exame" aria-label="Imprimir exame"><i data-ic="printer"></i></button>` : ''}
       <button class="primary" id="pe-save">${cur ? 'Guardar alterações' : 'Guardar exame'}</button>
@@ -166,7 +166,7 @@ async function tabPerio(el, p, st = {}) {
     <p class="muted small perio-autor">${cur ? `Exame de ${fmtDate(cur.data)}${cur.autor_nome ? `, registado por ${esc(cur.autor_nome)}` : ''}${cur.criado_em ? ` em ${fmtDT(cur.criado_em)}` : ''}.` : `Exame novo${exames.length ? '' : ': é o primeiro desta ficha'}.${ausentes.length ? ` Dentes ausentes segundo o odontograma: ${ausentes.join(', ')} (clique no número do dente para corrigir).` : ''}`}</p>
     <div id="pe-ix"></div>
     <div class="row perio-ctl"><label class="check"><input type="checkbox" id="pe-auto" ${ui.auto ? 'checked' : ''}> Avançar ao escrever o dígito</label>
-      <span class="seg perio-quads" role="group" aria-label="Quadrante">${PERIO_QUADS.map(([n, ds], q) => `<button type="button" data-quad="${q}" class="${q === ui.quad ? 'on' : ''}" aria-pressed="${q === ui.quad}">${n} <span class="muted num">${ds[0]}–${ds[7]}</span></button>`).join('')}</span></div>
+      <span class="seg perio-quads" role="group" aria-label="Quadrante">${PERIO_QUADS.map(([n, ds], q) => `<button type="button" data-quad="${q}" class="${q === ui.quad ? 'on' : ''}" aria-pressed="${q === ui.quad}">${n} <span class="muted num">${ds[0]}-${ds[7]}</span></button>`).join('')}</span></div>
     <div id="pe-grid" data-dirty></div>
     <p class="muted small perio-leg">Profundidade de sondagem e margem gengival em mm (margem: positivo = recessão). Nível de inserção = profundidade + margem. <span class="p4">≥ 4 mm</span> · <span class="p6">≥ 6 mm</span>${comp ? ' · Diferença: <span class="pior">+ mais fundo</span>, <span class="melhor">− menos fundo</span>; no gráfico, o traço é o valor anterior' : ''}.
       <span class="perio-leg-pc">Ordem: vestibular 18→28, palatino 28→18, vestibular 38→48, lingual 48→38. Enter salta o local; ← apaga e recua.</span></p>
@@ -184,7 +184,7 @@ async function tabPerio(el, p, st = {}) {
   indices(); desenhar();
   const redo = s => tabPerio(el, p, s);
   const sujo = () => { App.dirty = true; };
-  const mq = matchMedia('(max-width: 700px)'), aoRedimensionar = () => { if (!grid.isConnected) return mq.removeEventListener('change', aoRedimensionar); desenhar(); };
+  const mq = Aparencia.media('(max-width: 700px)'), aoRedimensionar = () => { if (!grid.isConnected) return mq.removeEventListener('change', aoRedimensionar); desenhar(); };
   mq.addEventListener('change', aoRedimensionar);
   $('#pe-sel', el).onchange = e => redo({ id: e.target.value });
   if ($('#pe-comp', el)) $('#pe-comp', el).onchange = e => redo({ id: cur ? cur.id : 'novo', comp: e.target.value });

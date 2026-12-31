@@ -58,20 +58,20 @@ module.exports = function semearDemoEntidades({ run, all, inserir, data, rececao
   // ---------- qualidade: equipamentos, intervenções (duas datas a pedir atenção) e ciclos de esterilização ----------
   const [auto, rxi, opg, comp, asp, cad1, cad2] = inserir('equipamentos', ['nome', 'tipo', 'marca', 'modelo', 'n_serie', 'local', 'rx_registo_data', 'rx_registo_validade', 'observacoes'], [
     ['Autoclave classe B', 'autoclave', 'Marca Exemplo', 'B-22', 'DEMO-AC-0012', 'Sala de esterilização', null, null, 'Teste Bowie-Dick e Helix no primeiro ciclo de cada dia.'],
-    ['RX intraoral — gabinete 1', 'rx', 'Marca Exemplo', 'IO-70', 'DEMO-RX-0450', 'Gabinete 1', data(-1800), data(26), null],
+    ['RX intraoral do gabinete 1', 'rx', 'Marca Exemplo', 'IO-70', 'DEMO-RX-0450', 'Gabinete 1', data(-1800), data(26), null],
     ['Ortopantomógrafo', 'rx', 'Marca Exemplo', 'Pano-3', 'DEMO-RX-0981', 'Sala de imagem', data(-700), data(1125), null],
     ['Compressor', 'compressor', 'Marca Exemplo', 'C-50', 'DEMO-CP-0077', 'Zona técnica', null, null, null],
     ['Motor de aspiração', 'aspiracao', 'Marca Exemplo', 'AS-2', 'DEMO-AS-0031', 'Zona técnica', null, null, 'Desinfetar o circuito no fim de cada dia.'],
-    ['Cadeira — gabinete 1', 'cadeira', 'Marca Exemplo', 'Unit 300', 'DEMO-CD-0101', 'Gabinete 1', null, null, null],
-    ['Cadeira — gabinete 2', 'cadeira', 'Marca Exemplo', 'Unit 300', 'DEMO-CD-0102', 'Gabinete 2', null, null, null]]);
+    ['Cadeira do gabinete 1', 'cadeira', 'Marca Exemplo', 'Unit 300', 'DEMO-CD-0101', 'Gabinete 1', null, null, null],
+    ['Cadeira do gabinete 2', 'cadeira', 'Marca Exemplo', 'Unit 300', 'DEMO-CD-0102', 'Gabinete 2', null, null, null]]);
   inserir('equipamento_registos', ['equipamento_id', 'tipo', 'data', 'descricao', 'resultado', 'executante', 'proxima', 'user_id'], [
     [auto, 'manutencao', data(-170), 'Manutenção anual: juntas, filtros e válvula de segurança', 'Conforme', 'Assistência Técnica Exemplo, Lda.', data(195), admin],
-    [auto, 'teste', data(-28), 'Teste biológico (esporos) mensal', 'Negativo — conforme', 'Clínica', data(2), rececao],
+    [auto, 'teste', data(-28), 'Teste biológico (esporos) mensal', 'Negativo, conforme', 'Clínica', data(2), rececao],
     [rxi, 'teste', data(-340), 'Controlo de qualidade e verificação de segurança radiológica', 'Conforme', 'Entidade de proteção radiológica (exemplo)', data(25), admin],
     [opg, 'teste', data(-120), 'Controlo de qualidade anual', 'Conforme', 'Entidade de proteção radiológica (exemplo)', data(245), admin],
     [opg, 'calibracao', data(-120), 'Calibração do sensor', 'Conforme', 'Assistência Técnica Exemplo, Lda.', data(245), admin],
     [comp, 'manutencao', data(-200), 'Mudança de filtros e purga do reservatório', 'Conforme', 'Assistência Técnica Exemplo, Lda.', data(165), admin],
-    ...[-150, -119, -89, -58].map(n => [auto, 'teste', data(n), 'Teste biológico (esporos) mensal', 'Negativo — conforme', 'Clínica', data(n + 30), rececao]),
+    ...[-150, -119, -89, -58].map(n => [auto, 'teste', data(n), 'Teste biológico (esporos) mensal', 'Negativo, conforme', 'Clínica', data(n + 30), rececao]),
     [auto, 'calibracao', data(-170), 'Verificação das sondas de temperatura e pressão', 'Conforme', 'Assistência Técnica Exemplo, Lda.', data(195), admin],
     [rxi, 'manutencao', data(-95), 'Substituição do braço articulado', 'Conforme', 'Assistência Técnica Exemplo, Lda.', null, admin],
     [asp, 'manutencao', data(-140), 'Limpeza do separador de amálgama e troca de filtros', 'Conforme', 'Assistência Técnica Exemplo, Lda.', data(40), admin],

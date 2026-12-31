@@ -192,7 +192,7 @@ function correr({ tudo = false, ms = 0 } = {}) {
     if (res) Object.assign(res, { instrucoes: D.db.instrucoes - n0, ms: Date.now() - t0 });
   } catch (e) {
     res = { erro: e.message };
-    console.error('Dados de demonstração: a faturação não foi criada —', e.message);
+    console.error('Dados de demonstração: a faturação não foi criada:', e.message);
     // base indisponível: fica 'pendente' e o pedido seguinte repete; outro erro repetia-se sempre, por isso fica marcado
     if (e.code !== 'INDISPONIVEL') { pendente = false; try { gravarMarca('falhou'); D.log(null, 'dados de demonstração', `faturação falhou: ${String(e.message).slice(0, 200)}`); } catch { /* fica pendente */ } }
   }

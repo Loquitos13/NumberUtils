@@ -3,7 +3,7 @@
    tabelas largas em fichas e filtros recolhidos num botão. Acima de 700 px este ficheiro não muda nada no ecrã:
    a barra e a folha existem no documento mas o CSS só as mostra em ecrã estreito. */
 (() => {
-  const MQ = matchMedia('(max-width: 700px)');
+  const MQ = Aparencia.media('(max-width: 700px)');
   // os 4 destinos da barra, por perfil (o resto do menu fica em «Mais», pela ordem do menu lateral)
   const BARRA = {
     admin: ['inicio', 'agenda', 'pacientes', 'comercial'],
@@ -24,6 +24,7 @@
     <div class="nm-lista"></div>
     <div class="nm-conta"><div class="nm-quem"></div>
       <button type="button" data-nm="btn-new-pac"><i data-ic="plus"></i>Novo paciente</button>
+      <button type="button" data-nm="btn-aparencia"><i data-ic="olho"></i>Acessibilidade</button>
       <button type="button" data-nm="btn-pass"><i data-ic="key"></i>Alterar palavra-passe</button>
       <button type="button" data-nm="btn-logout"><i data-ic="logout"></i>Sair</button></div></div>`;
   app.append(barra, folha); // dentro de #app: o último filho de <body> continua a ser o modal aberto (core.js conta com isso)
@@ -129,7 +130,7 @@
       else if (e.matches('select')) { if (e.selectedIndex > 0) outros.push(e.options[e.selectedIndex].textContent.trim()); }
       else if (e.type === 'checkbox') { if (e.checked) outros.push((c.textContent || '').trim()); }
       else if (e.value) outros.push(e.value); }
-    return [datas.join(' – '), ...outros].filter(Boolean).join(' · ');
+    return [datas.join(' a '), ...outros].filter(Boolean).join(' · ');
   }
   function recolher(linha) {
     if (linha.dataset.nm || linha.closest('form, .modal, .nm-filtros, details, .nm-filtros-topo')) return;

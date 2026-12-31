@@ -244,19 +244,19 @@ test('o documento guarda o emitente e a região do IVA à data da emissão; o NI
   const ivas = await ok('GET', 't/ivas'), acores = ivas.find(v => v.regiao === 'PT-AC' && v.taxa === 16);
   const d = await doc('FT', pid, [L(10), { descricao: 'Escova', preco: 10, iva_id: acores.id }], { medico_id: medico });
   const em = JSON.parse(d.emitente);
-  assert.equal(em.clinica_nif, '500000000'); assert.equal(em.clinica_nome, 'OralSaúde — Clínica de Saúde Oral'); assert.equal(em.medico_nome, 'Dra. Teste');
+  assert.equal(em.clinica_nif, '500000000'); assert.equal(em.clinica_nome, 'OralSaúde, Clínica de Saúde Oral'); assert.equal(em.medico_nome, 'Dra. Teste');
   assert.deepEqual(Object.keys(em).sort(), ['clinica_capital', 'clinica_cp', 'clinica_crc', 'clinica_email', 'clinica_ers', 'clinica_morada', 'clinica_nif', 'clinica_nome', 'clinica_telefone', 'medico_nome']);
   assert.deepEqual(d.linhas.map(l => l.regiao), ['PT', 'PT-AC']);
   // mudar a clínica e a tabela de IVA depois não mexe no que ficou gravado, e os triggers não deixam alterar
   await ok('PUT', 'config', { clinica_nome: 'Outro Nome, Lda' });
   await ok('PUT', `t/ivas/${acores.id}`, { regiao: 'PT-MA' });
-  assert.equal(JSON.parse((await ok('GET', `documentos/${d.id}`)).emitente).clinica_nome, 'OralSaúde — Clínica de Saúde Oral');
+  assert.equal(JSON.parse((await ok('GET', `documentos/${d.id}`)).emitente).clinica_nome, 'OralSaúde, Clínica de Saúde Oral');
   const linha = require('../saft').gerarSaft({ ano: hoje().slice(0, 4), mes: hoje().slice(5, 7) }).toString('latin1').split('<Line>').find(b => b.includes('<Description>Escova</Description>'));
   assert.ok(linha.includes('<TaxCountryRegion>PT-AC</TaxCountryRegion>'), linha); // o SAF-T lê a região da linha, não da tabela de hoje
   assert.throws(() => D.run("UPDATE documentos SET emitente='{}' WHERE id=?", d.id), /não pode ser alterado/);
   assert.throws(() => D.run("UPDATE documento_linhas SET regiao='PT' WHERE documento_id=?", d.id), /não pode ser alterado/);
   assert.match((await recusaM(409, 'PUT', 'config', { clinica_nif: '501442600' })).erro, /NIF/);
-  await ok('PUT', 'config', { clinica_nif: '500000000', clinica_nome: 'OralSaúde — Clínica de Saúde Oral' }); // o mesmo NIF passa
+  await ok('PUT', 'config', { clinica_nif: '500000000', clinica_nome: 'OralSaúde, Clínica de Saúde Oral' }); // o mesmo NIF passa
   await ok('PUT', `t/ivas/${acores.id}`, { regiao: 'PT-AC' });
 });
 
@@ -320,7 +320,7 @@ test('preparação: o e-mail do documento diz que não tem validade fiscal e lev
   const enviados = []; const orig = COM.enviarEmail; COM.enviarEmail = async (cfg, m) => { enviados.push(m); };
   try { await ok('POST', `documentos/${d.id}/email`, { mensagem: 'Segue <b>o</b> documento' }); } finally { COM.enviarEmail = orig; }
   const m = enviados[0];
-  assert.ok(m.assunto.startsWith('[PREPARAÇÃO — sem validade fiscal] '), m.assunto);
+  assert.ok(m.assunto.startsWith('[PREPARAÇÃO, sem validade fiscal] '), m.assunto);
   assert.equal(m.anexos.length, 1); assert.match(m.anexos[0].nome, /^FR[ _-].*\.html$/); assert.equal(m.anexos[0].tipo, 'text/html; charset=utf-8');
   assert.ok(String(m.anexos[0].conteudo).includes(d.numero));
   assert.ok(m.html.includes('Segue &lt;b&gt;o&lt;/b&gt; documento')); assert.ok(m.html.includes('em anexo')); assert.ok(!m.html.includes('<svg'));

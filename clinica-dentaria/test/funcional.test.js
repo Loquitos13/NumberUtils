@@ -209,7 +209,7 @@ test('SMS/e-mail: preparar e enviar respeitam o consentimento e nunca enviam sem
     assert.deepEqual(estados(env).filter(x => x[0] !== 'Tó'), [
       ['Rui', 'email', 'sem consentimento'], ['Rui', 'sms', 'sem consentimento'], ['Sara', 'email', 'enviado'], ['Sara', 'sms', 'enviado']]);
     assert.deepEqual([sms.map(m => m.para), mails.map(m => m.para)], [['922222222'], ['sara@exemplo.pt']]);
-    assert.equal(sms[0].texto, 'Parabéns Sara! A equipa da OralSaúde — Clínica de Saúde Oral deseja-lhe um feliz aniversário.');
+    assert.equal(sms[0].texto, 'Parabéns Sara! A equipa da OralSaúde, Clínica de Saúde Oral deseja-lhe um feliz aniversário.');
     assert.equal(mails[0].assunto, 'Feliz aniversário!');
     const hist = (await ok('GET', 'sms/historico')).filter(h => h.paciente_id === nao);
     assert.equal(hist.length, 6); // 3 pedidos × 2 canais

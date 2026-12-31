@@ -7,6 +7,7 @@ const NAV = [
 ];
 
 async function startApp() {
+  Aparencia.entrou();
   if (App.user.trocar_pw) {
     $('#login').classList.add('hidden'); $('#app').classList.add('hidden'); $('#trocar').classList.remove('hidden');
     $('#trocar-pw input[name=atual]').focus(); return;
@@ -16,7 +17,7 @@ async function startApp() {
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#user-name').textContent = `${App.user.nome} (${{ admin: 'Admin', medico: 'Médico', rececao: 'Receção', assistente: 'Assistente' }[App.user.perfil] || App.user.perfil})`;
   $('#side-clinica').textContent = 'Gestão clínica';
-  document.title = `${L().config.clinica_nome || 'Clínica'} — Gestão`;
+  document.title = `${L().config.clinica_nome || 'Clínica'}: Gestão`;
   // 4.º elemento: perfis que veem a entrada
   $('#nav').innerHTML = NAV.filter(n => n === 'sep' || !n[3] || n[3].includes(App.user.perfil)).map(n => n === 'sep' ? '<div class="sep"></div>' : `<a href="#/${n[0]}" data-r="${n[0]}" title="${n[2]}"><span class="ico"><i data-ic="${n[1]}"></i></span><span class="lbl">${n[2]}</span></a>`).join('');
   comercialContador(); // n.º de seguimentos por fazer, no item Comercial
@@ -70,7 +71,7 @@ async function novaMarcacao() {
 $('#btn-new-marc').onclick = novaMarcacao;
 $('#btn-new-pac').onclick = () => editPaciente(null, p => go('#/paciente/' + p.id));
 // ecrã estreito: o texto de exemplo cabe na caixa (e não há Ctrl+K num telemóvel)
-{ const mq = matchMedia('(max-width: 600px)'), ph = () => { $('#global-search').placeholder = mq.matches ? 'Pesquisar…' : 'Pesquisar paciente… (Ctrl+K)'; }; mq.addEventListener('change', ph); ph(); }
+{ const mq = Aparencia.media('(max-width: 600px)'), ph = () => { $('#global-search').placeholder = mq.matches ? 'Pesquisar…' : 'Pesquisar paciente… (Ctrl+K)'; }; mq.addEventListener('change', ph); ph(); }
 patientPicker($('#global-search'), p => { $('#global-search').value = ''; go('#/paciente/' + p.id); });
 const visivel = el => el && el.getClientRects().length && !el.disabled && !el.matches('.danger'); // Ctrl+S nunca carrega num botão de apagar
 // botão de guardar: o principal do modal de cima, ou o [data-save] / "Guardar…" principal da página

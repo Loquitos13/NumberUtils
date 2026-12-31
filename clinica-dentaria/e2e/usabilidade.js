@@ -110,7 +110,7 @@ async function main() {
       const f = await page.evaluate(() => { const e = document.querySelector('#faixa'), b = e.getBoundingClientRect(), t = document.querySelector('#topbar').getBoundingClientRect();
         return { visivel: !e.hidden && b.height > 0, h: b.height, colada: Math.abs(t.top - b.bottom) < 1, txt: e.querySelector('[role=status]')?.textContent, href: e.querySelector('a')?.getAttribute('href') }; });
       assert.ok(f.visivel, 'a faixa não está visível');
-      assert.equal(f.txt, 'Faturação em preparação — os documentos não têm validade fiscal');
+      assert.equal(f.txt, 'Faturação em preparação: os documentos não têm validade fiscal');
       assert.ok(f.h <= 30, `a faixa tem ${f.h}px: mais de uma linha`); assert.ok(f.colada, 'a barra de topo não fica logo abaixo da faixa');
       assert.equal(f.href, '#/config/fiscal'); return `${f.h}px · "${f.txt}"`;
     });
@@ -442,7 +442,7 @@ async function main() {
     await check('Cobrar: oferta "Outro" sem nota → erro junto ao campo; campos com nome; regista sem documento', async () => {
       await fecharModais(); const m = await consultaComAtos(1); assert.ok(m, 'sem consultas de hoje por atender');
       await nav('#/agenda'); await page.evaluate(mid => cobrarConsulta(mid), m.id); await page.waitForSelector(`${modalTopo} #cb`);
-      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + m.paciente_nome));
+      assert.match(await tituloModal(), new RegExp('^Cobrar: ' + m.paciente_nome));
       await page.locator(`${modalTopo} [data-of]`).first().check();
       assert.equal(await page.locator(`${modalTopo} footer button.primary`).innerText(), 'Registar oferta');
       assert.ok(await page.locator(`${modalTopo} #cb-pagar`).isHidden(), 'sem nada a pagar não se pedem pagamentos');
@@ -489,7 +489,7 @@ async function main() {
       assert.equal(await bt.count(), 1, 'botão do ato sem marcação');
       assert.match(await bt.getAttribute('aria-label'), new RegExp('^Cobrar ' + p.nome));
       await bt.focus(); await page.keyboard.press('Enter'); await page.waitForSelector(`${modalTopo} #cb`);
-      assert.match(await tituloModal(), new RegExp('^Cobrar — ' + p.nome));
+      assert.match(await tituloModal(), new RegExp('^Cobrar: ' + p.nome));
       assert.match(await page.locator(`${modalTopo} #cb p`).first().innerText(), /atos registados na ficha/);
       assert.equal(await page.locator(`${modalTopo} footer button`, { hasText: 'Sem cobrança' }).count(), 0, 'sem marcação não há "Sem cobrança…"');
       await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); // Numerário pelo total; emitir
@@ -670,7 +670,7 @@ async function main() {
       assert.equal(await page.locator('#sf-prazo .danger').count() + await page.locator('#sf-prazo b').count() > 0, true);
       assert.equal(await page.innerText('#sf-marcar'), 'Marcar como enviado à AT');
       await page.focus('#sf-marcar'); await page.keyboard.press('Enter'); await esperaToast(/marcado como enviado/); await idle();
-      assert.match(await page.innerText('#sf-prazo'), /^Enviado à AT — marcado em \d\d\/\d\d\/\d{4} \d\d:\d\d por /);
+      assert.match(await page.innerText('#sf-prazo'), /^Enviado à AT marcado em \d\d\/\d\d\/\d{4} \d\d:\d\d por /);
       assert.equal(await page.locator('#sf-prazo .danger').count(), 0, 'mês enviado ainda a vermelho');
       assert.equal((await ativo()).id, 'sf-marcar', 'o foco fica no botão (agora "Desfazer")');
       assert.match(await page.innerText('#sf-hist'), /SAF-T marcado como enviado à AT: \d{4}-\d\d/);
@@ -1511,7 +1511,7 @@ async function main() {
     await check('Cheque-dentista: ato no odontograma pago pelo cheque → faturar → dar como pago → recibo emitido e fatura saldada', async () => {
       // paciente novo com um cheque por utilizar; a entidade pagadora com um NIF de teste (a aplicação nunca traz um preenchido)
       const { pid, cid } = await page.evaluate(async () => {
-        await PUT('cheques/config', { entidade: { nome: 'SNS — cheque-dentista', nif: '501442600' } });
+        await PUT('cheques/config', { entidade: { nome: 'SNS: cheque-dentista', nif: '501442600' } });
         const pid = (await POST('t/pacientes', { nome: 'Olívia Cheque-Teste', data_nasc: '2016-03-02' })).id;
         return { pid, cid: (await POST('cheques', { paciente_id: pid, numero: 'E2E-0001', validade: isoDate(new Date(Date.now() + 60 * 864e5)) })).id };
       });
@@ -1667,7 +1667,7 @@ async function main() {
       assert.match(await bt.innerText(), new RegExp(`^Cobrar só a parte do paciente \\(${eur(a.conv.paciente)}\\s€\\)$`));
       await bt.click();
       assert.match(await page.locator(`${modalTopo} #cb-totais`).innerText(), new RegExp(`A pagar\\s+${eur(a.conv.paciente)}\\s€`));
-      assert.equal(await page.locator(`${modalTopo} [data-aj-m]`).first().inputValue(), `Parte do paciente — ${a.nome}`);
+      assert.equal(await page.locator(`${modalTopo} [data-aj-m]`).first().inputValue(), `Parte do paciente: ${a.nome}`);
       await fecharModais();
       return `${a.nome}: ${eur(a.conv.paciente)} € do paciente de ${eur(a.total)} €`;
     });
@@ -2092,7 +2092,7 @@ async function main() {
           conta: [...document.querySelectorAll('#nm-folha .nm-conta button')].map(b => b.textContent.trim()), fundo: document.querySelector('#nm-folha .nm-painel').getBoundingClientRect().bottom <= innerHeight + 1 }));
         assert.deepEqual(f.itens, lateral.filter(r => !['inicio', 'agenda', 'pacientes', 'comercial'].includes(r)), 'o resto do menu, pela mesma ordem');
         assert.equal(f.sep, 1, 'o separador antes de Configuração'); assert.equal(f.exp, 'true'); assert.equal(f.modal, 'true'); assert.ok(f.dentro, 'o foco não entrou na folha'); assert.equal(f.baixos, 0, 'alvos da folha com menos de 44 px');
-        assert.deepEqual(f.conta, ['Novo paciente', 'Alterar palavra-passe', 'Sair']); assert.ok(f.fundo, 'a folha sai do ecrã');
+        assert.deepEqual(f.conta, ['Novo paciente', 'Acessibilidade', 'Alterar palavra-passe', 'Sair']); assert.ok(f.fundo, 'a folha sai do ecrã');
         for (let i = 0; i < 14; i++) { await page.keyboard.press(i % 5 === 4 ? 'Shift+Tab' : 'Tab'); assert.ok(await page.evaluate(() => !!document.activeElement.closest('#nm-folha')), `o foco saiu da folha ao ${i + 1}.º Tab`); }
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('#nm-folha').isHidden(), true, 'Esc não fechou'); assert.equal(await page.evaluate(() => document.activeElement.id), 'nm-mais', 'o foco não voltou ao botão');
@@ -2162,6 +2162,19 @@ async function main() {
         return Object.keys(tons).length + ' motivos, ' + new Set(Object.values(tons).flat()).size + ' tons';
       });
     }
+    await check('Acessibilidade: aplica-se logo, fica na conta depois de recarregar, a agenda cresce e não transborda; «Repor» volta ao normal', async () => {
+      await nav('#/agenda'); await page.waitForSelector('#ag-modes'); await page.waitForSelector('.cal .slot');
+      const alt = () => page.$eval('.cal .slot', e => e.getBoundingClientRect().height), antes = await alt();
+      await page.click('#btn-aparencia'); await page.locator('.ap-op', { hasText: 'Máximo' }).click(); await page.locator('.ap-op', { hasText: 'Escuro' }).click(); await page.locator('.ap-liga', { hasText: 'negrito' }).click();
+      await page.waitForTimeout(900);
+      const est = () => page.evaluate(() => { const c = getComputedStyle(document.body), m = document.querySelector('#main'); return { peso: c.fontWeight, fundo: c.backgroundColor, raiz: getComputedStyle(document.documentElement).fontSize, sobra: m.scrollWidth - m.clientWidth }; });
+      const esp = { peso: '600', fundo: 'rgb(20, 24, 31)', raiz: '19.5px', sobra: 0 };
+      assert.deepEqual(await est(), esp); await page.locator('.modal footer button.primary').click();
+      assert.ok(await alt() > antes * 1.4, 'as linhas da agenda não cresceram');
+      await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForSelector('.cal .slot'); assert.deepEqual(await est(), esp);
+      await page.click('#btn-aparencia'); await page.locator('.modal footer button', { hasText: 'Repor' }).click(); await page.waitForTimeout(700);
+      assert.deepEqual(await est(), { peso: '400', fundo: 'rgb(255, 255, 255)', raiz: '13px', sobra: 0 }); await page.locator('.modal footer button.primary').click();
+    });
     await check('Robustez: recarregar mantém a rota', async () => {
       await nav('#/paciente/1/perio'); await page.reload(); await page.waitForSelector('#pe-grid', { timeout: 3000 });
       assert.equal(await page.evaluate(() => location.hash), '#/paciente/1/perio');

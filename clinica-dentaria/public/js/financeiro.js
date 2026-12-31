@@ -30,7 +30,7 @@ function linhasEditor(root, linhas, onChange) {
     root.innerHTML = `<div class="tbl-wrap" style="max-height:none"><table class="t" style="table-layout:fixed"><thead><tr><th style="width:18%">Serviço</th><th>Descrição</th><th style="width:58px">Dente</th>
       <th style="width:56px">Qtd</th><th style="width:78px">Preço</th><th style="width:60px">Desc.%</th><th style="width:138px">IVA</th><th class="right" style="width:86px">Total</th><th style="width:56px"><span class="sr-only">Remover</span></th></tr></thead>
       <tbody>${linhas.map((l, i) => `<tr data-i="${i}">
-        <td>${sel('servico_id', opts(ativos(lk.servicos), l.servico_id, { empty: '—', label: s => `${s.codigo || ''} ${s.nome}` }), al('Serviço', i))}</td>
+        <td>${sel('servico_id', opts(ativos(lk.servicos), l.servico_id, { empty: 'Por escolher', label: s => `${s.codigo || ''} ${s.nome}` }), al('Serviço', i))}</td>
         <td>${inp('descricao', l.descricao, al('Descrição', i))}</td><td>${inp('dente', l.dente, al('Dente', i))}</td>
         <td>${inp('qtd', l.qtd ?? 1, 'type="number" step="1" min="0" ' + al('Quantidade', i))}</td><td>${inp('preco', l.preco ?? 0, 'type="number" step="0.01" ' + al('Preço', i))}</td>
         <td>${inp('desconto_pct', l.desconto_pct ?? 0, 'type="number" step="0.01" ' + al('Desconto %', i))}</td><td>${sel('iva_id', ivaOpts(ivaFix(l).iva_id), al('IVA', i))}</td>
@@ -113,13 +113,13 @@ async function emitirDocumento({ paciente, cliente, tratamentos = [], linhas, ti
   let total = 0, pg;
   const medDefault = tratamentos[0]?.medico_id || paciente?.medico_id || App.user.medico_id;
   const nc = tipo === 'NC';
-  modal({ title: nc ? `Nota de crédito — ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
+  modal({ title: nc ? `Nota de crédito: ref. ${ref.numero}` : 'Emitir documento', size: 'lg', semCtrlS: true, body: `<form class="form-grid">
     <div class="s2">${cliente ? fld('Cliente', `<input value="${esc(cliente)}" disabled>`) : pacField('paciente_id', paciente?.id, paciente?.nome, 'Paciente', true)}</div>
     ${fld('Tipo de documento', sel('tipo', nc ? optsArr([[tipo, TIPO_NOME[tipo]]]) : optsArr(TIPOS_EMITIR, tipo), paciente ? 'autofocus' : ''))}
     ${fld('Data *', inp('data', isoDate(), `type="date" required max="${isoDate()}"`))}
     ${nc ? fld('Motivo *', sel('ref_motivo', optsArr(motivosNC())), 's2') + `<p class="s4 small muted" style="margin:0">${esc(AJUDA_NC)}</p>`
     : fld('NIF do cliente', inp('nif', paciente?.nif, 'inputmode="numeric" maxlength="9" placeholder="Consumidor final"'))}
-    ${fld('Médico', sel('medico_id', opts(lk.medicos, medDefault, { empty: '—', only: x => x.ativo })), nc ? 's2' : '')}
+    ${fld('Médico', sel('medico_id', opts(lk.medicos, medDefault, { empty: 'Por escolher', only: x => x.ativo })), nc ? 's2' : '')}
     <div class="s4" id="ed-linhas"></div>
     <div class="s4" id="ed-pag"></div>
     ${fld('Observações', inp('notas', ''), 's4')}</form>`,
@@ -264,7 +264,7 @@ async function verDocumento(id) {
   const facto = (l, v) => `<div><dt class="muted small">${l}</dt><dd style="margin:0">${v}</dd></div>`;
   body.innerHTML = `<dl class="row" style="gap:6px 22px;margin:0 0 10px;align-items:flex-start">
     ${facto('Situação', docSituacao(d) + docMarcas(d))}
-    ${d.legado ? facto('Faturação certificada', 'Documento anterior — sem validade fiscal') : `${facto('ATCUD', `<span class="cod">${esc(d.atcud || '—')}</span>`)}
+    ${d.legado ? facto('Faturação certificada', 'Documento anterior: sem validade fiscal') : `${facto('ATCUD', `<span class="cod">${esc(d.atcud || '-')}</span>`)}
     ${facto('Assinatura', h4 ? `<span class="num" title="1.º, 11.º, 21.º e 31.º caracteres da assinatura">${esc(h4)}</span>` : '<span class="muted">os recibos não são assinados</span>')}
     ${facto('Série', `<span class="num">${esc(serie)}</span>`)}
     ${facto('Ambiente', d.ambiente === 'producao' ? 'Produção' : 'Preparação <span class="muted small">(sem validade fiscal)</span>')}`}
@@ -415,7 +415,7 @@ async function editOrcamento(id, { paciente, linhas } = {}) {
   if (!ls.length) ls.push(ivaFix({ qtd: 1, preco: 0, desconto_pct: byId(lk.entidades, paciente?.entidade_id)?.desconto_pct || 0 }));
   modal({ title: id ? `Orçamento ${o.numero}` : 'Novo orçamento', size: 'lg', body: `<form class="form-grid">
     <div class="s2">${pacField('paciente_id', o.paciente_id ?? paciente?.id, o.paciente_nome ?? paciente?.nome, 'Paciente', true)}</div>
-    ${fld('Médico', sel('medico_id', opts(lk.medicos, o.medico_id, { empty: '—', only: x => x.ativo })))}${fld('Data', inp('data', o.data, 'type="date"'))}
+    ${fld('Médico', sel('medico_id', opts(lk.medicos, o.medico_id, { empty: 'Por escolher', only: x => x.ativo })))}${fld('Data', inp('data', o.data, 'type="date"'))}
     <div class="s4" id="oe-linhas"></div>${fld('Observações / condições', txt('notas', o.notas), 's4')}</form>`,
   buttons: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async c => {
     const f = readForm($('form', c.body));
@@ -433,7 +433,7 @@ function orcResumo(o) {
     ${table(o.linhas, [{ h: 'Tratamento', f: l => esc(l.descricao) }, { h: 'Dente', f: l => esc(l.dente) }, { h: 'Qtd', cls: 'right', f: l => num(l.qtd) }, { h: 'Preço', cls: 'right', f: l => eur(l.preco) },
       { h: 'Desc.', cls: 'right', f: l => l.desconto_pct ? num(l.desconto_pct) + '%' : '' }, { h: 'Total', cls: 'right', f: l => eur(totLinha(l)) }])}
     <p class="right" style="font-size:1.15rem"><b>Total: ${eur(o.total)}</b></p>${convOrcResumo(o)}${o.notas ? `<p>${esc(o.notas).replace(/\n/g, '<br>')}</p>` : ''}
-    <p class="small muted" style="margin-bottom:0">Rascunho: pode editar à vontade. “Emitir” dá-lhe número e assinatura para o entregar ao paciente — depois disso só se imprime ou anula.</p>`;
+    <p class="small muted" style="margin-bottom:0">Rascunho: pode editar à vontade. “Emitir” dá-lhe número e assinatura para o entregar ao paciente; depois disso só se imprime ou anula.</p>`;
 }
 async function verOrcamento(id) {
   const o = await GET('orcamentos/' + id);
@@ -475,5 +475,5 @@ async function verOrcamento(id) {
       } });
     }
   }
-  modal({ title: `Orçamento ${o.numero} — ${rasc ? 'Rascunho' : ORC_EST[o.estado]?.[0] || o.estado}`, size: 'lg', semAlteracoes: true, body, buttons });
+  modal({ title: `Orçamento ${o.numero}: ${rasc ? 'Rascunho' : ORC_EST[o.estado]?.[0] || o.estado}`, size: 'lg', semAlteracoes: true, body, buttons });
 }
