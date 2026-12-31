@@ -883,3 +883,121 @@ td:has(+ td.msg-txt) { overflow-wrap: anywhere; }
 /* Início com o dia cheio: o nome do paciente tem largura para caber numa linha; dois estados seguidos não se colam */
 @media (min-width: 701px) { #in-hoje td.f-est .badge { display: flex; align-items: center; width: max-content; margin-left: 0; } #in-hoje td.f-quem { width: 36%; } }
 .badge + .badge { margin-left: 10px; }
+
+/* ================= FRENTE CLINICA (ronda 4): modelos de nota, dados por especialidade, implantes, plano por fases, imagens, periodontograma ================= */
+/* --- modelos de nota: cada linha do modelo com as suas escolhas --- */
+.nm-barra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.nm-barra select { width: auto; max-width: 100%; }
+.nm-form { border-left: 2px solid var(--rule); padding: 2px 0 2px 12px; margin: 0 0 8px; }
+.nm-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 3px 0; min-height: 32px; }
+.nm-linha:empty { min-height: 8px; }
+.nm-linha > span:not(.nm-esc) { white-space: pre-wrap; }
+.nm-esc { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.nm-esc .chip { display: inline-block; min-height: 28px; }
+.nm-linha input { width: 11rem; max-width: 100%; flex: 1 1 8rem; }
+.clin-h { margin-top: 0; } .clin-bloco + .clin-bloco { border-top: 1px solid var(--rule-2); margin-top: 12px; padding-top: 12px; }
+.clin-h ~ .clin-h { margin-top: 18px; }
+.clin-pend { border-left: 3px solid var(--red); background: var(--red-wash); padding: 6px 8px 6px 10px; margin-bottom: 12px; border-radius: 0 var(--r) var(--r) 0; }
+.clin-pend .row { gap: 6px; flex-wrap: nowrap; align-items: center; } .clin-pend .row + .row { margin-top: 4px; }
+.clin-pend .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+button.clin-falta { color: var(--red); }
+iframe.clin-doc { display: block; width: 100%; height: min(70vh, 900px); border: 1px solid var(--rule); background: #fff; }
+.ficha-implantes { margin: 22px 0; } .ficha-implantes .cod { overflow-wrap: anywhere; }
+.ficha-implantes td.imp-udi { max-width: 260px; overflow-wrap: anywhere; }
+.clin-svs { border-top: 1px solid var(--rule); }
+.clin-sv { display: grid; grid-template-columns: minmax(0, 1fr) 230px 230px; gap: 6px 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--rule-2); }
+.clin-sv.hidden { display: none; } .clin-sv select { width: 100%; }
+@media (max-width: 700px) {
+  .clin-sv { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .clin-sv-n { grid-column: 1 / -1; font-weight: 600; }
+  .ficha-implantes table.t td.f-meta { order: 4; } .ficha-implantes table.t td.f-fim { order: 6; flex: 1 1 100%; display: flex; gap: 6px; }
+  .ficha-implantes table.t td.imp-udi { flex: 1 1 100%; max-width: none; }
+}
+/* --- plano por fases e alternativas --- */
+.plano-topo { margin-bottom: 14px; gap: 8px 16px; align-items: flex-end; } .plano-resumo { margin: 0; } .plano-resumo b { font-size: 1.35rem; font-weight: 500; margin-left: 4px; }
+.plano section { margin-bottom: 26px; }
+.plano-lista { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.plano-ato { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto 92px 70px; gap: 4px 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--rule-2); }
+.plano-ato.arq { grid-template-columns: 64px minmax(0, 1fr) 92px; color: var(--graphite); }
+.plano-n { overflow-wrap: anywhere; } .plano-v { text-align: right; } .plano-x { display: flex; justify-content: flex-end; }
+.plano-sel { display: flex; gap: 6px; } .plano-sel select { width: auto; padding-top: 2px; padding-bottom: 2px; }
+.plano-fase + .plano-fase { margin-top: 14px; }
+.plano-fase-h { display: flex; justify-content: space-between; font-weight: 600; padding: 2px 0 4px; }
+.plano-fase-h span:last-child { font-variant-numeric: tabular-nums; }
+.plano-alt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 22px 36px; }
+.plano-alt-h { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 6px; } .plano-alt-h h3 { margin: 0; font-size: 1.05rem; } .plano-alt-h b { font-size: 1.2rem; font-weight: 500; }
+.plano-alt .plano-ato { grid-template-columns: 44px minmax(0, 1fr) 84px 66px; } .plano-alt .plano-sel { grid-column: 2 / 3; grid-row: 2; }
+.plano-alt .plano-v { grid-column: 3; grid-row: 1; } .plano-alt .plano-x { grid-column: 4; grid-row: 1; }
+.plano-arq { border-top: 1px solid var(--rule-2); padding-top: 10px; } .plano-arq summary { cursor: pointer; } .plano-arq .plano-alt-h { margin-top: 12px; }
+@media (max-width: 700px) {
+  .plano-ato, .plano-alt .plano-ato { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .plano-ato .plano-v { grid-column: 3; grid-row: 1; } .plano-ato .plano-sel { grid-column: 2 / 4; grid-row: 2; flex-wrap: wrap; } .plano-ato .plano-x { grid-column: 2 / 4; grid-row: 3; justify-content: flex-start; }
+  .plano-ato.arq { grid-template-columns: 40px minmax(0, 1fr) auto; }
+}
+/* --- imagens da ficha --- */
+.img-topo { margin-bottom: 12px; gap: 8px; } .img-filtro { display: inline-flex; align-items: center; gap: 4px; }
+.img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 16px 12px; }
+.img-c { position: relative; margin: 0; min-width: 0; }
+.img-abrir { display: block; width: 100%; padding: 0; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; background: #14171c; }
+.img-abrir:hover, .img-abrir:focus-visible { border-color: var(--navy); }
+.img-abrir img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.img-sel { position: absolute; top: 0; left: 0; width: 36px; height: 36px; display: grid; place-items: center; cursor: pointer; }
+.img-sel input { width: 20px; height: 20px; margin: 0; }
+.img-c figcaption { padding: 5px 1px 0; font-size: .9rem; line-height: 1.35; overflow-wrap: anywhere; }
+.img-limites { margin: 14px 0 0; }
+.modal.img-modal { max-width: min(1280px, 100%); }
+.img-barra { gap: 6px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; } .img-barra .spacer { flex: 1; }
+.img-palco { height: min(64vh, 760px); overflow: auto; background: #14171c; display: grid; place-items: center; overscroll-behavior: contain; touch-action: pan-x pan-y; }
+.img-palco img { display: block; max-width: 100%; max-height: min(64vh, 760px); user-select: none; -webkit-user-drag: none; }
+.img-palco.amp { display: block; cursor: grab; } .img-palco.amp:active { cursor: grabbing; }
+.img-rodape { margin-top: 8px; gap: 8px; align-items: center; } .img-rodape > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.img-par { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; } .img-par figure { margin: 0; min-width: 0; }
+.img-par figcaption { padding-bottom: 4px; font-size: .92rem; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .img-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .img-par { grid-template-columns: minmax(0, 1fr); } .img-par .img-palco, .img-par .img-palco img { height: auto; max-height: 34vh; } .img-par .img-palco { height: 34vh; }
+  .img-palco { height: 52vh; } .img-palco img { max-height: 52vh; }
+}
+/* --- periodontograma --- */
+.perio-topo { gap: 8px 10px; align-items: flex-end; flex-wrap: wrap; justify-content: flex-start; } .perio-topo .field { margin: 0; }
+.perio-autor { margin: 8px 0 12px; } .perio-vazio { margin: 0 0 14px; }
+.perio-ix { margin-bottom: 8px; } .perio-dif { margin: 0 0 14px; }
+.perio-ctl { gap: 8px 16px; margin-bottom: 8px; align-items: center; } .perio-quads { display: none; }
+.perio-wrap { margin-bottom: 14px; }
+table.perio-t { width: 100%; min-width: 1120px; table-layout: fixed; margin-bottom: 0; }
+table.perio-t th:first-child { width: 132px; } table.perio-t thead th.perio-arco { text-align: left; color: var(--ink); }
+table.perio-t tbody th { font-weight: 400; font-size: .82rem; } .perio-face { font-weight: 600; color: var(--ink); }
+table.perio td.meio, table.perio th.meio { border-left: 2px solid var(--rule); }
+table.perio-t .perio-locais { min-width: 0; gap: 0; } table.perio-t .perio-locais > * { width: 33.33%; max-width: 26px; }
+.perio input.perio-num { border-color: transparent; background: var(--paper); font-variant-numeric: tabular-nums; }
+.perio input.perio-num:focus { border-color: var(--navy); background: var(--sheet); }
+.perio .p4, .perio-leg .p4 { color: var(--red); font-weight: 600; } .perio input.perio-num.p4 { background: var(--red-wash); }
+.perio .p6, .perio-leg .p6 { color: #fff; background: var(--red); font-weight: 600; } .perio input.perio-num.p6 { background: var(--red); color: #fff; } .perio-leg .p6 { padding: 0 4px; border-radius: 2px; }
+.perio tr.ni td, .perio tr.dif td { font-size: .8rem; } .perio tr.ni span, .perio tr.dif span { display: inline-block; min-height: 1em; }
+.perio .pior, .perio-leg .pior { color: var(--red); font-weight: 600; } .perio .melhor, .perio-leg .melhor { color: var(--blue); font-weight: 600; }
+.perio input.perio-chk { accent-color: var(--navy); } .perio input.perio-chk.hem { accent-color: var(--red); }
+.perio .perio-m.hem { color: var(--red); } .perio .perio-m.pla { color: var(--navy); }
+button.perio-dente { border: 0; background: none; padding: 0 4px; min-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+button.perio-dente:hover { background: var(--rule-2); } button.perio-dente.aus, .perio th .aus { color: var(--muted); text-decoration: line-through; font-weight: 400; }
+table.perio tr.graf td { padding: 4px 0; border-left: 0; } table.perio tr.graf th { line-height: 1.25; }
+svg.perio-graf { display: block; width: 100%; height: 104px; }
+.perio-graf .pg-b { fill: var(--navy); opacity: .55; } .perio-graf .pg-b.fundo { fill: var(--red); opacity: 1; }
+.perio-graf .pg-hem { fill: var(--red); stroke: var(--sheet); stroke-width: 1; }
+.perio-graf .pg-ant { stroke: var(--graphite); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.perio-graf .pg-guia { stroke: var(--red); stroke-width: 1; stroke-dasharray: 3 3; opacity: .45; vector-effect: non-scaling-stroke; }
+.perio-graf .pg-meio, .perio-graf .pg-sep { stroke: var(--rule-2); stroke-width: 1; vector-effect: non-scaling-stroke; } .perio-graf .pg-sep.meio { stroke: var(--rule); stroke-width: 2; }
+.perio-graf .pg-aus { fill: var(--rule-2); } .perio-graf .pg-n { font-size: 10px; text-anchor: middle; fill: var(--graphite); font-weight: 600; } .perio-graf .pg-n.aus { fill: var(--muted); font-weight: 400; }
+.perio-leg { margin: 0 0 14px; }
+.perio-d { border-top: 1px solid var(--rule-2); padding: 8px 0 10px; } .perio-d.aus { padding: 4px 0; }
+.perio-d-h { gap: 14px; align-items: center; margin-bottom: 4px; } .perio-d-h button.perio-dente { font-size: 1.15rem; min-height: 32px; min-width: 40px; text-align: left; padding: 0; }
+.perio-d-h label { display: inline-flex; align-items: center; gap: 6px; color: var(--graphite); font-size: .9rem; }
+.perio-d-h input.perio-num { width: 36px; min-height: 32px; text-align: center; padding: 0; background: var(--paper); border-color: transparent; }
+table.perio-q { width: 100%; table-layout: fixed; margin: 0; font-size: .9rem; } table.perio-q th:first-child, table.perio-q td:first-child { width: 46px; }
+table.perio-q td { border-left: 0; padding: 2px 1px; } table.perio-q td.sep { width: 10px; } table.perio-q thead th { border-bottom: 0; font-size: .8rem; } table.perio-q tr.sit th { font-weight: 400; color: var(--muted); }
+table.perio-q tbody th { font-weight: 400; font-size: .8rem; }
+table.perio-q input.perio-num { width: 100%; max-width: 44px; min-height: 36px; font-size: 1rem; } table.perio-q input.perio-chk { width: 26px; height: 26px; }
+.perio-graf-m { margin-bottom: 4px; } .perio-graf-m svg.perio-graf { height: 96px; }
+@media (max-width: 700px) {
+  .perio-quads { display: inline-flex; width: 100%; } .perio-quads button { flex: 1; padding: 2px 4px; } .perio-quads .muted { display: block; font-size: .74rem; font-weight: 400; }
+  .perio-leg-pc { display: none; } .perio-topo .field { flex: 1 1 44%; min-width: 0; } .perio-topo .spacer { display: none; } .perio-topo #pe-save { flex: 1 1 100%; }
+}
+@media print { .perio-doc table.perio-t { min-width: 0; font-size: 7pt; } .perio-doc table.perio-t th:first-child { width: 84px; } .perio-doc svg.perio-graf { height: 70px; } }

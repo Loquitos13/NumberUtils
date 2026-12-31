@@ -46,7 +46,7 @@ async function check(nome, fn) {
 // ---------- utilitários de página ----------
 const ROTAS = ['#/inicio', '#/agenda', '#/pacientes', '#/faturacao', '#/faturacao/devedores', '#/faturacao/caixa', '#/saft', '#/orcamentos',
   '#/proteses', '#/stocks', '#/listagens', '#/estatisticas', '#/config', '#/comercial', '#/comercial/contactos', '#/comercial/campanhas', '#/comercial/indicadores', '#/comercial/mensagens'];
-const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos'];
+const FICHA_TABS = ['resumo', 'odontograma', 'perio', 'tratamentos', 'anamnese', 'notas', 'marcacoes', 'orcamentos', 'cc', 'proteses', 'anexos', 'contactos', 'plano', 'imagens'];
 
 async function main() {
   const { base, proc, dataDir } = await startServer();
@@ -209,20 +209,23 @@ async function main() {
       await page.keyboard.press('Escape'); await fecharModais(); return botoes.join(' · ');
     });
 
-    await check('Eficiência: perio só com teclado (Enter avança)', async () => {
+    await check('Eficiência: perio só com teclado (o dígito avança, Enter salta)', async () => {
       await nav('#/paciente/3/perio'); await toasts();
-      const ps = page.locator('#pe-grid input[data-k="ps"]');
+      const ps = page.locator('#pe-grid input[data-k="ps"]:not([disabled])');
       await ps.first().focus();
       const vals = ['3', '2', '4', '5', '3', '2']; let teclas = 0;
       for (let i = 0; i < vals.length; i++) {
-        await page.keyboard.type(vals[i]); await page.keyboard.press('Enter'); teclas += 2;
+        await page.keyboard.type(vals[i]); teclas++;
         const a = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
-        assert.equal(a, await ps.nth(i + 1).getAttribute('aria-label'), `Enter no local ${i + 1} não avançou para o seguinte`);
+        assert.equal(a, await ps.nth(i + 1).getAttribute('aria-label'), `o dígito no local ${i + 1} não avançou para o seguinte`);
       }
+      await page.keyboard.press('Enter'); // Enter salta um local sem o preencher
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), await ps.nth(7).getAttribute('aria-label'), 'Enter não saltou o local');
+      assert.ok(await ps.nth(2).evaluate(i => i.classList.contains('p4')), 'a profundidade de 4 mm não ficou a vermelho');
       const nSave = await tabAte(a => a.id === 'pe-save', 200, 'Shift+Tab'); // de volta ao botão Guardar
       await page.keyboard.press('Enter');
       await esperaToast(/Exame guardado/);
-      const gravados = await page.locator('#pe-grid input[data-k="ps"]').evaluateAll(l => l.slice(0, 6).map(i => i.value));
+      const gravados = await page.locator('#pe-grid input[data-k="ps"]:not([disabled])').evaluateAll(l => l.slice(0, 6).map(i => i.value));
       assert.deepEqual(gravados, vals);
       return `6 locais em ${teclas} teclas; Guardar a ${nSave} Shift+Tab`;
     });
@@ -322,6 +325,41 @@ async function main() {
     // conta os pedidos método+URL até se chamar a função devolvida
     const conta = (metodo, re) => { let n = 0; const f = r => { if (r.method() === metodo && re.test(r.url())) n++; }; page.on('request', f); return () => { page.off('request', f); return n; }; };
 
+    await check('Clínica: o modelo de nota escreve a nota pelas escolhas', async () => {
+      await nav('#/paciente/2/notas'); await page.waitForSelector('.nm-sel');
+      await page.selectOption('.nm-sel', { label: 'Restauração' });
+      await page.locator('.nm-form .nm-esc').first().locator('.chip').first().click();
+      const texto = await page.inputValue('#nt-txt');
+      assert.match(texto, /^Anestesia: articaína/, 'a escolha não entrou na nota'); assert.ok(!/\[/.test(texto), 'ficaram parênteses do modelo na nota');
+      await page.selectOption('.nm-sel', ''); await page.fill('#nt-txt', ''); await page.evaluate(() => { App.dirty = false; });
+      return texto.split('\n')[0];
+    });
+    await check('Clínica: implante com lote e UDI na ficha, com documento para o paciente', async () => {
+      const pid = await page.evaluate(async () => { for (let i = 3; i < 40; i++) if ((await GET(`pacientes/${i}/implantes`)).some(x => x.dados.lote)) return i; });
+      assert.ok(pid, 'a demonstração não tem nenhum implante com lote');
+      await nav(`#/paciente/${pid}/resumo`); await page.waitForSelector('#pf-implantes');
+      assert.match(await page.locator('#pf-implantes').innerText(), /DM\d+/, 'o lote não aparece na lista');
+      await page.locator('#pf-implantes [data-imp-doc]').first().click();
+      const doc = page.frameLocator(`${modalTopo} iframe.clin-doc`);
+      assert.match(await doc.locator('body').innerText(), /Informação do implante[\s\S]*Lote[\s\S]*Identificador UDI/);
+      await fecharModais();
+      return `ficha ${pid}`;
+    });
+    await check('Clínica: aceitar uma alternativa do plano arquiva a outra; duas imagens comparam-se lado a lado', async () => {
+      const pid = await page.evaluate(async () => { for (let i = 3; i < 40; i++) if ((await GET(`pacientes/${i}/plano`)).alternativas.length > 1) return i; });
+      assert.ok(pid, 'a demonstração não tem nenhuma ficha com alternativas');
+      await nav(`#/paciente/${pid}/plano`); await page.click('[data-aceitar="A"]'); await page.click(`${modalTopo} footer button.primary`); await esperaToast(/Alternativa A aceite/);
+      let pl = await page.evaluate(id => GET(`pacientes/${id}/plano`), pid);
+      assert.equal(pl.aceite, 'A'); assert.ok(pl.alternativas.every(a => a.estado === 'arquivada'), 'a alternativa B não ficou arquivada');
+      await page.evaluate(id => POST(`pacientes/${id}/plano/repor`, {}), pid); // a demonstração fica como estava
+      pl = await page.evaluate(id => GET(`pacientes/${id}/plano`), pid);
+      assert.equal(pl.alternativas.filter(a => a.estado === 'proposta').length, 2, 'repor não devolveu as duas alternativas');
+      await nav(`#/paciente/${pid}/imagens`); await page.waitForSelector('.img-c');
+      await page.locator('.img-c input').nth(0).check(); await page.locator('.img-c input').nth(1).check(); await page.click('#im-comparar');
+      assert.equal(await page.locator(`${modalTopo} .img-par .img-palco img`).count(), 2);
+      await fecharModais();
+      return `ficha ${pid}`;
+    });
     await check('Robustez: duplo clique em Guardar exame (perio) → 1 POST', async () => {
       await nav('#/paciente/3/perio'); await page.selectOption('#pe-sel', 'novo'); await idle();
       assert.match(await page.locator('#pe-save').innerText(), /Guardar exame/);

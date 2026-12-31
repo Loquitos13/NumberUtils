@@ -110,7 +110,7 @@ function implantes(pid) {
   return all(`${ATO_SQL} WHERE t.paciente_id=? AND s.categoria_clinica='implante' AND (t.estado='realizado' OR t.dados_clinicos IS NOT NULL) AND t.estado IN ('planeado','realizado')
     ORDER BY t.data DESC, t.id DESC`, pid).map(t => {
     const dados = lerDados(t) || {};
-    return { id: t.id, data: t.data, dente: t.dente, descricao: t.descricao, estado: t.estado, medico_nome: t.medico_nome, dados, completo: !!(dados.lote && dados.udi) };
+    return { id: t.id, servico_id: t.servico_id, medico_id: t.medico_id, data: t.data, dente: t.dente, faces: t.faces, descricao: t.descricao, estado: t.estado, medico_nome: t.medico_nome, dados, completo: !!(dados.lote && dados.udi) };
   });
 }
 
@@ -120,7 +120,7 @@ function plano(pid) {
     ORDER BY COALESCE(t.alternativa,''), COALESCE(t.fase, 99), t.id`, pid).map(t => {
     const c = S.calcLinha({ descricao: t.descricao, preco: t.preco, desconto_pct: t.desconto_pct, iva: t.iva, iva_id: t.iva_id });
     return { id: t.id, descricao: t.descricao, dente: t.dente, faces: t.faces, estado: t.estado, fase: t.fase, alternativa: t.alternativa, servico_id: t.servico_id, medico_id: t.medico_id,
-      medico_nome: t.medico_nome, preco: t.preco, desconto_pct: t.desconto_pct, iva: t.iva, iva_id: t.iva_id, total: r2(c.base + c.iva), data: t.data,
+      medico_nome: t.medico_nome, notas: t.notas, preco: t.preco, desconto_pct: t.desconto_pct, iva: t.iva, iva_id: t.iva_id, total: r2(c.base + c.iva), data: t.data,
       orcamento_id: t.orcamento_id, orcamento_numero: t.orcamento_numero, orcamento_estado: t.orcamento_estado, marcacao_inicio: t.marcacao_inicio, documento_id: t.documento_id };
   });
   const soma = l => r2(l.reduce((s, t) => s + t.total, 0));
