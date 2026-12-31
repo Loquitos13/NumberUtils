@@ -271,6 +271,38 @@ test('apagar registos clínicos: realizados e próteses só o admin; plano e odo
     assert.equal((await pedido('DELETE', `/api/t/${u}/${id}`, { ck: ck.admin })).status, 200, u);
 });
 
+// desfazer um engano no próprio dia (odontograma: "Desfazer" depois de cada registo). O que decide é feito_em, que só o servidor escreve.
+test('desfazer no próprio dia: um ato dado como feito hoje pode ser apagado ou voltar a «por fazer» por quem o registou; os dos outros e os antigos continuam só para o admin', async () => {
+  const HOJE = new Date().toLocaleDateString('sv'); // a data local, como a vê o servidor
+  const post = async (c, corpo) => { const r = await pedido('POST', '/api/t/tratamentos', { ck: c, corpo }); assert.equal(r.status, 200, r.texto); return JSON.parse(r.texto); };
+  // feito agora → apaga-se (e fica no registo de atividade)
+  const a = await post(ck.medico, { paciente_id: 1, medico_id: MD, descricao: 'RX periapical', dente: '16', estado: 'realizado', data: HOJE });
+  assert.equal(String(a.feito_em).slice(0, 10), HOJE, 'feito_em fica com o momento em que o ato foi dado como feito');
+  assert.equal((await pedido('DELETE', `/api/t/tratamentos/${a.id}`, { ck: ck.rececao })).status, 403, 'só quem o registou (ou o administrador)');
+  assert.equal((await pedido('DELETE', `/api/t/tratamentos/${a.id}`, { ck: ck.medico })).status, 200);
+  assert.ok(D.get("SELECT 1 FROM logs WHERE acao='desfazer ato feito' AND detalhe LIKE ?", `id=${a.id} %`), 'o desfazer fica registado');
+  // do plano → feito → volta a «por fazer»
+  const b = await post(ck.medico, { paciente_id: 1, medico_id: MD, descricao: 'Restauração', dente: '26', estado: 'planeado' });
+  assert.equal(b.feito_em, null);
+  assert.equal((await pedido('PUT', `/api/t/tratamentos/${b.id}`, { ck: ck.assistente, corpo: { estado: 'realizado', data: HOJE } })).status, 200);
+  assert.equal((await pedido('PUT', `/api/t/tratamentos/${b.id}`, { ck: ck.assistente, corpo: { estado: 'planeado' } })).status, 200);
+  assert.deepEqual(D.get('SELECT estado, feito_em, feito_por FROM tratamentos WHERE id=?', b.id), { estado: 'planeado', feito_em: null, feito_por: null });
+  // feito noutro dia: nem apagar nem voltar atrás, mesmo que o pedido traga feito_em ou a data de hoje
+  const c = await post(ck.medico, { paciente_id: 1, medico_id: MD, descricao: 'Endodontia', dente: '36', estado: 'realizado', data: HOJE });
+  D.run("UPDATE tratamentos SET feito_em=agora('-2 days') WHERE id=?", c.id);
+  assert.equal((await pedido('PUT', `/api/t/tratamentos/${c.id}`, { ck: ck.medico, corpo: { feito_em: HOJE + ' 10:00:00', feito_por: 1, data: HOJE, notas: 'x' } })).status, 200);
+  assert.notEqual(D.get('SELECT substr(feito_em,1,10) d FROM tratamentos WHERE id=?', c.id).d, HOJE, 'feito_em não se escreve pelo pedido');
+  for (const p of ['medico', 'rececao', 'assistente']) {
+    assert.equal((await pedido('DELETE', `/api/t/tratamentos/${c.id}`, { ck: ck[p] })).status, 403, p);
+    assert.equal((await pedido('PUT', `/api/t/tratamentos/${c.id}`, { ck: ck[p], corpo: { estado: 'planeado' } })).status, 403, p);
+  }
+  // uma oferta já foi uma decisão de cobrança: não se desfaz por aqui
+  const d = await post(ck.medico, { paciente_id: 1, medico_id: MD, descricao: 'Polimento', estado: 'realizado', data: HOJE });
+  D.run("UPDATE tratamentos SET oferta_motivo='cortesia' WHERE id=?", d.id);
+  assert.equal((await pedido('DELETE', `/api/t/tratamentos/${d.id}`, { ck: ck.medico })).status, 403);
+  assert.equal((await pedido('DELETE', `/api/t/tratamentos/${c.id}`, { ck: ck.admin })).status, 200);
+});
+
 test('JSON inválido → 400 com sessão; sem sessão → 401 sem ler o corpo', async () => {
   for (const c of ['{', '{"a":', 'nao json', '\u0000', '[1,]']) {
     assert.equal((await pedido('POST', '/api/notas', { ck: ck.admin, corpo: c })).status, 400, c);

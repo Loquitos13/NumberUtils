@@ -507,6 +507,8 @@ const MIGRACOES = [
   'ALTER TABLE avaliacoes ALTER COLUMN marcacao_id DROP NOT NULL',
   // «Quero esta vaga» passa a ser um pedido que a receção valida: pedido_estado NULL (só convidado), 'pendente', 'aceite', 'recusado', 'fechado' (a vaga foi para outra pessoa)
   ...['pedido_estado TEXT', 'pedido_em TEXT', 'pedido_ordem INTEGER', 'decidido_por INTEGER', 'decidido_em TEXT', 'recusa_motivo TEXT'].map(c => 'ALTER TABLE vaga_convites ADD COLUMN ' + c),
+  // odontograma: quando e por quem o ato foi dado como feito (escritos só pelo servidor); quem o registou pode desfazer o engano no próprio dia
+  ...['feito_em TEXT', 'feito_por INTEGER'].map(c => 'ALTER TABLE tratamentos ADD COLUMN ' + c),
 ];
 const ESTADOS_BASE = [
   ['Marcada', '#6b7280', 'OUTRAS'], ['Confirmada', '#475569', 'OUTRAS'], ['A Confirmar', '#94a3b8', 'OUTRAS'],

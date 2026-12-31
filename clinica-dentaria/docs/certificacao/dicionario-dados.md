@@ -280,6 +280,8 @@ Atos clínicos do paciente (plano e realizados). Um ato feito fica ligado ao doc
 | `fase` | integer |  |  | Fase do plano de tratamento (1, 2, …); vazio = sem fase. |
 | `alternativa` | text |  |  | Alternativa do plano a que o ato pertence (A, B, …); enquanto não é escolhida o estado é `proposto`, e os atos das outras ficam `arquivado`. |
 | `ajuste_motivo` | text |  |  | Motivo (opcional) do valor alterado por quem cobrou; o valor em si entra pelo desconto do ato (desconto_pct). Não vai para o documento fiscal. |
+| `feito_em` | text |  |  | Momento em que o ato foi dado como feito (escrito só pelo servidor). Quem o registou pode desfazê-lo no próprio dia, enquanto não houver documento. |
+| `feito_por` | integer |  |  | Utilizador que deu o ato como feito (escrito só pelo servidor). |
 
 ### orcamentos
 
