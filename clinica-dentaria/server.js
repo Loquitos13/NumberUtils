@@ -1725,6 +1725,15 @@ async function api(req, res, url) {
       requireAdmin(user);
       // DEMO=1 num alojamento: a faturação de demonstração faz-se aos lotes; o painel do administrador pede o lote seguinte enquanto houver (demo-faturacao.js)
       if (r1 === 'demo' && m === 'POST') { DEMOFAT.continuar(5000); return { pendente: DEMOFAT.estado() }; }
+      // Repor os dados de demonstração (só DEMO=1 num alojamento, com a palavra-passe do administrador): esvazia a base de dados inteira e termina
+      // este processo; o arranque seguinte encontra a base vazia e volta a criar tudo (esquema, administrador de ADMIN_PASSWORD, demonstração).
+      if (r1 === 'demo-repor' && m === 'POST') {
+        if (process.env.DEMO !== '1' || !D.remoto) throw new HttpError(400, 'Só é possível repor os dados numa instalação de demonstração alojada (DEMO=1)');
+        if (!D.checkPassword(String(body.password || ''), get('SELECT pass_hash FROM users WHERE id=?', user.id).pass_hash)) throw new HttpError(400, 'Palavra-passe incorreta');
+        D.db.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+        setTimeout(() => process.exit(0), 500).unref();
+        return { ok: true };
+      }
       if (m !== 'GET') throw new HttpError(405, 'Método não suportado');
       const c = D.getConfig(), d = today(), mes = d.slice(0, 7), f = FISCAL.api('GET', 'estado', null, {}, user, res), cp = estadoCopias();
       const ant = D.addDays(mes + '-01', -1).slice(0, 7); // mês anterior: o SAF-T entrega-se até ao dia 5 do mês seguinte
@@ -1749,7 +1758,7 @@ async function api(req, res, url) {
           documentos_mes: n("SELECT COUNT(*) n FROM documentos WHERE estado='emitido' AND formacao=0 AND substr(data,1,7)=?", mes),
           faturado_mes: r2(get(`SELECT COALESCE(SUM(CASE WHEN tipo='NC' THEN -total ELSE total END),0) s FROM documentos WHERE estado='emitido' AND formacao=0 AND tipo IN ${SQL_FAT} AND substr(data,1,7)=?`, mes).s),
           recebido_mes: r2(get("SELECT COALESCE(SUM(valor),0) s FROM pagamentos WHERE estado='ativo' AND substr(data,1,7)=?", mes).s) },
-        dados: { demo_faturacao: DEMOFAT.estado(), base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
+        dados: { demo_repor: process.env.DEMO === '1' && D.remoto, demo_faturacao: DEMOFAT.estado(), base_bytes: n('SELECT pg_database_size(current_database()) n'), ...get("SELECT COUNT(*)::int ficheiros, COALESCE(SUM(tamanho),0)::float ficheiros_bytes FROM ficheiros WHERE starts_with(caminho, 'anexos/')") },
         atividade: all('SELECT l.data, l.acao, l.detalhe, u.nome user_nome FROM logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 12'),
       };
     }
